@@ -27,6 +27,7 @@
       <div v-if="showQR && qrDataUrl" class="lobby-qr-box">
         <img :src="qrDataUrl" alt="扫码进房" class="lobby-qr-img" />
         <div class="lobby-qr-url">{{ inviteUrl }}</div>
+        <div v-if="inviteToken" class="lobby-qr-tip">扫码或打开链接免输入访问口令，直接进房</div>
       </div>
 
       <div class="lobby-divider-line"></div>
@@ -188,7 +189,7 @@ export default {
     };
   },
   computed: {
-    ...mapState(["roomId", "isRoomOwner", "isDM", "dmUserId", "dmName", "seatIndex", "edition", "seatCount"]),
+    ...mapState(["roomId", "inviteToken", "isRoomOwner", "isDM", "dmUserId", "dmName", "seatIndex", "edition", "seatCount"]),
     ...mapGetters(["isSeated"]),
     ...mapGetters("players", ["playerCount"]),
     canManageRoom() {
@@ -204,7 +205,8 @@ export default {
       const proto = window.location.protocol;
       const port = window.location.port ? `:${window.location.port}` : "";
       const host = this.lanHost || window.location.hostname;
-      return `${proto}//${host}${port}/#${this.roomId}`;
+      const base = `${proto}//${host}${port}/#${this.roomId}`;
+      return this.inviteToken ? `${base}?inv=${encodeURIComponent(this.inviteToken)}` : base;
     },
     shortRoomId() {
       if (!this.roomId) return "";
@@ -242,6 +244,9 @@ export default {
   },
   watch: {
     roomId() {
+      this.generateQR();
+    },
+    inviteToken() {
       this.generateQR();
     }
   },
@@ -504,6 +509,13 @@ export default {
   font-size: 0.68rem;
   opacity: 0.65;
   word-break: break-all;
+  text-align: center;
+}
+
+.lobby-qr-tip {
+  font-size: 0.7rem;
+  color: $fabled;
+  opacity: 0.85;
   text-align: center;
 }
 

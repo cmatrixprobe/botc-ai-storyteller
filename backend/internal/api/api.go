@@ -132,7 +132,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-Request-ID, X-Access-Passcode")
+		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-Request-ID, X-Access-Passcode, X-Invite-Room, X-Invite-Token")
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -292,8 +292,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 
 // QuickLoginRequest represents a quick login with just a display name.
 type QuickLoginRequest struct {
-	Name     string `json:"name" example:"Alice"`
-	Passcode string `json:"passcode,omitempty"`
+	Name        string `json:"name" example:"Alice"`
+	Passcode    string `json:"passcode,omitempty"`
+	InviteRoom  string `json:"invite_room,omitempty"`
+	InviteToken string `json:"invite_token,omitempty"`
 }
 
 // QuickLoginResponse represents the quick login response.
@@ -319,7 +321,7 @@ func (s *Server) quickLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if !s.verifyPasscode(r, req.Passcode) {
+	if !s.verifyPasscode(r, req.Passcode) && !s.verifyRoomInvite(r.Context(), r, req.InviteRoom, req.InviteToken) {
 		http.Error(w, "访问口令错误，请向房主获取正确口令", http.StatusForbidden)
 		return
 	}
@@ -341,7 +343,8 @@ func (s *Server) quickLogin(w http.ResponseWriter, r *http.Request) {
 
 // CreateRoomResponse represents the room creation response.
 type CreateRoomResponse struct {
-	RoomID string `json:"room_id" example:"550e8400-e29b-41d4-a716-446655440000"`
+	RoomID      string `json:"room_id" example:"550e8400-e29b-41d4-a716-446655440000"`
+	InviteToken string `json:"invite_token,omitempty"`
 }
 
 // createRoom godoc
@@ -378,13 +381,17 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.AddRoomMember(r.Context(), store.RoomMember{RoomID: rm.ID, UserID: userID, Role: "player", Joined: time.Now().UTC()})
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(CreateRoomResponse{RoomID: rm.ID})
+	json.NewEncoder(w).Encode(CreateRoomResponse{
+		RoomID:      rm.ID,
+		InviteToken: s.inviteTokenForRoom(rm.ID),
+	})
 }
 
 // JoinRoomResponse represents the join room response.
 type JoinRoomResponse struct {
-	Status string `json:"status" example:"joined"`
-	RoomID string `json:"room_id" example:"482915"`
+	Status      string `json:"status" example:"joined"`
+	RoomID      string `json:"room_id" example:"482915"`
+	InviteToken string `json:"invite_token,omitempty"`
 }
 
 // joinRoom godoc
@@ -411,7 +418,11 @@ func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(JoinRoomResponse{Status: "joined", RoomID: rm.ID})
+	json.NewEncoder(w).Encode(JoinRoomResponse{
+		Status:      "joined",
+		RoomID:      rm.ID,
+		InviteToken: s.inviteTokenForRoom(rm.ID),
+	})
 }
 
 // fetchEvents godoc

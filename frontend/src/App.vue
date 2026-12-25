@@ -74,7 +74,7 @@ import NightOverlay from "./components/NightOverlay";
 import VoteOverlay from "./components/VoteOverlay";
 import PhaseTransition from "./components/PhaseTransition";
 import soundService from "./services/SoundService";
-import apiService from "./services/ApiService";
+import apiService, { parseRoomHash } from "./services/ApiService";
 
 // Lazy-loaded screens
 const GameScreen = () => import("./components/GameScreen");
@@ -120,19 +120,19 @@ export default {
       this.$store.commit("ui/setIsMobile", window.innerWidth <= 768);
     },
     handleHash() {
-      const hash = window.location.hash.substr(1);
-      if (hash) {
-        this.$store.dispatch("joinRoom", hash).catch(() => {});
+      const parsed = parseRoomHash(window.location.hash);
+      if (parsed.roomId) {
+        this.$store.dispatch("joinRoom", parsed).catch(() => {});
       }
     }
   },
   created() {
     // Check if public access passcode is required before auto-authenticating
-    const initialHash = window.location.hash ? window.location.hash.substr(1).trim() : "";
+    const initialInvite = parseRoomHash(window.location.hash);
     apiService.getAccessStatus().then(status => {
-      if (initialHash) {
-        // Attempt in-game seat recovery BEFORE creating a new quick-login identity
-        return this.$store.dispatch("joinRoom", initialHash).catch(() => {});
+      if (initialInvite.roomId) {
+        // Attempt in-game seat recovery or room-scoped QR invite login BEFORE prompting for passcode
+        return this.$store.dispatch("joinRoom", initialInvite).catch(() => {});
       }
       if (status && status.passcode_required && !apiService.passcode && !apiService.isAuthenticated) {
         return;

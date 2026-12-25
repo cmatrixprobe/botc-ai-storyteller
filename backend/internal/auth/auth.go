@@ -7,6 +7,9 @@
 package auth
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -54,6 +57,16 @@ func (m *JWTManager) Parse(tokenStr string) (*Claims, error) {
 		return nil, jwt.ErrTokenInvalidClaims
 	}
 	return claims, nil
+}
+
+// SignHMAC produces a short, unforgeable 16-hex-char MAC bound to the JWT secret.
+func (m *JWTManager) SignHMAC(purpose, data string) string {
+	mac := hmac.New(sha256.New, m.secret)
+	_, _ = mac.Write([]byte(purpose))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(data))
+	sum := mac.Sum(nil)
+	return hex.EncodeToString(sum[:8])
 }
 
 func HashPassword(pw string) (string, error) {

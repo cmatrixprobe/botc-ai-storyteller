@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
@@ -48,6 +49,39 @@ func (s *Server) verifyPasscode(r *http.Request, bodyPasscode string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.accessPasscode)) == 1
+}
+
+// inviteTokenForRoom derives a room-scoped unforgeable invite token so players
+// who scan the host's room QR code or click the invite link can join without
+// manually typing ACCESS_PASSCODE (and without exposing the master passcode).
+func (s *Server) inviteTokenForRoom(roomID string) string {
+	if s.jwt == nil || roomID == "" {
+		return ""
+	}
+	return s.jwt.SignHMAC("room-invite:"+s.accessPasscode, roomID)
+}
+
+func (s *Server) verifyRoomInvite(ctx context.Context, r *http.Request, bodyRoom, bodyToken string) bool {
+	roomCode := strings.TrimSpace(bodyRoom)
+	if roomCode == "" {
+		roomCode = strings.TrimSpace(r.Header.Get("X-Invite-Room"))
+	}
+	token := strings.TrimSpace(bodyToken)
+	if token == "" {
+		token = strings.TrimSpace(r.Header.Get("X-Invite-Token"))
+	}
+	if roomCode == "" || token == "" || s.store == nil || s.jwt == nil {
+		return false
+	}
+	rm, err := s.store.FindRoomByCode(ctx, roomCode)
+	if err != nil {
+		return false
+	}
+	expected := s.inviteTokenForRoom(rm.ID)
+	if expected == "" || len(token) != len(expected) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
 }
 
 func (s *Server) mountStaticSPA(r *chi.Mux) {

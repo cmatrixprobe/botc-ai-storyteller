@@ -25,7 +25,7 @@ import persistence from "./plugins/persistence";
 import websocket from "./plugins/websocket";
 
 // Services
-import apiService from "../services/ApiService";
+import apiService, { parseRoomHash } from "../services/ApiService";
 
 // Game data
 import editionJSON from "../editions.json";
@@ -65,6 +65,7 @@ export default new Vuex.Store({
 
   state: {
     roomId: '',
+    inviteToken: '',
     role: 'spectator', // 'player' | 'spectator'
     isRoomOwner: false,
     isDM: false,
@@ -98,6 +99,9 @@ export default new Vuex.Store({
   mutations: {
     setRoomId(state, roomId) {
       state.roomId = roomId;
+    },
+    setInviteToken(state, token) {
+      state.inviteToken = token || '';
     },
     setRole(state, role) {
       state.role = role;
@@ -157,6 +161,7 @@ export default new Vuex.Store({
     },
     resetRoom(state) {
       state.roomId = '';
+      state.inviteToken = '';
       state.role = 'spectator';
       state.isRoomOwner = false;
       state.isDM = false;
@@ -184,8 +189,8 @@ export default new Vuex.Store({
      * Ensure we have a valid JWT token before any API calls.
      * Uses quick login (no username/password needed).
      */
-    async ensureAuth({ commit }) {
-      await apiService.ensureAuth();
+    async ensureAuth({ commit }, invite = null) {
+      await apiService.ensureAuth(invite);
       commit('setPlayerId', apiService.userId);
     },
 
@@ -197,6 +202,7 @@ export default new Vuex.Store({
       const data = await apiService.createRoom();
       apiService.saveRoomSession(data.room_id);
       commit('setRoomId', data.room_id);
+      commit('setInviteToken', data.invite_token || '');
       commit('setIsRoomOwner', true);
       await dispatch('refreshAssistantAvailability');
       commit('ui/setScreen', 'lobby');
@@ -204,17 +210,27 @@ export default new Vuex.Store({
     },
 
     /**
-     * Join an existing room via REST API (with JWT auth).
+     * Join an existing room via REST API (with JWT auth or room-scoped QR invite token).
      * If this device already has a seat in an in-progress match, auto-restores its session.
      */
-    async joinRoom({ commit, dispatch }, roomId) {
-      const code = String(roomId || '').trim();
+    async joinRoom({ commit, dispatch }, target) {
+      let code = '';
+      let inviteToken = '';
+      if (target && typeof target === 'object') {
+        code = String(target.roomId || '').trim();
+        inviteToken = String(target.inviteToken || '').trim();
+      } else {
+        const parsed = parseRoomHash(target);
+        code = parsed.roomId;
+        inviteToken = parsed.inviteToken;
+      }
       await apiService.tryRestoreInGameSession(code);
-      await dispatch('ensureAuth');
+      await dispatch('ensureAuth', inviteToken ? { roomId: code, inviteToken } : null);
       const res = await apiService.joinRoom(code);
       const resolvedRoomId = (res && res.room_id) || code;
       apiService.saveRoomSession(resolvedRoomId);
       commit('setRoomId', resolvedRoomId);
+      commit('setInviteToken', (res && res.invite_token) || inviteToken || '');
       commit('setIsRoomOwner', false);
       await dispatch('refreshAssistantAvailability');
       commit('ui/setScreen', 'lobby');
@@ -231,6 +247,7 @@ export default new Vuex.Store({
       const resolvedRoomId = (res && res.room_id) || session.roomId;
       apiService.saveRoomSession(resolvedRoomId);
       commit('setRoomId', resolvedRoomId);
+      commit('setInviteToken', (res && res.invite_token) || '');
       commit('setIsRoomOwner', false);
       await dispatch('refreshAssistantAvailability');
       commit('ui/setScreen', 'lobby');

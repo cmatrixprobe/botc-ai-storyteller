@@ -96,4 +96,54 @@ func TestPasscodeGateAndStaticSPAHosting(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown /v1/ route, got %d", rec.Code)
 	}
+
+	// 5. Room QR invite token lets friends quickLogin & join without ACCESS_PASSCODE
+	createReq := httptest.NewRequest(http.MethodPost, "/v1/rooms/", bytes.NewBufferString(`{}`))
+	createReq.Header.Set("Authorization", "Bearer "+authResp.Token)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, createReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 creating room, got %d %s", rec.Code, rec.Body.String())
+	}
+	var createResp CreateRoomResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &createResp); err != nil || createResp.RoomID == "" || createResp.InviteToken == "" {
+		t.Fatalf("expected room_id and invite_token, got %s", rec.Body.String())
+	}
+
+	// Wrong invite token still rejected with 403
+	badInviteBody, _ := json.Marshal(map[string]string{
+		"name":         "FakeGuest",
+		"invite_room":  createResp.RoomID,
+		"invite_token": "0000000000000000",
+	})
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/auth/quick", bytes.NewReader(badInviteBody)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for forged invite token, got %d", rec.Code)
+	}
+
+	// Valid QR invite token succeeds WITHOUT passcode!
+	goodInviteBody, _ := json.Marshal(map[string]string{
+		"name":         "QRGuest",
+		"invite_room":  createResp.RoomID,
+		"invite_token": createResp.InviteToken,
+	})
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/auth/quick", bytes.NewReader(goodInviteBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid room invite token, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var guestAuth QuickLoginResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &guestAuth); err != nil || guestAuth.Token == "" {
+		t.Fatalf("expected guest JWT token, got %s", rec.Body.String())
+	}
+
+	// Guest joins the room using their JWT and gets the invite_token echoed back
+	joinReq := httptest.NewRequest(http.MethodPost, "/v1/rooms/"+createResp.RoomID+"/join", bytes.NewBufferString(`{}`))
+	joinReq.Header.Set("Authorization", "Bearer "+guestAuth.Token)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, joinReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), createResp.InviteToken) {
+		t.Fatalf("expected guest join 200 with invite_token, got %d %s", rec.Code, rec.Body.String())
+	}
 }

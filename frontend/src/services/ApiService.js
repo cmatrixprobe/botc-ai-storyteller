@@ -28,6 +28,33 @@ const PASSCODE_KEY = 'botc_passcode';
 const ROOM_SESSIONS_KEY = 'botc_room_sessions_v1';
 const SESSION_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 hours
 
+/**
+ * Parse a room hash, invite URL, or plain room code into { roomId, inviteToken }.
+ * Examples:
+ *   "#482910?inv=a1b2c3d4e5f60718" -> { roomId: "482910", inviteToken: "a1b2c3d4e5f60718" }
+ *   "https://host/#482910?inv=..." -> { roomId: "482910", inviteToken: "..." }
+ *   "482910"                       -> { roomId: "482910", inviteToken: "" }
+ */
+export function parseRoomHash(input) {
+  let raw = String(input || '').trim();
+  if (!raw) return { roomId: '', inviteToken: '' };
+  const hashIdx = raw.indexOf('#');
+  if (hashIdx >= 0) {
+    raw = raw.slice(hashIdx + 1).trim();
+  }
+  let roomId = raw;
+  let inviteToken = '';
+  const qIdx = raw.indexOf('?');
+  if (qIdx >= 0) {
+    roomId = raw.slice(0, qIdx).trim();
+    try {
+      const params = new URLSearchParams(raw.slice(qIdx + 1));
+      inviteToken = String(params.get('inv') || '').trim();
+    } catch (_e) { /* ignore malformed query */ }
+  }
+  return { roomId, inviteToken };
+}
+
 class ApiService {
   constructor() {
     this._token = sessionStorage.getItem(TOKEN_KEY) || '';
@@ -243,18 +270,26 @@ class ApiService {
 
   /**
    * Quick login — creates a temporary account with just a display name.
-   * Backend: POST /v1/auth/quick { name, passcode }
+   * Accepts either ACCESS_PASSCODE or a room-scoped QR invite token.
+   * Backend: POST /v1/auth/quick { name, passcode, invite_room, invite_token }
    * Returns: { token, user_id, name }
    */
-  async quickLogin(name) {
+  async quickLogin(name, invite = null) {
     const headers = { 'Content-Type': 'application/json' };
     if (this._passcode) {
       headers['X-Access-Passcode'] = this._passcode;
     }
+    const body = { name: name || 'Player', passcode: this._passcode || '' };
+    if (invite && invite.roomId && invite.inviteToken) {
+      body.invite_room = invite.roomId;
+      body.invite_token = invite.inviteToken;
+      headers['X-Invite-Room'] = invite.roomId;
+      headers['X-Invite-Token'] = invite.inviteToken;
+    }
     const response = await fetch(`${API_BASE}/v1/auth/quick`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ name: name || 'Player', passcode: this._passcode || '' })
+      body: JSON.stringify(body)
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
@@ -271,10 +306,10 @@ class ApiService {
   /**
    * Ensure we have a valid auth token. If not, do quick login.
    */
-  async ensureAuth() {
+  async ensureAuth(invite = null) {
     if (this._token) return;
     const name = this._displayName || ('Player_' + Math.random().toString(36).substr(2, 4));
-    await this.quickLogin(name);
+    await this.quickLogin(name, invite);
   }
 
   /**

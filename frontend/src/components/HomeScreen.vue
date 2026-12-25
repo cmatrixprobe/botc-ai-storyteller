@@ -26,7 +26,7 @@
         />
       </div>
 
-      <div class="home-screen__nickname-box" v-if="passcodeRequired">
+      <div class="home-screen__nickname-box" v-if="passcodeRequired && !pendingInviteToken">
         <input
           class="home-screen__nickname-input"
           type="password"
@@ -51,7 +51,7 @@
       <button
         v-if="pendingHashRoom"
         class="button townsfolk home-screen__btn"
-        @click="joinRoom(pendingHashRoom)"
+        @click="joinInvitedRoom"
         :class="{ disabled: loading }"
       >
         <font-awesome-icon icon="link" />
@@ -110,7 +110,7 @@
 <script>
 import JoinRoomSheet from "./JoinRoomSheet";
 import StatsModal from "./StatsModal";
-import apiService from "../services/ApiService";
+import apiService, { parseRoomHash } from "../services/ApiService";
 import { fetchServerStats, findPlayerInLeaderboard } from "../services/StatsService";
 
 export default {
@@ -122,6 +122,7 @@ export default {
       passcode: apiService.passcode || "",
       passcodeRequired: false,
       pendingHashRoom: "",
+      pendingInviteToken: "",
       recoverableRoom: null,
       showJoinSheet: false,
       showStatsModal: false,
@@ -156,8 +157,11 @@ export default {
     }
   },
   async mounted() {
-    const hash = window.location.hash ? window.location.hash.substr(1).trim() : "";
-    if (hash) this.pendingHashRoom = hash;
+    const parsed = parseRoomHash(window.location.hash);
+    if (parsed.roomId) {
+      this.pendingHashRoom = parsed.roomId;
+      this.pendingInviteToken = parsed.inviteToken;
+    }
     const status = await apiService.getAccessStatus();
     this.passcodeRequired = !!(status && status.passcode_required);
     this.loadStatsPreview();
@@ -221,6 +225,12 @@ export default {
       } finally {
         this.loading = false;
       }
+    },
+    joinInvitedRoom() {
+      this.joinRoom({
+        roomId: this.pendingHashRoom,
+        inviteToken: this.pendingInviteToken
+      });
     },
     async joinRoom(roomCode) {
       this.showJoinSheet = false;
