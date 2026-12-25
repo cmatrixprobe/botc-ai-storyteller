@@ -1,0 +1,1217 @@
+// engine_snv.go — 《梦殒春宵》（Sects & Violets）全 25 角色自动规则引擎与 AI 创意裁决集成
+//
+// 完整实现：
+//   镇民(13)：钟表匠、筑梦师、舞蛇人、数学家、卖花女孩、城镇公告员、神谕者、博学者、女裁缝、哲学家、艺术家、杂耍艺人、贤者
+//   外来者(4)：畸形秀演员、心上人、理发师、呆瓜
+//   爪牙(4)：镜像双子、女巫、洗脑师、麻脸巫婆
+//   恶魔(4)：方古、亡骨魔、诺-达鲺、涡流
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
+)
+
+func ensureSnVState(state *State) *SnVState {
+	if state.SnV == nil {
+		state.SnV = &SnVState{}
+	}
+	if state.SnV.VigormortisKeptMinions == nil {
+		state.SnV.VigormortisKeptMinions = make(map[string]bool)
+	}
+	if state.SnV.VigormortisPoisonedIDs == nil {
+		state.SnV.VigormortisPoisonedIDs = make(map[string]bool)
+	}
+	return state.SnV
+}
+
+func emitSnVPatchEvent(cmd types.CommandEnvelope, snv *SnVState) types.Event {
+	raw, _ := json.Marshal(snv)
+	return newEvent(cmd, "snv.state.patch", map[string]string{"snv": string(raw)})
+}
+
+func isVortoxActive(state State) bool {
+	demon, ok := state.Players[state.DemonID]
+	if !ok || !demon.Alive || demon.TrueRole != "vortox" {
+		return false
+	}
+	return !isSnVMalfunctioning(state, state.DemonID)
+}
+
+// noDashiiPoisonedSet returns the 2 nearest Townsfolk neighbors (clockwise & counterclockwise) of a healthy No Dashii.
+func noDashiiPoisonedSet(state State) map[string]bool {
+	res := map[string]bool{}
+	demon, ok := state.Players[state.DemonID]
+	if !ok || !demon.Alive || demon.TrueRole != "nodashii" {
+		return res
+	}
+	if demon.IsPoisoned || (state.SnV != nil && (state.SnV.SweetheartDrunkID == state.DemonID || state.SnV.PhilosopherDrunkID == state.DemonID)) {
+		return res
+	}
+	idx := -1
+	for i, uid := range state.SeatOrder {
+		if uid == state.DemonID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return res
+	}
+	n := len(state.SeatOrder)
+	// Counterclockwise nearest Townsfolk
+	for step := 1; step < n; step++ {
+		uid := state.SeatOrder[(idx-step+n)%n]
+		if p, ok := state.Players[uid]; ok {
+			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
+				res[uid] = true
+				break
+			}
+		}
+	}
+	// Clockwise nearest Townsfolk
+	for step := 1; step < n; step++ {
+		uid := state.SeatOrder[(idx+step)%n]
+		if p, ok := state.Players[uid]; ok {
+			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
+				res[uid] = true
+				break
+			}
+		}
+	}
+	return res
+}
+
+func isSnVMalfunctioning(state State, userID string) bool {
+	p, ok := state.Players[userID]
+	if !ok {
+		return true
+	}
+	if p.IsPoisoned {
+		return true
+	}
+	if state.SnV != nil {
+		if state.SnV.SweetheartDrunkID == userID ||
+			state.SnV.PhilosopherDrunkID == userID ||
+			state.SnV.SnakeCharmedOldDemonID == userID ||
+			state.SnV.VigormortisPoisonedIDs[userID] {
+			return true
+		}
+	}
+	if p.TrueRole != "nodashii" && noDashiiPoisonedSet(state)[userID] {
+		return true
+	}
+	return false
+}
+
+// === SNV DAYTIME COMMANDS ===
+
+// handleSavantVisit lets Savant (or Philosopher-Savant) receive 2 private statements (1 true, 1 false; both false under Vortox).
+func handleSavantVisit(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
+	if !isDaytimePhase(state.Phase) {
+		return nil, nil, fmt.Errorf("savant can only visit during daytime")
+	}
+	if state.Edition != string(game.EditionSectsAndViolet) {
+		return nil, nil, fmt.Errorf("savant is only available in Sects & Violets")
+	}
+	actor, ok := state.Players[cmd.ActorUserID]
+	if !ok || !actor.Alive || actor.IsDM {
+		return nil, nil, fmt.Errorf("only alive players can use savant")
+	}
+	snv := ensureSnVState(&state).Copy()
+	isSavant := actor.TrueRole == "savant" || (snv.PhilosopherID == cmd.ActorUserID && snv.PhilosopherAbilityRole == "savant")
+	if !isSavant {
+		return nil, nil, fmt.Errorf("only Savant can visit the Storyteller")
+	}
+	if snv.SavantUsedDay == state.DayCount {
+		return nil, nil, fmt.Errorf("savant already visited today")
+	}
+
+	vortox := isVortoxActive(state)
+	mal := isSnVMalfunctioning(state, cmd.ActorUserID)
+	stmts, reasoning := generateSavantStatements(state, cmd.ActorUserID, vortox, mal, judge)
+	snv.SavantUsedDay = state.DayCount
+	if vortox || mal {
+		snv.AbnormalCount++
+	}
+
+	msg := fmt.Sprintf("博学者信息（%s）：\n① %s\n② %s",
+		func() string {
+			if vortox {
+				return "今日两条陈述"
+			}
+			return "一条真、一条假"
+		}(), stmts[0], stmts[1])
+
+	infoPayload := map[string]string{
+		"user_id":   cmd.ActorUserID,
+		"role_id":   "savant",
+		"info_type": "savant",
+		"content":   "{}",
+		"message":   msg,
+	}
+	if vortox || mal {
+		infoPayload["is_false"] = "true"
+	}
+
+	events := []types.Event{
+		emitSnVPatchEvent(cmd, snv),
+		newEvent(cmd, "night.info", infoPayload),
+	}
+	if reasoning != "" {
+		events = append(events, newEvent(cmd, "ai.decision", map[string]string{
+			"night":        fmt.Sprintf("%d", state.NightCount),
+			"user_id":      cmd.ActorUserID,
+			"player_name":  actor.Name,
+			"role":         "savant",
+			"true_result":  "savant_visit",
+			"given_result": fmt.Sprintf("%s / %s（%s）", stmts[0], stmts[1], reasoning),
+			"timestamp":    fmt.Sprintf("%d", time.Now().UnixMilli()),
+		}))
+	}
+	return events, acceptedResult(cmd.CommandID), nil
+}
+
+// handleArtistAsk lets Artist (or Philosopher-Artist) ask 1 yes/no question privately to the AI Storyteller.
+func handleArtistAsk(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
+	if !isDaytimePhase(state.Phase) {
+		return nil, nil, fmt.Errorf("artist can only ask during daytime")
+	}
+	if state.Edition != string(game.EditionSectsAndViolet) {
+		return nil, nil, fmt.Errorf("artist is only available in Sects & Violets")
+	}
+	actor, ok := state.Players[cmd.ActorUserID]
+	if !ok || !actor.Alive || actor.IsDM {
+		return nil, nil, fmt.Errorf("only alive players can ask")
+	}
+	snv := ensureSnVState(&state).Copy()
+	isArtist := actor.TrueRole == "artist" || (snv.PhilosopherID == cmd.ActorUserID && snv.PhilosopherAbilityRole == "artist")
+	if !isArtist {
+		return nil, nil, fmt.Errorf("only Artist can ask the Storyteller")
+	}
+	if snv.ArtistUsed {
+		return nil, nil, fmt.Errorf("artist has already used ability")
+	}
+
+	var payload map[string]string
+	_ = json.Unmarshal(cmd.Payload, &payload)
+	question := strings.TrimSpace(payload["question"])
+	if question == "" {
+		return nil, nil, fmt.Errorf("question required")
+	}
+
+	vortox := isVortoxActive(state)
+	mal := isSnVMalfunctioning(state, cmd.ActorUserID)
+	answerBool, reasoning := answerArtistQuestion(state, cmd.ActorUserID, question, vortox, mal, judge)
+	snv.ArtistUsed = true
+	if vortox || mal {
+		snv.AbnormalCount++
+	}
+
+	ansCN := "否"
+	if answerBool {
+		ansCN = "是"
+	}
+	msg := fmt.Sprintf("艺术家提问「%s」→ 说书人回答：【%s】", question, ansCN)
+	infoPayload := map[string]string{
+		"user_id":   cmd.ActorUserID,
+		"role_id":   "artist",
+		"info_type": "artist",
+		"content":   fmt.Sprintf(`{"answer":%t}`, answerBool),
+		"message":   msg,
+	}
+	if vortox || mal {
+		infoPayload["is_false"] = "true"
+	}
+
+	events := []types.Event{
+		emitSnVPatchEvent(cmd, snv),
+		newEvent(cmd, "night.info", infoPayload),
+	}
+	if reasoning != "" {
+		events = append(events, newEvent(cmd, "ai.decision", map[string]string{
+			"night":        fmt.Sprintf("%d", state.NightCount),
+			"user_id":      cmd.ActorUserID,
+			"player_name":  actor.Name,
+			"role":         "artist",
+			"true_result":  question,
+			"given_result": fmt.Sprintf("回答：%s（%s）", ansCN, reasoning),
+			"timestamp":    fmt.Sprintf("%d", time.Now().UnixMilli()),
+		}))
+	}
+	return events, acceptedResult(cmd.CommandID), nil
+}
+
+// handleJugglerGuess lets any player publicly announce up to 5 seat-role guesses on Day 1 (scored tonight if true Juggler).
+func handleJugglerGuess(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+	if !isDaytimePhase(state.Phase) {
+		return nil, nil, fmt.Errorf("juggler can only guess during daytime")
+	}
+	if state.Edition != string(game.EditionSectsAndViolet) {
+		return nil, nil, fmt.Errorf("juggler is only available in Sects & Violets")
+	}
+	actor, ok := state.Players[cmd.ActorUserID]
+	if !ok || !actor.Alive || actor.IsDM {
+		return nil, nil, fmt.Errorf("only alive players can guess")
+	}
+
+	var req struct {
+		Guesses []JugglerGuess `json:"guesses"`
+	}
+	if err := json.Unmarshal(cmd.Payload, &req); err != nil || len(req.Guesses) == 0 {
+		return nil, nil, fmt.Errorf("at least 1 guess required")
+	}
+	if len(req.Guesses) > 5 {
+		req.Guesses = req.Guesses[:5]
+	}
+
+	var summaryParts []string
+	for _, g := range req.Guesses {
+		seat := "?"
+		if p, exists := state.Players[g.UserID]; exists {
+			seat = fmt.Sprintf("%d号", p.SeatNumber)
+		}
+		rName := g.RoleID
+		if r := game.GetRoleByID(g.RoleID); r != nil && r.NameCN != "" {
+			rName = r.NameCN
+		}
+		summaryParts = append(summaryParts, fmt.Sprintf("%s=%s", seat, rName))
+	}
+
+	events := []types.Event{
+		newEvent(cmd, "public.chat", map[string]string{
+			"message":     fmt.Sprintf("【杂耍艺人公开猜测】%d号(%s)：%s", actor.SeatNumber, actor.Name, strings.Join(summaryParts, "，")),
+			"sender_name": actor.Name,
+			"sender_seat": fmt.Sprintf("%d", actor.SeatNumber),
+		}),
+	}
+
+	snv := ensureSnVState(&state).Copy()
+	isJuggler := actor.TrueRole == "juggler" || (snv.PhilosopherID == cmd.ActorUserID && snv.PhilosopherAbilityRole == "juggler")
+	if isJuggler && !snv.JugglerScored {
+		snv.JugglerUserID = cmd.ActorUserID
+		snv.JugglerGuesses = req.Guesses
+		events = append(events, emitSnVPatchEvent(cmd, snv))
+	}
+
+	return events, acceptedResult(cmd.CommandID), nil
+}
+
+// handleKlutzChoose lets a dead player publicly pick an alive player; if true Klutz picks Evil, Good loses!
+func handleKlutzChoose(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+	if state.Edition != string(game.EditionSectsAndViolet) {
+		return nil, nil, fmt.Errorf("klutz is only available in Sects & Violets")
+	}
+	actor, ok := state.Players[cmd.ActorUserID]
+	if !ok || actor.Alive || actor.IsDM {
+		return nil, nil, fmt.Errorf("only a dead player can claim Klutz")
+	}
+	var payload map[string]string
+	_ = json.Unmarshal(cmd.Payload, &payload)
+	targetID := payload["target"]
+	target, exists := state.Players[targetID]
+	if !exists || !target.Alive || target.IsDM {
+		return nil, nil, ErrInvalidTarget
+	}
+
+	events := []types.Event{
+		newEvent(cmd, "public.chat", map[string]string{
+			"message":     fmt.Sprintf("【呆瓜死后指认】已死亡的 %d号(%s) 公开选择了 %d号(%s)", actor.SeatNumber, actor.Name, target.SeatNumber, target.Name),
+			"sender_name": actor.Name,
+			"sender_seat": fmt.Sprintf("%d", actor.SeatNumber),
+		}),
+	}
+
+	snv := ensureSnVState(&state).Copy()
+	if actor.TrueRole == "klutz" && !snv.KlutzUsed && !isSnVMalfunctioning(state, cmd.ActorUserID) {
+		snv.KlutzUsed = true
+		events = append(events, emitSnVPatchEvent(cmd, snv))
+		if target.Team == "evil" {
+			events = append(events, newEvent(cmd, "game.ended", map[string]string{
+				"winner": "evil",
+				"reason": fmt.Sprintf("呆瓜死后指认了邪恶玩家 %d号(%s)，邪恶阵营获胜", target.SeatNumber, target.Name),
+			}))
+		}
+	}
+
+	return events, acceptedResult(cmd.CommandID), nil
+}
+
+// === SNV DUSK & EXECUTION ===
+
+func resolveSnVExecutionAndDusk(state State, cmd types.CommandEnvelope) ([]types.Event, bool) {
+	events := []types.Event{}
+	snv := ensureSnVState(&state).Copy()
+	snv.BarberDied = false
+	snv.SageKilledTonight = false
+
+	// Execute on-the-block player
+	executedAny := state.ExecutedToday != ""
+	if state.OnTheBlock != nil && state.ExecutedToday == "" {
+		execUID := state.OnTheBlock.UserID
+		executedAny = true
+		events = append(events, newEvent(cmd, "execution.resolved", map[string]string{
+			"result":   "executed",
+			"executed": execUID,
+		}))
+		events = append(events, newEvent(cmd, "player.died", map[string]string{
+			"user_id": execUID,
+			"cause":   "execution",
+		}))
+		if p, ok := state.Players[execUID]; ok {
+			p.Alive = false
+			state.Players[execUID] = p
+			// Sweetheart death -> permanently drunk 1 alive good player
+			if p.TrueRole == "sweetheart" && snv.SweetheartDrunkID == "" && !isSnVMalfunctioning(state, execUID) {
+				if drunkID := pickRandomAliveGood(state, execUID); drunkID != "" {
+					snv.SweetheartDrunkID = drunkID
+				}
+			}
+			if p.TrueRole == "barber" && !isSnVMalfunctioning(state, execUID) {
+				snv.BarberDied = true
+			}
+		}
+		state.ExecutedToday = execUID
+	}
+
+	// Vortox rule: each day, if NO ONE is executed, Evil wins immediately!
+	if !executedAny && isVortoxActive(state) {
+		events = append(events, emitSnVPatchEvent(cmd, snv))
+		events = append(events, newEvent(cmd, "game.ended", map[string]string{
+			"winner": "evil",
+			"reason": "涡流生效：今天白天无人被处决，邪恶阵营获胜",
+		}))
+		return events, true
+	}
+
+	// Check Good Twin execution / Demon death win conditions
+	state.SnV = snv
+	events = append(events, emitSnVPatchEvent(cmd, snv))
+	winEvs := checkWinCondition(state, cmd)
+	if hasEventType(winEvs, "game.ended") {
+		events = append(events, winEvs...)
+		return events, true
+	}
+
+	// Reset per-night SnV transient trackers at dusk
+	snv.WitchCursedID = ""
+	snv.CerenovusTargetID = ""
+	snv.CerenovusMadRole = ""
+	snv.AbnormalCount = 0
+	events = append(events, emitSnVPatchEvent(cmd, snv))
+	return events, false
+}
+
+// === SNV DYNAMIC NIGHT ORDER ===
+
+func buildSnVNightOrder(state State, firstNight bool) []NightAction {
+	snv := state.SnV
+	if snv == nil {
+		snv = &SnVState{}
+	}
+
+	type entry struct {
+		uid        string
+		roleID     string
+		order      int
+		actionType game.ActionType
+	}
+	var list []entry
+
+	for uid, p := range state.Players {
+		if p.IsDM {
+			continue
+		}
+		// Vigormortis dead Minions keep their night ability!
+		aliveOrKept := p.Alive || snv.VigormortisKeptMinions[uid]
+		if !aliveOrKept {
+			continue
+		}
+
+		// Philosopher using gained ability after activating
+		effectiveRoleID := p.TrueRole
+		if p.TrueRole == "philosopher" && snv.PhilosopherUsed && snv.PhilosopherAbilityRole != "" {
+			effectiveRoleID = snv.PhilosopherAbilityRole
+		}
+
+		if effectiveRoleID == "seamstress" && snv.SeamstressUsed {
+			continue
+		}
+		if effectiveRoleID == "philosopher" && snv.PhilosopherUsed {
+			continue
+		}
+		// Juggler only wakes on the night right after Day 1 guesses
+		if effectiveRoleID == "juggler" && (firstNight || len(snv.JugglerGuesses) == 0 || snv.JugglerScored) {
+			continue
+		}
+		// Sage is handled automatically in info distribution when killed by Demon tonight
+		if effectiveRoleID == "sage" {
+			continue
+		}
+
+		role := game.GetRoleByID(effectiveRoleID)
+		if role == nil {
+			continue
+		}
+		order := role.OtherNightOrder
+		actType := role.NightActionType
+		if firstNight {
+			order = role.FirstNightOrder
+			actType = role.FirstNightActionType
+		}
+		if order <= 0 || actType == "" || actType == game.ActionNoAction {
+			continue
+		}
+
+		list = append(list, entry{
+			uid:        uid,
+			roleID:     effectiveRoleID,
+			order:      order,
+			actionType: actType,
+		})
+	}
+
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].order != list[j].order {
+			return list[i].order < list[j].order
+		}
+		return state.Players[list[i].uid].SeatNumber < state.Players[list[j].uid].SeatNumber
+	})
+
+	actions := make([]NightAction, 0, len(list))
+	for i, e := range list {
+		actions = append(actions, NightAction{
+			UserID:     e.uid,
+			RoleID:     e.roleID,
+			Order:      i + 1,
+			ActionType: string(e.actionType),
+		})
+	}
+	return actions
+}
+
+// === SNV NIGHT RESOLUTION ===
+
+func resolveNightSnV(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
+	events := []types.Event{}
+	isFirstNight := state.Phase == PhaseFirstNight
+	snv := ensureSnVState(&state).Copy()
+	snv.SageKilledTonight = false
+
+	actionByRole := make(map[string]NightAction)
+	for _, a := range state.NightActions {
+		if a.Completed {
+			actionByRole[a.RoleID] = a
+		}
+	}
+
+	// 1. Philosopher (once per game): choose a Good role -> gain ability & drunk original holder if in play
+	if act, ok := actionByRole["philosopher"]; ok && act.TargetRole != "" && !snv.PhilosopherUsed {
+		if r := game.GetRoleByID(act.TargetRole); r != nil && r.Team == game.TeamGood {
+			snv.PhilosopherUsed = true
+			snv.PhilosopherID = act.UserID
+			snv.PhilosopherAbilityRole = act.TargetRole
+			if !isSnVMalfunctioning(state, act.UserID) {
+				for uid, p := range state.Players {
+					if uid != act.UserID && p.TrueRole == act.TargetRole {
+						snv.PhilosopherDrunkID = uid
+						snv.AbnormalCount++
+						break
+					}
+				}
+			}
+			slog.Info("snv.night: philosopher gained role", "phil", act.UserID, "role", act.TargetRole, "drunk", snv.PhilosopherDrunkID)
+		}
+	}
+
+	// 2. Snake Charmer: choose an alive player; if Demon -> swap roles & alignments and poison old Demon!
+	if act, ok := actionByRole["snakecharmer"]; ok && len(act.TargetIDs) > 0 {
+		state.SnV = snv
+		if !isSnVMalfunctioning(state, act.UserID) {
+			tid := act.TargetIDs[0]
+			if tid == state.DemonID {
+				scPlayer := state.Players[act.UserID]
+				demonPlayer := state.Players[tid]
+				demonRole := demonPlayer.TrueRole
+
+				// Swap roles & teams
+				scPlayer.TrueRole = demonRole
+				scPlayer.Role = demonRole
+				scPlayer.Team = "evil"
+				state.Players[act.UserID] = scPlayer
+
+				demonPlayer.TrueRole = "snakecharmer"
+				demonPlayer.Role = "snakecharmer"
+				demonPlayer.Team = "good"
+				demonPlayer.IsPoisoned = true
+				state.Players[tid] = demonPlayer
+
+				state.DemonID = act.UserID
+				snv.SnakeCharmedOldDemonID = tid
+				snv.AbnormalCount++
+
+				events = append(events,
+					newEvent(cmd, "demon.changed", map[string]string{"old_demon": tid, "new_demon": act.UserID, "reason": "snakecharmer"}),
+					newEvent(cmd, "role.assigned", map[string]string{"user_id": act.UserID, "role": demonRole, "true_role": demonRole, "team": "evil", "is_demon": "true"}),
+					newEvent(cmd, "role.assigned", map[string]string{"user_id": tid, "role": "snakecharmer", "true_role": "snakecharmer", "team": "good"}),
+					newEvent(cmd, "player.alignment.changed", map[string]string{"user_id": act.UserID, "team": "evil"}),
+					newEvent(cmd, "player.alignment.changed", map[string]string{"user_id": tid, "team": "good"}),
+					newEvent(cmd, "player.poisoned", map[string]string{"user_id": tid}),
+					newEvent(cmd, "night.info", map[string]string{
+						"user_id": act.UserID, "role_id": demonRole, "info_type": "snakecharmer_swap", "content": "{}",
+						"message": fmt.Sprintf("你选中了恶魔！你现在成为了邪恶的 %s！", roleNameCN(demonRole)),
+					}),
+					newEvent(cmd, "night.info", map[string]string{
+						"user_id": tid, "role_id": "snakecharmer", "info_type": "snakecharmer_swap", "content": "{}",
+						"message": "舞蛇人选中了你！你现在成为了善良且中毒的舞蛇人。",
+					}),
+				)
+			}
+		} else {
+			snv.AbnormalCount++
+		}
+	}
+
+	// 3. Witch: curse 1 player for tomorrow's nominations
+	if act, ok := actionByRole["witch"]; ok && len(act.TargetIDs) > 0 {
+		state.SnV = snv
+		if !isSnVMalfunctioning(state, act.UserID) {
+			snv.WitchCursedID = act.TargetIDs[0]
+		} else {
+			snv.AbnormalCount++
+		}
+	}
+
+	// 4. Cerenovus: pick player + good role -> notify target of madness requirement
+	if act, ok := actionByRole["cerenovus"]; ok && len(act.TargetIDs) > 0 && act.TargetRole != "" {
+		state.SnV = snv
+		if !isSnVMalfunctioning(state, act.UserID) {
+			snv.CerenovusTargetID = act.TargetIDs[0]
+			snv.CerenovusMadRole = act.TargetRole
+			events = append(events, newEvent(cmd, "night.info", map[string]string{
+				"user_id":   snv.CerenovusTargetID,
+				"role_id":   state.Players[snv.CerenovusTargetID].Role,
+				"info_type": "cerenovus_madness",
+				"content":   fmt.Sprintf(`{"mad_role":"%s"}`, act.TargetRole),
+				"message":   fmt.Sprintf("洗脑师对你发动了能力：明天请“疯狂”地宣称自己是【%s】，否则可能会被处决！", roleNameCN(act.TargetRole)),
+			}))
+		} else {
+			snv.AbnormalCount++
+		}
+	}
+
+	// 5. Pit-Hag (nights 2+): change target into an out-of-play character
+	pithagCreatedDemon := false
+	if !isFirstNight {
+		if act, ok := actionByRole["pithag"]; ok && len(act.TargetIDs) > 0 && act.TargetRole != "" {
+			state.SnV = snv
+			if !isSnVMalfunctioning(state, act.UserID) {
+				targetID := act.TargetIDs[0]
+				newRole := game.GetRoleByID(act.TargetRole)
+				inPlay := false
+				for _, pl := range state.Players {
+					if pl.TrueRole == act.TargetRole {
+						inPlay = true
+						break
+					}
+				}
+				if newRole != nil && !inPlay {
+					tp := state.Players[targetID]
+					tp.TrueRole = newRole.ID
+					tp.Role = newRole.ID
+					state.Players[targetID] = tp
+					if newRole.Type == game.RoleDemon {
+						pithagCreatedDemon = true
+						oldDemon := state.DemonID
+						state.DemonID = targetID
+						events = append(events, newEvent(cmd, "demon.changed", map[string]string{
+							"old_demon": oldDemon, "new_demon": targetID, "reason": "pithag",
+						}))
+					}
+					events = append(events,
+						newEvent(cmd, "role.assigned", map[string]string{
+							"user_id": targetID, "role": newRole.ID, "true_role": newRole.ID, "team": tp.Team,
+						}),
+						newEvent(cmd, "night.info", map[string]string{
+							"user_id": targetID, "role_id": newRole.ID, "info_type": "pithag_change", "content": "{}",
+							"message": fmt.Sprintf("麻脸巫婆改变了你的角色：你现在是【%s】！", roleNameCN(newRole.ID)),
+						}),
+					)
+				}
+			} else {
+				snv.AbnormalCount++
+			}
+		}
+	}
+
+	// 6. SnV Demon Kill (nights 2+, skipped if Pit-Hag just created a new Demon)
+	if !isFirstNight && !pithagCreatedDemon {
+		if demon, ok := state.Players[state.DemonID]; ok && demon.Alive {
+			state.SnV = snv
+			if demonAct, acted := actionByRole[demon.TrueRole]; acted && len(demonAct.TargetIDs) > 0 && !isSnVMalfunctioning(state, state.DemonID) {
+				tid := demonAct.TargetIDs[0]
+				if target, exists := state.Players[tid]; exists && target.Alive {
+					targetRole := game.GetRoleByID(target.TrueRole)
+
+					// Fang Gu jump: 1st Outsider Fang Gu kills becomes evil Fang Gu and old Fang Gu dies instead!
+					if demon.TrueRole == "fanggu" && !snv.FangGuJumped && targetRole != nil && targetRole.Type == game.RoleOutsider {
+						snv.FangGuJumped = true
+						demon.Alive = false
+						state.Players[state.DemonID] = demon
+
+						target.TrueRole = "fanggu"
+						target.Role = "fanggu"
+						target.Team = "evil"
+						state.Players[tid] = target
+
+						oldDemon := state.DemonID
+						state.DemonID = tid
+						events = append(events,
+							newEvent(cmd, "player.died", map[string]string{"user_id": oldDemon, "cause": "fanggu_jump"}),
+							newEvent(cmd, "demon.changed", map[string]string{"old_demon": oldDemon, "new_demon": tid, "reason": "fanggu_jump"}),
+							newEvent(cmd, "role.assigned", map[string]string{"user_id": tid, "role": "fanggu", "true_role": "fanggu", "team": "evil", "is_demon": "true"}),
+							newEvent(cmd, "player.alignment.changed", map[string]string{"user_id": tid, "team": "evil"}),
+							newEvent(cmd, "night.info", map[string]string{
+								"user_id": tid, "role_id": "fanggu", "info_type": "fanggu_jump", "content": "{}",
+								"message": "方古选择了你！你现在成为了新的邪恶恶魔【方古】！",
+							}),
+						)
+					} else {
+						// Standard kill
+						target.Alive = false
+						state.Players[tid] = target
+						events = append(events, newEvent(cmd, "player.died", map[string]string{"user_id": tid, "cause": "demon"}))
+
+						// Sage trigger
+						if target.TrueRole == "sage" || (snv.PhilosopherID == tid && snv.PhilosopherAbilityRole == "sage") {
+							snv.SageKilledTonight = true
+						}
+						// Sweetheart death -> permanently drunk 1 alive good player
+						if target.TrueRole == "sweetheart" && snv.SweetheartDrunkID == "" && !isSnVMalfunctioning(state, tid) {
+							if drunkID := pickRandomAliveGood(state, tid); drunkID != "" {
+								snv.SweetheartDrunkID = drunkID
+								snv.AbnormalCount++
+							}
+						}
+						// Barber death
+						if target.TrueRole == "barber" && !isSnVMalfunctioning(state, tid) {
+							snv.BarberDied = true
+						}
+						// Vigormortis kills Minion -> Minion keeps ability & poisons 1 Townsfolk neighbor!
+						if demon.TrueRole == "vigormortis" && targetRole != nil && targetRole.Type == game.RoleMinion {
+							snv.VigormortisKeptMinions[tid] = true
+							if neighbor := findNearestTownsfolkNeighbor(state, tid); neighbor != "" {
+								snv.VigormortisPoisonedIDs[neighbor] = true
+								snv.AbnormalCount++
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Mark Seamstress used if she submitted 2 targets tonight
+	if act, ok := actionByRole["seamstress"]; ok && len(act.TargetIDs) == 2 {
+		snv.SeamstressUsed = true
+	}
+
+	_ = judge
+	events = append(events, emitSnVPatchEvent(cmd, snv))
+	return events
+}
+
+// === SNV NIGHT INFO DISTRIBUTION ===
+
+func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
+	events := []types.Event{}
+	isFirstNight := state.Phase == PhaseFirstNight
+	snv := ensureSnVState(&state).Copy()
+	vortox := isVortoxActive(state)
+
+	seatCN := func(uid string) string {
+		if p, ok := state.Players[uid]; ok {
+			return fmt.Sprintf("玩家%d", p.SeatNumber)
+		}
+		return "未知玩家"
+	}
+
+	actionByRole := make(map[string]NightAction)
+	for _, a := range state.NightActions {
+		if a.Completed {
+			actionByRole[a.RoleID] = a
+		}
+	}
+
+	// 1. Evil Twin & Good Twin mutual recognition on First Night
+	if isFirstNight && snv.EvilTwinID != "" && snv.GoodTwinID != "" {
+		gt := state.Players[snv.GoodTwinID]
+		et := state.Players[snv.EvilTwinID]
+		events = append(events,
+			newEvent(cmd, "night.info", map[string]string{
+				"user_id": snv.EvilTwinID, "role_id": "eviltwin", "info_type": "eviltwin", "content": "{}",
+				"message": fmt.Sprintf("你的善良双子是 %s，他的角色是【%s】", seatCN(snv.GoodTwinID), roleNameCN(gt.TrueRole)),
+			}),
+			newEvent(cmd, "night.info", map[string]string{
+				"user_id": snv.GoodTwinID, "role_id": gt.Role, "info_type": "eviltwin", "content": "{}",
+				"message": fmt.Sprintf("镜像双子在场！%s 是邪恶的【%s】（镜像双子），与你互为双子", seatCN(snv.EvilTwinID), roleNameCN(et.TrueRole)),
+			}),
+		)
+	}
+
+	// 2. Clockmaker (First night): shortest distance between Demon and nearest Minion
+	if act, ok := actionByRole["clockmaker"]; ok && isFirstNight {
+		if p, exists := state.Players[act.UserID]; exists && p.Alive {
+			trueDist := computeDemonToMinionDistance(state)
+			mal := isSnVMalfunctioning(state, act.UserID)
+			isFalse := vortox || mal
+			shown := trueDist
+			if isFalse {
+				snv.AbnormalCount++
+				maxD := len(state.SeatOrder) / 2
+				if maxD < 2 {
+					maxD = 2
+				}
+				shown = (trueDist % maxD) + 1
+				if shown == trueDist {
+					shown = trueDist + 1
+				}
+			}
+			payload := map[string]string{
+				"user_id": act.UserID, "role_id": "clockmaker", "info_type": "clockmaker",
+				"content": fmt.Sprintf(`{"distance":%d}`, shown),
+				"message": fmt.Sprintf("你得知：恶魔与最近的爪牙之间的距离为 %d 步", shown),
+			}
+			if isFalse {
+				payload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", payload))
+		}
+	}
+
+	// 3. Dreamer: 1 good role + 1 evil role, 1 is target's true role (both wrong if Vortox/malfunctioning)
+	if act, ok := actionByRole["dreamer"]; ok && len(act.TargetIDs) == 1 {
+		if p, exists := state.Players[act.UserID]; exists && p.Alive {
+			tid := act.TargetIDs[0]
+			tp := state.Players[tid]
+			mal := isSnVMalfunctioning(state, act.UserID)
+			isFalse := vortox || mal
+			var goodRole, evilRole string
+			if !isFalse {
+				if tp.Team == "good" {
+					goodRole = tp.TrueRole
+					evilRole = pickRandomSnVRoleByTeam(game.TeamEvil, "")
+				} else {
+					evilRole = tp.TrueRole
+					goodRole = pickRandomSnVRoleByTeam(game.TeamGood, "")
+				}
+			} else {
+				snv.AbnormalCount++
+				goodRole = pickRandomSnVRoleByTeam(game.TeamGood, tp.TrueRole)
+				evilRole = pickRandomSnVRoleByTeam(game.TeamEvil, tp.TrueRole)
+			}
+			payload := map[string]string{
+				"user_id": act.UserID, "role_id": "dreamer", "info_type": "dreamer",
+				"content": fmt.Sprintf(`{"target":"%s","good":"%s","evil":"%s"}`, tid, goodRole, evilRole),
+				"message": fmt.Sprintf("你梦见 %s 是【%s】或【%s】", seatCN(tid), roleNameCN(goodRole), roleNameCN(evilRole)),
+			}
+			if isFalse {
+				payload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", payload))
+		}
+	}
+
+	// 4. Seamstress: whether 2 chosen players share alignment
+	if act, ok := actionByRole["seamstress"]; ok && len(act.TargetIDs) == 2 {
+		if p, exists := state.Players[act.UserID]; exists && p.Alive {
+			p1, p2 := state.Players[act.TargetIDs[0]], state.Players[act.TargetIDs[1]]
+			same := p1.Team == p2.Team
+			mal := isSnVMalfunctioning(state, act.UserID)
+			isFalse := vortox || mal
+			shown := same
+			if isFalse {
+				snv.AbnormalCount++
+				shown = !same
+			}
+			ans := "不同阵营"
+			if shown {
+				ans = "同一阵营"
+			}
+			payload := map[string]string{
+				"user_id": act.UserID, "role_id": "seamstress", "info_type": "seamstress",
+				"content": fmt.Sprintf(`{"same_team":%t}`, shown),
+				"message": fmt.Sprintf("你得知 %s 和 %s 属于【%s】", seatCN(act.TargetIDs[0]), seatCN(act.TargetIDs[1]), ans),
+			}
+			if isFalse {
+				payload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", payload))
+		}
+	}
+
+	// 5. Flowergirl (nights 2+): whether Demon voted today
+	if act, ok := actionByRole["flowergirl"]; ok && !isFirstNight {
+		if p, exists := state.Players[act.UserID]; exists && p.Alive {
+			mal := isSnVMalfunctioning(state, act.UserID)
+			isFalse := vortox || mal
+			shown := snv.DemonVotedToday
+			if isFalse {
+				snv.AbnormalCount++
+				shown = !shown
+			}
+			ans := "没有投过赞成票"
+			if shown {
+				ans = "投过赞成票"
+			}
+			payload := map[string]string{
+				"user_id": act.UserID, "role_id": "flowergirl", "info_type": "flowergirl",
+				"content": fmt.Sprintf(`{"demon_voted":%t}`, shown),
+				"message": fmt.Sprintf("你得知今天白天恶魔【%s】", ans),
+			}
+			if isFalse {
+				payload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", payload))
+		}
+	}
+
+	// 6. Town Crier (nights 2+): whether a Minion nominated today
+	if act, ok := actionByRole["towncrier"]; ok && !isFirstNight {
+		if p, exists := state.Players[act.UserID]; exists && p.Alive {
+			mal := isSnVMalfunctioning(state, act.UserID)
+			isFalse := vortox || mal
+			shown := snv.MinionNominatedToday
+			if isFalse {
+				snv.AbnormalCount++
+				shown = !shown
+			}
+			ans := "没有爪牙发起过提名"
+			if shown {
+				ans = "有爪牙发起过提名"
+			}
+			payload := map[string]string{
+				"user_id": act.UserID, "role_id": "towncrier", "info_type": "towncrier",
+				"content": fmt.Sprintf(`{"minion_nominated":%t}`, shown),
+				"message": fmt.Sprintf("你得知今天白天【%s】", ans),
+			}
+			if isFalse {
+				payload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", payload))
+		}
+	}
+
+	// 7. Oracle (nights 2+): count of dead evil players
+	if act, ok := actionByRole["oracle"]; ok && !isFirstNight {
+		if p, exists := state.Players[act.UserID]; exists && p.Alive {
+			deadEvil := 0
+			for _, pl := range state.Players {
+				if !pl.IsDM && !pl.Alive && pl.Team == "evil" {
+					deadEvil++
+				}
+			}
+			mal := isSnVMalfunctioning(state, act.UserID)
+			isFalse := vortox || mal
+			shown := deadEvil
+			if isFalse {
+				snv.AbnormalCount++
+				if deadEvil == 0 {
+					shown = 1
+				} else {
+					shown = deadEvil - 1
+				}
+			}
+			payload := map[string]string{
+				"user_id": act.UserID, "role_id": "oracle", "info_type": "oracle",
+				"content": fmt.Sprintf(`{"dead_evil":%d}`, shown),
+				"message": fmt.Sprintf("你得知当前已死亡的玩家中有 %d 名邪恶玩家", shown),
+			}
+			if isFalse {
+				payload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", payload))
+		}
+	}
+
+	// 8. Juggler (night 2): count how many Day 1 guesses were correct
+	if !isFirstNight && snv.JugglerUserID != "" && len(snv.JugglerGuesses) > 0 && !snv.JugglerScored {
+		snv.JugglerScored = true
+		if jp, exists := state.Players[snv.JugglerUserID]; exists && jp.Alive {
+			correct := 0
+			for _, g := range snv.JugglerGuesses {
+				if tp, ok := state.Players[g.UserID]; ok && tp.TrueRole == g.RoleID {
+					correct++
+				}
+			}
+			mal := isSnVMalfunctioning(state, snv.JugglerUserID)
+			isFalse := vortox || mal
+			shown := correct
+			if isFalse {
+				snv.AbnormalCount++
+				shown = (correct + 1) % (len(snv.JugglerGuesses) + 1)
+			}
+			payload := map[string]string{
+				"user_id": snv.JugglerUserID, "role_id": "juggler", "info_type": "juggler",
+				"content": fmt.Sprintf(`{"correct":%d}`, shown),
+				"message": fmt.Sprintf("你得知今天的杂耍猜测中共有 %d 个完全正确", shown),
+			}
+			if isFalse {
+				payload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", payload))
+		}
+	}
+
+	// 9. Sage: woken automatically when killed by Demon tonight!
+	if snv.SageKilledTonight {
+		for uid, p := range state.Players {
+			isSage := p.TrueRole == "sage" || (snv.PhilosopherID == uid && snv.PhilosopherAbilityRole == "sage")
+			if isSage && !p.Alive {
+				mal := isSnVMalfunctioning(state, uid)
+				isFalse := vortox || mal
+				var others []string
+				for oid, op := range state.Players {
+					if !op.IsDM && oid != uid {
+						others = append(others, oid)
+					}
+				}
+				var pA, pB string
+				if !isFalse && state.DemonID != "" {
+					pA = state.DemonID
+					for _, oid := range others {
+						if oid != state.DemonID {
+							pB = oid
+							break
+						}
+					}
+				} else {
+					snv.AbnormalCount++
+					for _, oid := range others {
+						if oid != state.DemonID {
+							if pA == "" {
+								pA = oid
+							} else if pB == "" {
+								pB = oid
+								break
+							}
+						}
+					}
+				}
+				if pA != "" && pB != "" {
+					if n, _ := rand.Int(rand.Reader, big.NewInt(2)); n.Int64() == 1 {
+						pA, pB = pB, pA
+					}
+					payload := map[string]string{
+						"user_id": uid, "role_id": "sage", "info_type": "sage",
+						"content": fmt.Sprintf(`{"players":["%s","%s"]}`, pA, pB),
+						"message": fmt.Sprintf("恶魔杀死了你！你临终得知 %s 或 %s 中有一人是恶魔", seatCN(pA), seatCN(pB)),
+					}
+					if isFalse {
+						payload["is_false"] = "true"
+					}
+					events = append(events, newEvent(cmd, "night.info", payload))
+				}
+			}
+		}
+	}
+
+	// 10. Mathematician (wakes LAST): counts how many players' abilities worked abnormally since dawn
+	if act, ok := actionByRole["mathematician"]; ok {
+		if p, exists := state.Players[act.UserID]; exists && p.Alive {
+			mal := isSnVMalfunctioning(state, act.UserID)
+			isFalse := vortox || mal
+			shown := snv.AbnormalCount
+			if isFalse {
+				if shown == 0 {
+					shown = 1
+				} else {
+					shown = shown - 1
+				}
+			}
+			payload := map[string]string{
+				"user_id": act.UserID, "role_id": "mathematician", "info_type": "mathematician",
+				"content": fmt.Sprintf(`{"abnormal":%d}`, shown),
+				"message": fmt.Sprintf("你得知自黎明以来共有 %d 名玩家的能力未正常生效", shown),
+			}
+			if isFalse {
+				payload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", payload))
+		}
+	}
+
+	// Reset daytime trackers for the new day
+	snv.DemonVotedToday = false
+	snv.MinionNominatedToday = false
+	events = append(events, emitSnVPatchEvent(cmd, snv))
+	_ = judge
+	return events
+}
+
+// === SNV HELPERS & AI JUDGE FALLBACKS ===
+
+func roleNameCN(id string) string {
+	if r := game.GetRoleByID(id); r != nil && r.NameCN != "" {
+		return r.NameCN
+	}
+	return id
+}
+
+func computeDemonToMinionDistance(state State) int {
+	n := len(state.SeatOrder)
+	if n == 0 {
+		return 1
+	}
+	demonIdx := -1
+	var minionIdxs []int
+	for i, uid := range state.SeatOrder {
+		if uid == state.DemonID {
+			demonIdx = i
+		}
+		if p, ok := state.Players[uid]; ok {
+			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleMinion {
+				minionIdxs = append(minionIdxs, i)
+			}
+		}
+	}
+	if demonIdx < 0 || len(minionIdxs) == 0 {
+		return 1
+	}
+	best := n
+	for _, mi := range minionIdxs {
+		diff := mi - demonIdx
+		if diff < 0 {
+			diff = -diff
+		}
+		if n-diff < diff {
+			diff = n - diff
+		}
+		if diff < best {
+			best = diff
+		}
+	}
+	return best
+}
+
+func pickRandomAliveGood(state State, exclude string) string {
+	var pool []string
+	for uid, p := range state.Players {
+		if !p.IsDM && p.Alive && p.Team == "good" && uid != exclude {
+			pool = append(pool, uid)
+		}
+	}
+	if len(pool) == 0 {
+		return ""
+	}
+	idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(pool))))
+	return pool[idx.Int64()]
+}
+
+func findNearestTownsfolkNeighbor(state State, centerUID string) string {
+	idx := -1
+	for i, uid := range state.SeatOrder {
+		if uid == centerUID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ""
+	}
+	n := len(state.SeatOrder)
+	for step := 1; step < n; step++ {
+		uid := state.SeatOrder[(idx+step)%n]
+		if p, ok := state.Players[uid]; ok {
+			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
+				return uid
+			}
+		}
+	}
+	return ""
+}
+
+func pickRandomSnVRoleByTeam(team game.Team, exclude string) string {
+	var pool []string
+	for _, r := range game.SectsAndVioletsRoles {
+		if r.Team == team && r.ID != exclude {
+			pool = append(pool, r.ID)
+		}
+	}
+	if len(pool) == 0 {
+		return "clockmaker"
+	}
+	idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(pool))))
+	return pool[idx.Int64()]
+}
+
+func generateSavantStatements(state State, actorID string, vortox, mal bool, judge game.StorytellerJudge) ([]string, string) {
+	if snvJudge, ok := judge.(game.SnVStorytellerJudge); ok && snvJudge != nil {
+		gctx := buildGameContextWithJudge(state, judge)
+		if dec, err := snvJudge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
+			Kind:          "savant_statements",
+			Board:         game.BuildBoardSnapshot(gctx),
+			ActorUserID:   actorID,
+			VortoxActive:  vortox,
+			IsMalfunction: mal,
+		}); err == nil && dec != nil && len(dec.Statements) == 2 {
+			return dec.Statements, dec.Reasoning
+		}
+	}
+
+	// Deterministic rule-based fallback (1 true fact + 1 false fact; both false under Vortox)
+	outsiders := 0
+	deadEvil := 0
+	for _, p := range state.Players {
+		if p.IsDM {
+			continue
+		}
+		if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleOutsider {
+			outsiders++
+		}
+		if !p.Alive && p.Team == "evil" {
+			deadEvil++
+		}
+	}
+	trueStmt := fmt.Sprintf("本局初始配置中在场的外来者数量为 %d 名", outsiders)
+	falseStmt1 := fmt.Sprintf("本局初始配置中在场的外来者数量为 %d 名", outsiders+1)
+	falseStmt2 := fmt.Sprintf("目前已经死亡的玩家中恰好有 %d 名邪恶玩家", deadEvil+1)
+
+	if vortox {
+		return []string{falseStmt1, falseStmt2}, "规则兜底（涡流全假）"
+	}
+	if n, _ := rand.Int(rand.Reader, big.NewInt(2)); n.Int64() == 1 {
+		return []string{falseStmt2, trueStmt}, "规则兜底（一真一假）"
+	}
+	return []string{trueStmt, falseStmt2}, "规则兜底（一真一假）"
+}
+
+func answerArtistQuestion(state State, actorID, question string, vortox, mal bool, judge game.StorytellerJudge) (bool, string) {
+	if snvJudge, ok := judge.(game.SnVStorytellerJudge); ok && snvJudge != nil {
+		gctx := buildGameContextWithJudge(state, judge)
+		if dec, err := snvJudge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
+			Kind:          "artist_question",
+			Board:         game.BuildBoardSnapshot(gctx),
+			ActorUserID:   actorID,
+			Question:      question,
+			VortoxActive:  vortox,
+			IsMalfunction: mal,
+		}); err == nil && dec != nil {
+			return dec.BoolResult, dec.Reasoning
+		}
+	}
+	// Rule fallback if no LLM configured: deterministic hash-free random with Vortox note
+	n, _ := rand.Int(rand.Reader, big.NewInt(2))
+	ans := n.Int64() == 1
+	return ans, "未配置大模型，返回兜底回答"
+}

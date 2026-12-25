@@ -22,9 +22,11 @@ Your task: choose which specific roles to include in the game.
 
 RULES:
 - You must pick EXACTLY the total player count and match the role-type counts
-- All role IDs must come from the available list
+- All role IDs must come from the available list for this edition
 - No duplicate roles
-- If you include "baron" (minion), you MUST add +2 Outsiders and subtract -2 Townsfolk from the base counts (capped at the 4 available Outsiders, adjusting Townsfolk accordingly so total equals player count)
+- If you include "baron" (minion), you MUST add +2 Outsiders and subtract -2 Townsfolk from the base counts (capped at available Outsiders)
+- If you include "godfather" (minion in Bad Moon Rising), you MUST adjust Outsiders by either -1 or +1 (and adjust Townsfolk accordingly so total equals player count)
+- If you include "fanggu" (demon in Sects & Violets), you MUST add +1 Outsider (-1 Townsfolk); if you include "vigormortis" (demon in Sects & Violets), you MUST subtract -1 Outsider (+1 Townsfolk, min 0 Outsiders)
 
 DESIGN GOALS:
 1. Balance: mix information-gathering and active roles for Good team
@@ -45,40 +47,44 @@ func NewAIComposer(router *llm.Router) *AIComposer {
 	return &AIComposer{router: router}
 }
 
-// ComposeRoles asks the LLM to compose a balanced role set.
+// ComposeRoles asks the LLM to compose a balanced role set for the requested edition.
 func (c *AIComposer) ComposeRoles(ctx context.Context, req game.ComposeRequest) (*game.ComposeResult, error) {
 	dist := game.GetDistribution(req.PlayerCount)
 	if dist == nil {
 		return nil, fmt.Errorf("subagent.AIComposer: no distribution for %d players", req.PlayerCount)
 	}
+	edition, err := game.NormalizeEdition(req.Edition)
+	if err != nil {
+		edition = game.EditionTroubleBrewing
+	}
 
-	userMsg := buildComposePrompt(req.PlayerCount, dist)
+	userMsg := buildComposePromptForEdition(edition, req.PlayerCount, dist)
 	response, err := c.router.SimpleChat(ctx, llm.TaskReasoning, composerSystemPrompt, userMsg)
 	if err != nil {
 		return nil, fmt.Errorf("subagent.AIComposer: llm call failed: %w", err)
 	}
 
-	return parseComposeResponse(response, req.PlayerCount)
+	return parseComposeResponseForEdition(response, edition, req.PlayerCount)
 }
 
-// buildComposePrompt creates the user message with game parameters.
-func buildComposePrompt(playerCount int, dist *game.PlayerDistribution) string {
+func buildComposePromptForEdition(edition game.Edition, playerCount int, dist *game.PlayerDistribution) string {
+	spec := game.GetEditionSpec(edition)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Game: %d players (Trouble Brewing edition)\n", playerCount)
-	fmt.Fprintf(&sb, "Required: %d Townsfolk, %d Outsiders, %d Minions, %d Demon\n\n",
+	fmt.Fprintf(&sb, "Game: %d players (%s / %s edition)\n", playerCount, spec.Name, spec.NameCN)
+	fmt.Fprintf(&sb, "Required base counts: %d Townsfolk, %d Outsiders, %d Minions, %d Demon\n\n",
 		dist.Townsfolk, dist.Outsiders, dist.Minions, dist.Demons)
 
 	sb.WriteString("Available Townsfolk: ")
-	writeRoleList(&sb, game.GetRolesByType(game.RoleTownsfolk))
+	writeRoleList(&sb, game.GetRolesByEditionAndType(edition, game.RoleTownsfolk))
 
 	sb.WriteString("\nAvailable Outsiders: ")
-	writeRoleList(&sb, game.GetRolesByType(game.RoleOutsider))
+	writeRoleList(&sb, game.GetRolesByEditionAndType(edition, game.RoleOutsider))
 
 	sb.WriteString("\nAvailable Minions: ")
-	writeRoleList(&sb, game.GetRolesByType(game.RoleMinion))
+	writeRoleList(&sb, game.GetRolesByEditionAndType(edition, game.RoleMinion))
 
 	sb.WriteString("\nAvailable Demons: ")
-	writeRoleList(&sb, game.GetRolesByType(game.RoleDemon))
+	writeRoleList(&sb, game.GetRolesByEditionAndType(edition, game.RoleDemon))
 
 	return sb.String()
 }
@@ -93,9 +99,12 @@ func writeRoleList(sb *strings.Builder, roles []game.Role) {
 	}
 }
 
-// parseComposeResponse extracts role IDs from the LLM JSON response.
+// parseComposeResponse validates TB role compositions (backwards-compatible helper).
 func parseComposeResponse(raw string, expectedCount int) (*game.ComposeResult, error) {
-	// Extract JSON from response (LLM may wrap in markdown code block)
+	return parseComposeResponseForEdition(raw, game.EditionTroubleBrewing, expectedCount)
+}
+
+func parseComposeResponseForEdition(raw string, edition game.Edition, expectedCount int) (*game.ComposeResult, error) {
 	jsonStr := extractJSON(raw)
 
 	var resp struct {
@@ -110,42 +119,79 @@ func parseComposeResponse(raw string, expectedCount int) (*game.ComposeResult, e
 		return nil, fmt.Errorf("subagent.AIComposer: expected %d roles, got %d", expectedCount, len(resp.Roles))
 	}
 
-	// Validate all role IDs exist, no duplicates, and per-type counts match official distribution (including Baron +2 outsiders)
+	allowedInEdition := make(map[string]bool)
+	for _, r := range game.GetRolesByEdition(edition) {
+		allowedInEdition[r.ID] = true
+	}
+
 	dist := game.GetDistribution(expectedCount)
 	seen := make(map[string]bool, len(resp.Roles))
 	counts := map[game.RoleType]int{}
 	hasBaron := false
+	hasGodfather := false
+	hasFangGu := false
+	hasVigormortis := false
 	for _, id := range resp.Roles {
 		role := game.GetRoleByID(id)
-		if role == nil {
-			return nil, fmt.Errorf("subagent.AIComposer: unknown role: %s", id)
+		if role == nil || !allowedInEdition[id] {
+			return nil, fmt.Errorf("subagent.AIComposer: unknown or out-of-edition role: %s", id)
 		}
 		if seen[id] {
 			return nil, fmt.Errorf("subagent.AIComposer: duplicate role: %s", id)
 		}
 		seen[id] = true
 		counts[role.Type]++
-		if id == "baron" {
+		switch id {
+		case "baron":
 			hasBaron = true
+		case "godfather":
+			hasGodfather = true
+		case "fanggu":
+			hasFangGu = true
+		case "vigormortis":
+			hasVigormortis = true
 		}
 	}
 	if dist != nil {
-		wantOutsiders := dist.Outsiders
+		maxOutsiders := len(game.GetRolesByEditionAndType(edition, game.RoleOutsider))
+		minO, maxO := dist.Outsiders, dist.Outsiders
 		if hasBaron {
-			wantOutsiders += 2
-			maxOutsiders := len(game.GetRolesByType(game.RoleOutsider))
-			if wantOutsiders > maxOutsiders {
-				wantOutsiders = maxOutsiders
-			}
+			minO += 2
+			maxO += 2
 		}
-		wantTownsfolk := expectedCount - dist.Demons - dist.Minions - wantOutsiders
+		if hasGodfather {
+			minO--
+			maxO++
+		}
+		if hasFangGu {
+			minO++
+			maxO++
+		}
+		if hasVigormortis {
+			minO--
+			maxO--
+		}
+		if minO < 0 {
+			minO = 0
+		}
+		if maxO > maxOutsiders {
+			maxO = maxOutsiders
+		}
+		if minO > maxO {
+			minO = maxO
+		}
+		validOutsiders := counts[game.RoleOutsider] >= minO && counts[game.RoleOutsider] <= maxO
+		// For Godfather, outsiders cannot stay identical to base unless forced by bounds
+		if hasGodfather && dist.Outsiders > 0 && dist.Outsiders < maxOutsiders && counts[game.RoleOutsider] == dist.Outsiders {
+			validOutsiders = false
+		}
+		wantTownsfolk := expectedCount - dist.Demons - dist.Minions - counts[game.RoleOutsider]
 		if counts[game.RoleDemon] != dist.Demons ||
 			counts[game.RoleMinion] != dist.Minions ||
-			counts[game.RoleOutsider] != wantOutsiders ||
+			!validOutsiders ||
 			counts[game.RoleTownsfolk] != wantTownsfolk {
-			return nil, fmt.Errorf("subagent.AIComposer: invalid role distribution (got T=%d O=%d M=%d D=%d, want T=%d O=%d M=%d D=%d)",
-				counts[game.RoleTownsfolk], counts[game.RoleOutsider], counts[game.RoleMinion], counts[game.RoleDemon],
-				wantTownsfolk, wantOutsiders, dist.Minions, dist.Demons)
+			return nil, fmt.Errorf("subagent.AIComposer: invalid role distribution for %s (got T=%d O=%d M=%d D=%d)",
+				edition, counts[game.RoleTownsfolk], counts[game.RoleOutsider], counts[game.RoleMinion], counts[game.RoleDemon])
 		}
 	}
 

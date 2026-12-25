@@ -93,9 +93,13 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		return viewer.UserID == payload["user_id"]
-	case "night.action.queued":
-		// Internal state-building event; players receive night.action.prompt instead
+	case "night.action.queued", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch":
+		// Internal/DM-only state events; players see projected effects only
 		return false
+	case "player.alignment.changed":
+		var payload map[string]string
+		_ = json.Unmarshal(event.Payload, &payload)
+		return viewer.UserID == payload["user_id"]
 	case "ai.decision":
 		// Contains sensitive data (roles, results, poison status); DM only
 		return false
@@ -179,6 +183,9 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		// FIX-5: Clear sensitive fields that leak game info to players
 		cp.NightActions = nil
 		cp.AIDecisionLog = nil
+		cp.PendingRuling = nil
+		cp.BMR = nil
+		cp.SnV = nil
 		cp.RedHerringID = ""
 		cp.PendingDeaths = nil
 

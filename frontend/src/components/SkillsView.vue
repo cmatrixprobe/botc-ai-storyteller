@@ -12,9 +12,146 @@
         </span>
       </div>
 
-      <p class="skills-view__hint" v-if="!isTroubleBrewing">
-        {{ $t('skills.onlyTb') }}
+      <p class="skills-view__hint" v-if="!isTroubleBrewing && !isBadMoonRising && !isSectsAndViolets">
+        当前剧本暂无白天主动技能面板。
       </p>
+
+      <!-- Sects & Violets daytime skills: Savant, Artist, Juggler, Klutz -->
+      <template v-else-if="isSectsAndViolets">
+        <!-- 1. Savant -->
+        <div class="skills-view__bmr-block">
+          <p class="skills-view__hint">
+            <strong>博学者拜访说书人（每天一次）</strong>：仅博学者（或获得该能力的哲学家）可私下获取 2 条陈述（1真1假；涡流在场时全假）。
+          </p>
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive }"
+            @click="submitSavant"
+          >
+            拜访说书人获取两条博学者信息
+          </button>
+        </div>
+
+        <!-- 2. Artist -->
+        <div class="skills-view__bmr-block" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+          <p class="skills-view__hint">
+            <strong>艺术家提问（每局一次）</strong>：向 AI 说书人私下提出任意一个是非问题，AI 对照魔典立刻回答「是 / 否」。
+          </p>
+          <input
+            v-model="artistQuestion"
+            class="skills-view__input"
+            placeholder="例如：1号到4号座位之间有恶魔吗？"
+            :disabled="!isDaytime || !isMeAlive"
+            @keydown.enter="submitArtist"
+          />
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive || !artistQuestion.trim() }"
+            @click="submitArtist"
+          >
+            私下向说书人提问
+          </button>
+        </div>
+
+        <!-- 3. Juggler -->
+        <div class="skills-view__bmr-block" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+          <p class="skills-view__hint">
+            <strong>杂耍艺人公开猜测（首日最多 5 人）</strong>：添加「座位 + 猜测角色」后公开宣布，真杂耍艺人今晚得知猜对几个。
+          </p>
+          <div class="skills-view__juggler-row">
+            <select v-model.number="jugglerSeat" class="skills-view__select">
+              <option :value="0" disabled>选座位</option>
+              <option v-for="p in allPlayersSorted" :key="'jg-' + p.id" :value="p.seatIndex">
+                {{ p.seatIndex }}号 {{ p.name || '' }}
+              </option>
+            </select>
+            <select v-model="jugglerRole" class="skills-view__select">
+              <option value="" disabled>猜角色</option>
+              <option v-for="r in snvRoleOptions" :key="r.id" :value="r.id">{{ r.name }}</option>
+            </select>
+            <button class="skills-view__target" @click="addJugglerGuess">+添加</button>
+          </div>
+          <div v-if="jugglerGuesses.length" class="skills-view__juggler-list">
+            <span v-for="(g, gi) in jugglerGuesses" :key="gi" class="skills-view__juggler-chip" @click="jugglerGuesses.splice(gi, 1)">
+              {{ g.seatIndex }}号={{ roleLabelCN(g.roleId) }} ×
+            </span>
+          </div>
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive || !jugglerGuesses.length }"
+            @click="submitJuggler"
+          >
+            公开发布杂耍猜测（{{ jugglerGuesses.length }}/5）
+          </button>
+        </div>
+
+        <!-- 4. Klutz -->
+        <div class="skills-view__bmr-block" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+          <p class="skills-view__hint">
+            <strong>呆瓜死后指认</strong>：死亡后公开选 1 名存活玩家（若真呆瓜选到邪恶玩家则善良立即失败）。
+          </p>
+          <div class="skills-view__target-grid" v-if="!isMeAlive && targetPlayers.length > 0">
+            <button
+              v-for="player in targetPlayers"
+              :key="'kl-' + player.id"
+              class="skills-view__target"
+              @click="submitKlutz(player.seatIndex)"
+            >
+              {{ $t('square.seat', { n: player.seatIndex }) }}
+            </button>
+          </div>
+          <p class="skills-view__subhint" v-else-if="isMeAlive">仅在你死亡后才可发动呆瓜死后指认。</p>
+        </div>
+
+        <p class="skills-view__error" v-if="errorMessage">{{ errorMessage }}</p>
+      </template>
+
+      <!-- Bad Moon Rising daytime skills: Gossip statement & Moonchild death pick -->
+      <template v-else-if="isBadMoonRising">
+        <div class="skills-view__bmr-block">
+          <p class="skills-view__hint">
+            <strong>造谣者公开发言（白天）</strong>：任意存活玩家皆可公开发表一条声明（真造谣者若声明为真，当晚 AI 说书人会结算一名玩家死亡）。
+          </p>
+          <input
+            v-model="gossipText"
+            class="skills-view__input"
+            placeholder="例如：场上有两对邪恶玩家相邻 / 3号是恶魔..."
+            :disabled="!isDaytime || !isMeAlive"
+            @keydown.enter="submitGossip"
+          />
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive || !gossipText.trim() }"
+            @click="submitGossip"
+          >
+            公开发表造谣声明
+          </button>
+          <p class="skills-view__subhint" v-if="!isDaytime">仅能在白天阶段发表声明。</p>
+          <p class="skills-view__subhint" v-else-if="!isMeAlive">死亡玩家无法发表造谣声明。</p>
+        </div>
+
+        <div class="skills-view__bmr-block" style="margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.1);">
+          <p class="skills-view__hint">
+            <strong>月之子死后指认</strong>：当你死亡后，可公开选择一名存活玩家（若你是真月之子且对方善良，当晚对方死亡）。
+          </p>
+          <div class="skills-view__target-grid" v-if="!isMeAlive && targetPlayers.length > 0">
+            <button
+              v-for="player in targetPlayers"
+              :key="'mc-' + player.id"
+              class="skills-view__target"
+              @click="submitMoonchild(player.seatIndex)"
+            >
+              {{ $t('square.seat', { n: player.seatIndex }) }}
+            </button>
+          </div>
+          <p class="skills-view__subhint" v-else-if="isMeAlive">
+            仅在你死亡后才可发动月之子死后指认。
+          </p>
+        </div>
+
+        <p class="skills-view__error" v-if="errorMessage">{{ errorMessage }}</p>
+      </template>
+
       <template v-else>
         <p class="skills-view__hint">
           {{ $t('skills.slayerHint') }}
@@ -70,7 +207,12 @@ export default {
     return {
       showTargetPicker: false,
       submitting: false,
-      errorMessage: ""
+      errorMessage: "",
+      gossipText: "",
+      artistQuestion: "",
+      jugglerSeat: 0,
+      jugglerRole: "",
+      jugglerGuesses: []
     };
   },
   computed: {
@@ -79,6 +221,25 @@ export default {
     ...mapState("game", ["phase"]),
     isTroubleBrewing() {
       return !!this.edition && this.edition.id === "tb";
+    },
+    isBadMoonRising() {
+      return !!this.edition && this.edition.id === "bmr";
+    },
+    isSectsAndViolets() {
+      return !!this.edition && this.edition.id === "snv";
+    },
+    allPlayersSorted() {
+      return [...this.players].sort((a, b) => a.seatIndex - b.seatIndex);
+    },
+    snvRoleOptions() {
+      const rolesMap = this.$store.getters.currentRoles;
+      if (!rolesMap) return [];
+      return Array.from(rolesMap.values())
+        .filter(r => r && r.team !== "traveler" && r.team !== "fabled")
+        .map(r => {
+          const key = "roles." + r.id;
+          return { id: r.id, name: this.$te(key) ? this.$t(key) : r.name };
+        });
     },
     isDaytime() {
       return ["day", "nomination", "voting"].includes(this.phase);
@@ -118,6 +279,77 @@ export default {
       if (!this.canUseSlayerAction) return;
       this.errorMessage = "";
       this.showTargetPicker = !this.showTargetPicker;
+    },
+    roleLabelCN(roleId) {
+      const key = "roles." + roleId;
+      return this.$te(key) ? this.$t(key) : roleId;
+    },
+    async submitSavant() {
+      if (!this.isDaytime || !this.isMeAlive) return;
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendSavantVisit");
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "拜访失败";
+      }
+    },
+    async submitArtist() {
+      if (!this.isDaytime || !this.isMeAlive || !this.artistQuestion.trim()) return;
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendArtistAsk", this.artistQuestion.trim());
+        this.artistQuestion = "";
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "提问失败";
+      }
+    },
+    addJugglerGuess() {
+      if (!this.jugglerSeat || !this.jugglerRole || this.jugglerGuesses.length >= 5) return;
+      this.jugglerGuesses.push({ seatIndex: this.jugglerSeat, roleId: this.jugglerRole });
+      this.jugglerSeat = 0;
+      this.jugglerRole = "";
+    },
+    async submitJuggler() {
+      if (!this.isDaytime || !this.isMeAlive || !this.jugglerGuesses.length) return;
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendJugglerGuess", this.jugglerGuesses);
+        this.jugglerGuesses = [];
+        this.$store.commit("ui/setActiveTab", "chat");
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "发送猜测失败";
+      }
+    },
+    async submitKlutz(seatIndex) {
+      if (this.isMeAlive) return;
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendKlutzChoose", seatIndex);
+        this.$store.commit("ui/setActiveTab", "chat");
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "指认失败";
+      }
+    },
+    async submitGossip() {
+      if (!this.isDaytime || !this.isMeAlive || !this.gossipText.trim()) return;
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendGossipClaim", this.gossipText.trim());
+        this.gossipText = "";
+        this.$store.commit("ui/setActiveTab", "chat");
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "发送失败";
+      }
+    },
+    async submitMoonchild(seatIndex) {
+      if (this.isMeAlive) return;
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendMoonchildChoose", seatIndex);
+        this.$store.commit("ui/setActiveTab", "chat");
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "指认失败";
+      }
     },
     async useSlayerShot(seatIndex) {
       if (!this.canUseSlayerAction) return;
@@ -188,6 +420,60 @@ export default {
 
   &__error {
     color: $demon;
+  }
+
+  &__input {
+    width: 100%;
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(0, 0, 0, 0.45);
+    color: #fff;
+    font-size: 0.85rem;
+    outline: none;
+
+    &:focus {
+      border-color: $townsfolk;
+    }
+  }
+
+  &__juggler-row {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  &__select {
+    flex: 1;
+    min-width: 0;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(0, 0, 0, 0.45);
+    color: #fff;
+    font-size: 0.78rem;
+
+    option {
+      background: #1c1f2b;
+      color: #fff;
+    }
+  }
+
+  &__juggler-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  &__juggler-chip {
+    background: rgba($townsfolk, 0.22);
+    border: 1px solid rgba($townsfolk, 0.5);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 0.74rem;
+    cursor: pointer;
   }
 
   &__action,

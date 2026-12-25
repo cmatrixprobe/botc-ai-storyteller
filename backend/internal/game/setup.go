@@ -21,7 +21,7 @@ const (
 )
 
 func SupportedEditions() []Edition {
-	return []Edition{EditionTroubleBrewing}
+	return []Edition{EditionTroubleBrewing, EditionBadMoonRising, EditionSectsAndViolet}
 }
 
 func NormalizeEdition(raw string) (Edition, error) {
@@ -69,7 +69,9 @@ type SetupResult struct {
 	NightOrder     []NightAction         // First night wake order
 	DrunkRole      string                // What role the drunk thinks they are
 	RedHerringID   string                // Optional AI-selected red herring for fortune teller
-	BaronModified  bool                  // Whether baron modified outsider count
+	GrandchildID   string                // Good player chosen as Grandmother's grandchild (BMR)
+	GoodTwinID     string                // Good player paired with Evil Twin (SnV)
+	BaronModified  bool                  // Whether baron/godfather/fanggu/vigormortis modified outsider count
 	JudgeReasoning string                // Optional AI Storyteller setup balance note
 }
 
@@ -125,9 +127,9 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 
 	baronInPlay := false
 
-	// Get available roles by type (needed for bluffs even with CustomRoles)
-	availableTownsfolk := GetRolesByType(RoleTownsfolk)
-	availableOutsiders := GetRolesByType(RoleOutsider)
+	// Get available roles by type for this edition (needed for bluffs even with CustomRoles)
+	availableTownsfolk := GetRolesByEditionAndType(edition, RoleTownsfolk)
+	availableOutsiders := GetRolesByEditionAndType(edition, RoleOutsider)
 
 	var selectedRoles []Role
 
@@ -138,14 +140,14 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 			return nil, fmt.Errorf("setup.GenerateAssignments: %w", err)
 		}
 		for _, r := range selectedRoles {
-			if r.ID == "baron" {
+			if r.ID == "baron" || r.ID == "godfather" {
 				baronInPlay = true
 				break
 			}
 		}
 	} else {
-		// Random role selection
-		selectedRoles, baronInPlay, err = selectRolesRandomly(dist, playerCount)
+		// Random role selection for the selected edition
+		selectedRoles, baronInPlay, err = selectRolesRandomlyForEdition(edition, dist, playerCount)
 		if err != nil {
 			return nil, fmt.Errorf("setup.GenerateAssignments: %w", err)
 		}
@@ -162,11 +164,13 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 	var demonID string
 	var minionIDs []string
 
-	// First pass: identify evil team
+	// First pass: identify evil team & demon role ID (needed for Lunatic)
+	var demonRoleID string
 	for i, userID := range userIDs {
 		role := shuffledRoles[i]
 		if role.Type == RoleDemon {
 			demonID = userID
+			demonRoleID = role.ID
 		} else if role.Type == RoleMinion {
 			minionIDs = append(minionIDs, userID)
 		}
@@ -225,9 +229,13 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 			Team:          role.Team,
 		}
 
-		// Handle drunk
+		// Handle drunk (thinks they are an out-of-play Townsfolk)
 		if role.ID == "drunk" && drunkRole != "" {
 			assignment.PerceivedRole = drunkRole
+		}
+		// Handle lunatic (BMR: thinks they are the Demon in play)
+		if role.ID == "lunatic" && demonRoleID != "" {
+			assignment.PerceivedRole = demonRoleID
 		}
 
 		// Evil team info
@@ -295,6 +303,44 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 		}
 	}
 
+	// Pick Grandmother's Grandchild (any good player who isn't the Grandmother)
+	grandchildID := ""
+	var gmID string
+	var goodOthers []string
+	for uid, a := range assignments {
+		if a.TrueRole == "grandmother" {
+			gmID = uid
+		}
+	}
+	if gmID != "" {
+		for uid, a := range assignments {
+			if uid != gmID && a.Team == TeamGood {
+				goodOthers = append(goodOthers, uid)
+			}
+		}
+		if len(goodOthers) > 0 {
+			gIdx, _ := randInt(len(goodOthers))
+			grandchildID = goodOthers[gIdx]
+		}
+	}
+
+	// Pick Good Twin for Evil Twin (SnV: any good player)
+	goodTwinID := ""
+	hasEvilTwin := false
+	var goodPool []string
+	for uid, a := range assignments {
+		if a.TrueRole == "eviltwin" {
+			hasEvilTwin = true
+		}
+		if a.Team == TeamGood {
+			goodPool = append(goodPool, uid)
+		}
+	}
+	if hasEvilTwin && len(goodPool) > 0 {
+		tIdx, _ := randInt(len(goodPool))
+		goodTwinID = goodPool[tIdx]
+	}
+
 	// Generate first night order
 	nightOrder := GenerateNightOrder(shuffledRoles, assignments, true)
 
@@ -304,6 +350,8 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 		NightOrder:     nightOrder,
 		DrunkRole:      drunkRole,
 		RedHerringID:   redHerringID,
+		GrandchildID:   grandchildID,
+		GoodTwinID:     goodTwinID,
 		BaronModified:  baronInPlay,
 		JudgeReasoning: judgeReasoning,
 	}, nil
@@ -405,9 +453,9 @@ func GenerateNightOrder(roles []Role, assignments map[string]Assignment, firstNi
 
 	var ordered []orderedRole
 	for userID, assignment := range assignments {
-		// 酒鬼按其自以为的镇民角色（PerceivedRole）顺序入夜唤醒，否则玩家会立刻发现自己是酒鬼。
+		// 酒鬼与疯子按其自以为的角色（PerceivedRole）顺序入夜唤醒，否则玩家会立刻发现自己是酒鬼/疯子。
 		effectiveRoleID := assignment.TrueRole
-		if assignment.TrueRole == "drunk" && assignment.PerceivedRole != "" {
+		if (assignment.TrueRole == "drunk" || assignment.TrueRole == "lunatic") && assignment.PerceivedRole != "" {
 			effectiveRoleID = assignment.PerceivedRole
 		}
 		role := GetRoleByID(effectiveRoleID)
@@ -469,15 +517,21 @@ func resolveCustomRoles(roleIDs []string, playerCount int) ([]Role, error) {
 	return roles, nil
 }
 
-// selectRolesRandomly picks roles randomly according to distribution with Baron auto-detection.
+// selectRolesRandomly picks TB roles randomly (kept for backwards compatibility).
 func selectRolesRandomly(dist *PlayerDistribution, playerCount int) ([]Role, bool, error) {
-	availableDemons := GetRolesByType(RoleDemon)
-	availableMinions := GetRolesByType(RoleMinion)
-	availableOutsiders := GetRolesByType(RoleOutsider)
-	availableTownsfolk := GetRolesByType(RoleTownsfolk)
+	return selectRolesRandomlyForEdition(EditionTroubleBrewing, dist, playerCount)
+}
+
+// selectRolesRandomlyForEdition picks roles randomly for any registered edition,
+// honoring Baron (+2 outsiders) and Godfather (-1 or +1 outsider).
+func selectRolesRandomlyForEdition(edition Edition, dist *PlayerDistribution, playerCount int) ([]Role, bool, error) {
+	availableDemons := GetRolesByEditionAndType(edition, RoleDemon)
+	availableMinions := GetRolesByEditionAndType(edition, RoleMinion)
+	availableOutsiders := GetRolesByEditionAndType(edition, RoleOutsider)
+	availableTownsfolk := GetRolesByEditionAndType(edition, RoleTownsfolk)
 
 	selected := make([]Role, 0, playerCount)
-	baronInPlay := false
+	modified := false
 
 	demons, err := selectRandomRoles(availableDemons, dist.Demons)
 	if err != nil {
@@ -492,12 +546,41 @@ func selectRolesRandomly(dist *PlayerDistribution, playerCount int) ([]Role, boo
 	selected = append(selected, minions...)
 
 	outsiderCount := dist.Outsiders
+	for _, d := range demons {
+		if d.ID == "fanggu" {
+			modified = true
+			outsiderCount++
+		} else if d.ID == "vigormortis" {
+			modified = true
+			outsiderCount--
+		}
+	}
 	for _, m := range minions {
 		if m.ID == "baron" {
-			baronInPlay = true
+			modified = true
 			outsiderCount += 2
-			break
+		} else if m.ID == "godfather" {
+			modified = true
+			// Godfather: -1 or +1 Outsider (prefer +1 if base is 0, else random -1/+1)
+			delta := 1
+			if outsiderCount > 0 {
+				if n, _ := randInt(2); n == 0 {
+					delta = -1
+				}
+			}
+			outsiderCount += delta
 		}
+	}
+	if outsiderCount < 0 {
+		outsiderCount = 0
+	}
+	if outsiderCount > len(availableOutsiders) {
+		outsiderCount = len(availableOutsiders)
+	}
+	// Ensure we leave enough room for townsfolk and total matches playerCount
+	maxOutsidersByCount := playerCount - len(selected)
+	if outsiderCount > maxOutsidersByCount {
+		outsiderCount = maxOutsidersByCount
 	}
 
 	outsiders, err := selectRandomRoles(availableOutsiders, outsiderCount)
@@ -513,7 +596,7 @@ func selectRolesRandomly(dist *PlayerDistribution, playerCount int) ([]Role, boo
 	}
 	selected = append(selected, townsfolk...)
 
-	return selected, baronInPlay, nil
+	return selected, modified, nil
 }
 
 // assignSpyApparentRole picks a random not-in-play good role for spy.
@@ -641,6 +724,77 @@ func describeNightAction(role Role, firstNight bool) string {
 		return "选择你的主人"
 	case "imp":
 		return "选择一名玩家杀死"
+	case "grandmother":
+		return "得知一名善良玩家（孙子）及其角色"
+	case "sailor":
+		return "选择一名存活玩家共饮（你或他之一醉酒）"
+	case "chambermaid":
+		return "选择两名除你以外的存活玩家，得知有几人今晚被唤醒"
+	case "exorcist":
+		return "选择一名玩家（与昨晚不同），若为恶魔则阻止其今晚行动"
+	case "innkeeper":
+		return "选择两名玩家保护，但其中一人会醉酒"
+	case "gambler":
+		return "选择一名玩家并猜测其角色（猜错则你死亡）"
+	case "courtier":
+		return "（每局一次，可跳过）选择一个角色使其醉酒三天三夜"
+	case "professor":
+		return "（每局一次，可跳过）选择一名死亡玩家，若是镇民则复活"
+	case "godfather":
+		if firstNight {
+			return "得知哪些外来者在场"
+		}
+		return "若今天有外来者死于处决，选择一名玩家杀死"
+	case "devilsadvocate":
+		return "选择一名存活玩家（与昨晚不同），明天被处决时免死"
+	case "assassin":
+		return "（每局一次，可跳过）选择一名玩家必杀（无视任何保护）"
+	case "zombuul":
+		return "若今天白天无人死亡，选择一名玩家杀死"
+	case "pukka":
+		return "选择一名玩家下毒（昨晚被你毒的玩家将死亡）"
+	case "shabaloth":
+		return "选择两名玩家杀死"
+	case "po":
+		return "选择一名玩家杀死，或跳过蓄力（下夜选三人）"
+	case "clockmaker":
+		return "得知恶魔与最近爪牙之间的距离"
+	case "dreamer":
+		return "选择一名玩家，得知 1 个善良角色和 1 个邪恶角色（其中之一为真）"
+	case "snakecharmer":
+		return "选择一名存活玩家，若为恶魔则互换角色与阵营"
+	case "mathematician":
+		return "得知自黎明以来有多少名玩家的能力未正常生效"
+	case "flowergirl":
+		return "得知今天白天恶魔是否投过赞成票"
+	case "towncrier":
+		return "得知今天白天是否有爪牙发起过提名"
+	case "oracle":
+		return "得知当前有多少名死亡玩家是邪恶的"
+	case "seamstress":
+		return "（每局一次，可跳过）选择两名其他玩家，得知他们是否同阵营"
+	case "philosopher":
+		return "（每局一次，可跳过）选择一个善良角色获得其能力"
+	case "juggler":
+		return "得知首日公开猜测中你猜对了几个角色"
+	case "sage":
+		return "恶魔杀死了你：得知两名玩家中有一人是恶魔"
+	case "eviltwin":
+		return "与你的善良双子互相得知身份"
+	case "witch":
+		return "选择一名玩家诅咒：明天他若发起提名则立即死亡"
+	case "cerenovus":
+		return "选择一名玩家和一个善良角色：明天他必须疯狂宣称自己是该角色"
+	case "pithag":
+		return "选择一名玩家和一个不在场角色，使其变成该角色"
+	case "fanggu":
+		return "选择一名玩家杀死（首次杀死外来者时转生）"
+	case "vigormortis":
+		return "选择一名玩家杀死（杀死爪牙则其保留能力并毒死邻近镇民）"
+	case "nodashii":
+		return "选择一名玩家杀死"
+	case "vortox":
+		return "选择一名玩家杀死（所有镇民信息为假，白天无人处决则邪恶胜）"
 	default:
 		return "执行夜间能力"
 	}

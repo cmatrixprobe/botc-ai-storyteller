@@ -20,11 +20,14 @@ services:
     environment:
       HTTP_ADDR: ":8080"
       STATIC_DIR: "/app/static"
+      DATA_DIR: "/app/data"
       DB_DSN: "${DB_DSN:-memory}"
       RABBITMQ_URL: ""
       QDRANT_HOST: ""
       TRACE_STDOUT: "false"
       TZ: "Asia/Shanghai"
+    volumes:
+      - botc_data:/app/data
     deploy:
       resources:
         limits:
@@ -35,6 +38,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+volumes:
+  botc_data:
 
   # ---------------------------------------------------------------------------
   # 可选：如果需要 NAS 重启后依然保留历史对局与复盘，取消下方注释，

@@ -58,19 +58,27 @@ func buildNoActionCompletions(cmd types.CommandEnvelope, nightOrder []game.Night
 	return events
 }
 
-// buildTeamRecognitionFromSetup 根据 SetupResult 生成首夜邪恶阵营互认事件。
-// 爪牙得知恶魔身份 + 其他爪牙，恶魔得知爪牙身份 + 伪装角色。
+// buildTeamRecognitionFromSetup 根据 SetupResult 生成首夜邪恶阵营互认事件（支持所有剧本的恶魔，以及 BMR 疯子的伪互认）。
+// 爪牙得知恶魔身份 + 其他爪牙，恶魔得知爪牙身份 + 伪装角色；疯子收到伪造爪牙与伪装。
 func buildTeamRecognitionFromSetup(cmd types.CommandEnvelope, result *game.SetupResult) []types.Event {
 	var demonID string
+	var demonRole string
 	var minionIDs []string
+	var lunaticID string
+	var otherIDs []string
 
 	for uid, a := range result.Assignments {
-		if a.TrueRole == "imp" {
-			demonID = uid
-		}
 		r := game.GetRoleByID(a.TrueRole)
-		if r != nil && r.Type == game.RoleMinion {
+		if r != nil && r.Type == game.RoleDemon {
+			demonID = uid
+			demonRole = a.TrueRole
+		} else if r != nil && r.Type == game.RoleMinion {
 			minionIDs = append(minionIDs, uid)
+		} else {
+			otherIDs = append(otherIDs, uid)
+		}
+		if a.TrueRole == "lunatic" {
+			lunaticID = uid
 		}
 	}
 	if demonID == "" {
@@ -94,10 +102,33 @@ func buildTeamRecognitionFromSetup(cmd types.CommandEnvelope, result *game.Setup
 	events = append(events, newEvent(cmd, "team.recognition", map[string]string{
 		"user_id":    demonID,
 		"team":       "evil",
-		"role":       "imp",
+		"role":       demonRole,
 		"demon_id":   demonID,
 		"minion_ids": string(minionIDsJSON),
 		"bluffs":     string(bluffsJSON),
 	}))
+
+	// BMR Lunatic: thinks they are the Demon — send fake minion(s) & bluffs!
+	if lunaticID != "" {
+		var fakeMinions []string
+		for _, uid := range otherIDs {
+			if uid != lunaticID {
+				fakeMinions = append(fakeMinions, uid)
+				if len(fakeMinions) >= len(minionIDs) {
+					break
+				}
+			}
+		}
+		fakeMinionsJSON, _ := json.Marshal(fakeMinions)
+		events = append(events, newEvent(cmd, "team.recognition", map[string]string{
+			"user_id":    lunaticID,
+			"team":       "evil",
+			"role":       demonRole,
+			"demon_id":   lunaticID,
+			"minion_ids": string(fakeMinionsJSON),
+			"bluffs":     string(bluffsJSON),
+		}))
+	}
+
 	return events
 }

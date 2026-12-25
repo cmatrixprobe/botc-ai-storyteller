@@ -29,11 +29,11 @@
         </button>
         <p v-else class="vote-overlay__defense-waiting">{{ defenseWaitingLabel }}</p>
         <button
-          v-if="!canEndDefense && isRoomOwner"
+          v-if="!canEndDefense && canControlVote"
           class="vote-overlay__rescue-btn"
           @click="forceEndDefense"
         >
-          房主应急：强制结束辩护进入投票
+          说书人/房主：强制结束辩护进入投票
         </button>
       </div>
 
@@ -98,11 +98,11 @@
           <p v-if="currentVoterSeatIndex > 0">{{ $t('vote.waitingForVoter', { n: currentVoterSeatIndex }) }}</p>
           <p v-else>{{ $t('vote.waiting') }}</p>
           <button
-            v-if="isRoomOwner && currentVoterSeatIndex > 0"
+            v-if="canControlVote && currentVoterSeatIndex > 0"
             class="vote-overlay__rescue-btn"
             @click="forceSkipVote"
           >
-            房主应急：代 {{ currentVoterSeatIndex }}号 弃票
+            说书人/房主：代 {{ currentVoterSeatIndex }}号 弃票
           </button>
         </div>
 
@@ -135,7 +135,7 @@ export default {
     };
   },
   computed: {
-    ...mapState(["isRoomOwner"]),
+    ...mapState(["isRoomOwner", "isDM"]),
     ...mapState("vote", [
       "isActive", "subPhase", "nominator", "nominee", "votes",
       "voteOrder", "currentVoterSeatIndex", "requiredMajority", "currentYesCount",
@@ -143,6 +143,9 @@ export default {
     ]),
     ...mapState("game", ["phaseDeadline"]),
     ...mapGetters("vote", ["voteProgress", "currentDefenderSeat"]),
+    canControlVote() {
+      return this.isRoomOwner || this.isDM;
+    },
     nominatorSeat() {
       return this.nominator ? this.nominator.seatIndex : '?';
     },

@@ -16,6 +16,7 @@ import (
 type Config struct {
 	HTTPAddr          string
 	StaticDir         string // Optional directory containing built frontend/dist for single-port NAS deployment
+	DataDir           string // Directory for persistent server-side JSON data (e.g. match_history.json)
 	AccessPasscode    string // Optional shared passcode to protect public-internet deployments & LLM quota
 	WSReadBufferSize  int
 	WSWriteBufferSize int
@@ -175,6 +176,7 @@ func Load() Config {
 	return Config{
 		HTTPAddr:          getEnv("HTTP_ADDR", ":8080"),
 		StaticDir:         getEnv("STATIC_DIR", ""),
+		DataDir:           getEnv("DATA_DIR", "./data"),
 		AccessPasscode:    strings.TrimSpace(getEnv("ACCESS_PASSCODE", "")),
 		WSReadBufferSize:  getEnvInt("WS_READ_BUFFER", 4096),
 		WSWriteBufferSize: getEnvInt("WS_WRITE_BUFFER", 4096),

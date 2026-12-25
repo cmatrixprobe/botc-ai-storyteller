@@ -19,12 +19,28 @@
 
     <div class="square-view__night-targeting" v-if="isNightSelecting">
       <p class="square-view__night-hint">
-        {{ $t('night.selectionHint', { action: actionVerb }) }}
+        <template v-if="actionType === 'select_role'">
+          {{ roleId === 'philosopher' ? '选择一个善良角色以获得其能力（或跳过）' : '请选择一个要使其醉酒三天三夜的角色（或跳过）' }}
+        </template>
+        <template v-else-if="actionType === 'select_dead'">请选择一名已死亡的玩家尝试复活（或跳过）</template>
+        <template v-else-if="actionType === 'select_one_and_role'">
+          {{ roleId === 'cerenovus' ? '请选择 1 名玩家和 1 个善良角色（令其疯狂）' : roleId === 'pithag' ? '请选择 1 名玩家和 1 个要变成的不在场角色' : '请选择 1 名玩家并猜测他的角色' }}
+        </template>
+        <template v-else>{{ $t('night.selectionHint', { action: actionVerb }) }}</template>
       </p>
-      <p class="square-view__night-progress">
+      <p class="square-view__night-progress" v-if="requiredCount > 0">
         {{ $t('night.selectedCount', { count: selectedCount, required: requiredCount }) }}
         <span v-if="selectedTargetLabels">（{{ selectedTargetLabels }}）</span>
       </p>
+      <!-- Role picker for Gambler (select_one_and_role) and Courtier (select_role) -->
+      <div class="square-view__role-pick" v-if="needsRoleChoice">
+        <select v-model="selectedTargetRole" class="square-view__role-select">
+          <option value="" disabled>请选择一个角色...</option>
+          <option v-for="r in editionRoleOptions" :key="r.id" :value="r.id">
+            {{ r.name }}
+          </option>
+        </select>
+      </div>
       <div class="square-view__night-actions">
         <button
           class="square-view__night-btn"
@@ -38,7 +54,7 @@
           class="square-view__night-btn square-view__night-btn--skip"
           @click="skipNightSelection"
         >
-          {{ $t('night.skip') }}
+          {{ roleId === 'po' && actionType === 'select_one' ? '跳过（蓄力下夜杀3人）' : $t('night.skip') }}
         </button>
       </div>
     </div>
@@ -63,7 +79,13 @@ import AliveCounter from "./AliveCounter";
 export default {
   name: "SquareView",
   components: { PlayerCircle, AliveCounter },
+  data() {
+    return {
+      selectedTargetRole: ""
+    };
+  },
   computed: {
+    ...mapState(["edition"]),
     ...mapState("game", ["phase"]),
     ...mapState("vote", { voteSubPhase: "subPhase" }),
     ...mapState("players", ["myRole"]),
@@ -71,9 +93,23 @@ export default {
     isNightSelecting() {
       return this.step === 'selecting';
     },
+    needsRoleChoice() {
+      return this.actionType === 'select_one_and_role' || this.actionType === 'select_role';
+    },
+    editionRoleOptions() {
+      const rolesMap = this.$store.getters.currentRoles;
+      if (!rolesMap) return [];
+      return Array.from(rolesMap.values())
+        .filter(r => r && r.team !== 'traveler' && r.team !== 'fabled')
+        .map(r => {
+          const key = 'roles.' + r.id;
+          return { id: r.id, name: this.$te(key) ? this.$t(key) : r.name };
+        });
+    },
     requiredCount() {
+      if (this.actionType === 'select_three') return 3;
       if (this.actionType === 'select_two') return 2;
-      if (this.actionType === 'select_one') return 1;
+      if (this.actionType === 'select_one' || this.actionType === 'select_dead' || this.actionType === 'select_one_and_role') return 1;
       return 0;
     },
     selectedCount() {
@@ -90,17 +126,48 @@ export default {
       }).join('、');
     },
     canSubmitNightSelection() {
+      if (this.actionType === 'select_role') {
+        return !!this.selectedTargetRole;
+      }
+      if (this.actionType === 'select_one_and_role') {
+        return this.selectedCount === 1 && !!this.selectedTargetRole;
+      }
       return this.requiredCount > 0 && this.selectedCount === this.requiredCount;
     },
     showNightSkipAction() {
+      if (this.roleId === 'po' && this.actionType === 'select_one') return true;
+      if (['courtier', 'professor', 'assassin', 'seamstress', 'philosopher'].includes(this.roleId)) return true;
       const isEvilTeam = !!this.myRole && this.myRole.team === 'evil';
       return !isEvilTeam;
     },
     actionVerb() {
       const roleVerbMap = {
         imp: '击杀',
+        zombuul: '击杀',
+        shabaloth: '击杀',
+        po: '击杀',
+        pukka: '下毒',
+        fanggu: '击杀',
+        vigormortis: '击杀',
+        nodashii: '击杀',
+        vortox: '击杀',
         poisoner: '投毒',
+        assassin: '必杀',
+        godfather: '击杀',
+        witch: '诅咒',
+        cerenovus: '洗脑',
+        pithag: '变身',
+        dreamer: '筑梦',
+        snakecharmer: '舞蛇',
+        seamstress: '查验同阵营',
         monk: '保护',
+        innkeeper: '保护',
+        devilsadvocate: '保护(免处决)',
+        sailor: '共饮',
+        exorcist: '驱魔',
+        chambermaid: '查验',
+        professor: '复活',
+        gambler: '赌博猜身份',
         ravenkeeper: '查验',
         fortuneteller: '查验',
         washerwoman: '查验',
@@ -128,10 +195,16 @@ export default {
     },
     submitNightSelection() {
       if (!this.canSubmitNightSelection) return;
-      this.$store.dispatch('sendNightAction', { targets: this.selectedTargets });
+      const targetRole = this.needsRoleChoice ? this.selectedTargetRole : "";
+      this.$store.dispatch('sendNightAction', {
+        targets: this.selectedTargets,
+        targetRole
+      });
+      this.selectedTargetRole = "";
     },
     skipNightSelection() {
-      this.$store.dispatch('sendNightAction', { targets: [] });
+      this.selectedTargetRole = "";
+      this.$store.dispatch('sendNightAction', { targets: [], targetRole: "" });
     },
     onNodeClick(player) {
       if (this.isNightSelecting) {
@@ -207,6 +280,26 @@ export default {
     margin: 6px 0 0;
     font-size: 0.72rem;
     opacity: 0.75;
+  }
+
+  &__role-pick {
+    margin-top: 8px;
+  }
+
+  &__role-select {
+    width: 100%;
+    max-width: 260px;
+    background: rgba(0, 0, 0, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: #fff;
+    font-size: 0.82rem;
+
+    option {
+      background: #1c1f2b;
+      color: #fff;
+    }
   }
 
   &__night-actions {

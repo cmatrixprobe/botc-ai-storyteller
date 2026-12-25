@@ -38,6 +38,7 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/projection"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/realtime"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/room"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/stats"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/store"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
@@ -54,6 +55,7 @@ type Server struct {
 	logger         *zap.Logger
 	llmInfo        *LLMInfo
 	botMgr         *bot.Manager
+	history        *stats.HistoryStore
 	accessPasscode string
 	staticDir      string
 }
@@ -91,6 +93,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	r.Get("/v1/llm/health", s.llmHealth)
 	r.Get("/v1/lan-info", s.lanInfo)
 	r.Get("/v1/access/status", s.accessStatus)
+	r.Get("/v1/stats/history", s.fetchStatsHistory)
 
 	// Swagger documentation
 	r.Get("/swagger/*", httpSwagger.Handler(

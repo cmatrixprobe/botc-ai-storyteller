@@ -4,7 +4,21 @@
 // [OUT] store modules（通过 store.commit 更新状态）
 // [POS] 处理 25+ 种后端事件类型
 import apiService from "../../services/ApiService";
+import soundService from "../../services/SoundService";
 import i18n from "../../i18n";
+import { syncRoomState } from "./ws_state_sync";
+
+let _dmRefreshTimer = null;
+function scheduleDMRefresh(store) {
+  if (!store.state.isDM || !store.state.roomId) return;
+  clearTimeout(_dmRefreshTimer);
+  _dmRefreshTimer = setTimeout(() => {
+    if (!store.state.roomId) return;
+    apiService.getRoomState(store.state.roomId).then(st => {
+      syncRoomState(st, store);
+    }).catch(() => {});
+  }, 150);
+}
 
 // 已处理事件的 seq 去重集合，防止 WS 订阅追赶与广播重叠导致重复处理
 const _processedSeqs = new Set();
@@ -46,8 +60,102 @@ export function processGameEvent(pe, store) {
         name: eventData.name || ''
       });
       break;
+    case 'dm.claimed': {
+      const dmUid = eventData.user_id || pe.actor_user_id || '';
+      const dmPl = store.state.players.players.find(p => p.id === dmUid);
+      if (dmPl) store.commit('players/removePlayer', dmPl.seatIndex);
+      if (dmUid === apiService.userId) store.commit('setSeatIndex', -1);
+      store.commit('setDMInfo', {
+        isDM: dmUid === apiService.userId,
+        dmUserId: dmUid,
+        dmName: eventData.name || (dmPl && dmPl.name) || '说书人'
+      });
+      scheduleDMRefresh(store);
+      break;
+    }
+    case 'dm.released': {
+      const relUid = eventData.user_id || pe.actor_user_id || '';
+      const seatNum = parseInt(eventData.seat_number, 10) || 0;
+      store.commit('setDMInfo', { isDM: false, dmUserId: '', dmName: '' });
+      store.commit('setDMSnapshot', null);
+      store.commit('setPendingRuling', null);
+      if (seatNum > 0 && relUid) {
+        store.commit('players/seatPlayer', { id: relUid, seatIndex: seatNum });
+        if (relUid === apiService.userId) {
+          store.commit('setSeatIndex', seatNum);
+          store.commit('players/markMe', seatNum);
+        }
+      }
+      break;
+    }
+    case 'night.ruling.pending': {
+      if (eventData.draft) {
+        try {
+          const parsedDraft = typeof eventData.draft === 'string' ? JSON.parse(eventData.draft) : eventData.draft;
+          store.commit('setPendingRuling', parsedDraft);
+        } catch (_e) { /* ignore */ }
+      }
+      if (store.state.isDM) {
+        soundService.playWakeChime();
+      }
+      scheduleDMRefresh(store);
+      break;
+    }
+    case 'dm.player.updated':
+      scheduleDMRefresh(store);
+      break;
+    case 'player.revived': {
+      const revUid = eventData.user_id || '';
+      const revPlayer = store.state.players.players.find(p => p.id === revUid);
+      if (revPlayer) {
+        store.commit('players/updatePlayer', { seatIndex: revPlayer.seatIndex, property: 'isAlive', value: true });
+      }
+      scheduleDMRefresh(store);
+      break;
+    }
+    case 'player.alignment.changed': {
+      if (eventData.user_id === apiService.userId && eventData.team) {
+        store.commit('players/updateMyRole', { team: eventData.team });
+        const teamLabel = eventData.team === 'evil' ? '邪恶阵营' : '善良阵营';
+        store.commit('night/pushNightInfo', {
+          roleId: 'goon',
+          infoType: 'alignment',
+          content: { team: eventData.team },
+          message: `你的阵营已转变为：${teamLabel}`,
+          nightNumber: store.state.game.dayCount + 1
+        });
+      }
+      scheduleDMRefresh(store);
+      break;
+    }
     case 'seat.claimed':
       handleSeatClaimed(pe, eventData, store);
+      break;
+    case 'seats.shuffled':
+      if (store.state.roomId) {
+        apiService.getRoomState(store.state.roomId).then(st => {
+          syncRoomState(st, store);
+        }).catch(() => {});
+      }
+      break;
+    case 'room.reset':
+      store.commit('game/reset');
+      store.commit('night/reset');
+      store.commit('night/setTeamRecognition', null);
+      store.commit('night/clearNightInfoHistory');
+      store.commit('night/clearGrimoireHistory');
+      store.commit('vote/endVote');
+      store.commit('players/setMyRole', {
+        roleId: '', roleName: '', team: '', ability: '', isPoisoned: false, reminders: []
+      });
+      store.commit('players/setBluffs', []);
+      store.commit('setPendingRuling', null);
+      store.commit('ui/setScreen', 'lobby');
+      if (store.state.roomId) {
+        apiService.getRoomState(store.state.roomId).then(st => {
+          syncRoomState(st, store);
+        }).catch(() => {});
+      }
       break;
     case 'role.assigned':
       handleRoleAssigned(eventData, store);
@@ -68,17 +176,27 @@ export function processGameEvent(pe, store) {
     case 'phase.first_night':
       store.commit('game/setPhase', 'first_night');
       store.commit('game/setDayCount', 0);
-      store.commit('night/showRoleReveal');
+      store.commit('setPendingRuling', null);
+      if (!store.state.isDM) {
+        store.commit('night/showRoleReveal');
+      }
       addPhaseTimeline('first_night', store);
+      scheduleDMRefresh(store);
       break;
     case 'phase.night':
       store.commit('game/setPhase', 'night');
-      store.commit('night/setStep', 'sleeping');
+      store.commit('setPendingRuling', null);
+      if (!store.state.isDM) {
+        store.commit('night/setStep', 'sleeping');
+      }
       store.commit('players/resetNominationFlags');
       addPhaseTimeline('night', store);
+      scheduleDMRefresh(store);
       break;
     case 'phase.day':
+      store.commit('setPendingRuling', null);
       handlePhaseDay(eventData, store);
+      scheduleDMRefresh(store);
       break;
     case 'phase.nomination':
       store.commit('game/setPhase', 'nomination');
@@ -111,9 +229,11 @@ export function processGameEvent(pe, store) {
       break;
     case 'night.action.completed':
       handleNightActionCompleted(eventData, store);
+      scheduleDMRefresh(store);
       break;
     case 'night.info':
       handleNightInfo(eventData, store);
+      scheduleDMRefresh(store);
       break;
     case 'team.recognition':
       handleTeamRecognition(eventData, store);
@@ -121,6 +241,10 @@ export function processGameEvent(pe, store) {
     case 'player.died':
     case 'player.executed':
       handlePlayerDied(eventData, store);
+      scheduleDMRefresh(store);
+      break;
+    case 'demon.changed':
+      scheduleDMRefresh(store);
       break;
     case 'public.chat':
       handlePublicChat(pe, eventData, store);
@@ -393,19 +517,33 @@ function handleNightActionPrompt(d, store) {
   const abilityText = i18n.te('roles.' + nightRoleId + '_ability') ? i18n.t('roles.' + nightRoleId + '_ability') : (nightRoleData ? nightRoleData.ability : '');
   const actionType = d.action_type || 'passive';
   let targets = [];
-  if (actionType === 'select_one' || actionType === 'select_two') {
+  if (actionType === 'select_one' || actionType === 'select_two' || actionType === 'select_three' || actionType === 'select_one_and_role') {
     targets = store.state.players.players
       .filter(p => isNightActionTargetAllowed(nightRoleId, p))
       .sort((a, b) => a.seatIndex - b.seatIndex)
       .map(p => ({ seatIndex: p.seatIndex, id: p.id }));
+  } else if (actionType === 'select_dead') {
+    targets = store.state.players.players
+      .filter(p => p && !p.isAlive && !p.isMe)
+      .sort((a, b) => a.seatIndex - b.seatIndex)
+      .map(p => ({ seatIndex: p.seatIndex, id: p.id }));
   }
   store.commit('night/queuePrompt', { roleId: nightRoleId, roleName, abilityText, actionType, targets });
+  soundService.playWakeChime();
 }
 
 function isNightActionTargetAllowed(roleId, player) {
   if (!player) return false;
-  if (roleId === 'imp') return true;
-  if (roleId === 'poisoner') return !player.isMe;
+  if (roleId === 'imp' || roleId === 'pithag' || roleId === 'cerenovus') return true;
+  if (roleId === 'poisoner' || roleId === 'pukka' || roleId === 'shabaloth' || roleId === 'po' ||
+      roleId === 'zombuul' || roleId === 'assassin' || roleId === 'godfather' ||
+      roleId === 'fanggu' || roleId === 'vigormortis' || roleId === 'nodashii' || roleId === 'vortox' ||
+      roleId === 'witch' || roleId === 'dreamer' || roleId === 'seamstress') {
+    return !player.isMe;
+  }
+  if (roleId === 'innkeeper' || roleId === 'fortuneteller') {
+    return player.isAlive;
+  }
   return !player.isMe && player.isAlive;
 }
 

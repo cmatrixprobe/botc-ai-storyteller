@@ -20,7 +20,7 @@
           class="home-screen__nickname-input"
           v-model="nickname"
           @input="onNicknameInput"
-          placeholder="输入你的昵称（可选，如：小明）"
+          placeholder="输入你的昵称（可选）"
           maxlength="20"
           autocomplete="off"
         />
@@ -37,6 +37,16 @@
           autocomplete="off"
         />
       </div>
+
+      <button
+        v-if="recoverableRoom"
+        class="button demon home-screen__btn"
+        @click="rejoinSavedRoom"
+        :class="{ disabled: loading }"
+      >
+        <font-awesome-icon icon="redo" />
+        {{ recoverableLabel }}
+      </button>
 
       <button
         v-if="pendingHashRoom"
@@ -64,7 +74,22 @@
         <font-awesome-icon icon="link" />
         {{ $t('home.joinRoom') }}
       </button>
+
+      <button
+        class="button home-screen__btn"
+        @click="showStatsModal = true"
+      >
+        <font-awesome-icon icon="book-open" />
+        {{ statsButtonLabel }}
+      </button>
     </div>
+
+    <!-- Stats Modal -->
+    <StatsModal
+      v-if="showStatsModal"
+      :defaultNickname="nickname"
+      @close="closeStatsModal"
+    />
 
     <!-- Join Room Bottom Sheet -->
     <JoinRoomSheet
@@ -84,34 +109,88 @@
 
 <script>
 import JoinRoomSheet from "./JoinRoomSheet";
+import StatsModal from "./StatsModal";
 import apiService from "../services/ApiService";
+import { fetchServerStats, findPlayerInLeaderboard } from "../services/StatsService";
 
 export default {
   name: "HomeScreen",
-  components: { JoinRoomSheet },
+  components: { JoinRoomSheet, StatsModal },
   data() {
     return {
       nickname: apiService.displayName || "",
       passcode: apiService.passcode || "",
       passcodeRequired: false,
       pendingHashRoom: "",
+      recoverableRoom: null,
       showJoinSheet: false,
+      showStatsModal: false,
+      statsData: null,
+      passcodeTimer: null,
       loading: false,
       error: ""
     };
+  },
+  computed: {
+    recoverableLabel() {
+      if (!this.recoverableRoom) return "";
+      const r = this.recoverableRoom;
+      const roleHint = r.isDM ? "说书人" : (r.seatNumber > 0 ? `${r.seatNumber}号位` : "原座位");
+      const phaseHint = r.phase === "lobby" ? "大厅" : "对局中";
+      return `恢复房间 ${r.roomId}（${phaseHint}·${roleHint}）`;
+    },
+    statsButtonLabel() {
+      if (!this.statsData) return "历史战绩";
+      const nick = (this.nickname || "").trim();
+      const player = findPlayerInLeaderboard(this.statsData, nick);
+      if (player) {
+        if (player.played === 0 && player.dm_games > 0) {
+          return `历史战绩 · 主持 ${player.dm_games} 局`;
+        }
+        return `历史战绩 · ${player.played}局 ${player.win_rate}%胜率`;
+      }
+      if (this.statsData.total_matches > 0) {
+        return `历史战绩 · 共 ${this.statsData.total_matches} 局`;
+      }
+      return "历史战绩";
+    }
   },
   async mounted() {
     const hash = window.location.hash ? window.location.hash.substr(1).trim() : "";
     if (hash) this.pendingHashRoom = hash;
     const status = await apiService.getAccessStatus();
     this.passcodeRequired = !!(status && status.passcode_required);
+    this.loadStatsPreview();
+    this.recoverableRoom = await apiService.checkSavedRoomRecoverable();
+  },
+  beforeDestroy() {
+    clearTimeout(this.passcodeTimer);
   },
   methods: {
+    async loadStatsPreview() {
+      if (this.passcodeRequired && !this.passcode) {
+        this.statsData = null;
+        return;
+      }
+      try {
+        this.statsData = await fetchServerStats({ limit: 50 });
+      } catch (_e) {
+        this.statsData = null;
+      }
+    },
+    closeStatsModal() {
+      this.showStatsModal = false;
+      this.loadStatsPreview();
+    },
     onNicknameInput() {
       apiService.setDisplayName(this.nickname);
     },
     onPasscodeInput() {
       apiService.setPasscode(this.passcode);
+      clearTimeout(this.passcodeTimer);
+      this.passcodeTimer = setTimeout(() => {
+        this.loadStatsPreview();
+      }, 400);
     },
     async createRoom() {
       if (this.loading) return;
@@ -123,6 +202,21 @@ export default {
         await this.$store.dispatch("createRoom");
       } catch (e) {
         this.error = e.message || this.$t('errors.failedToCreateRoom');
+        setTimeout(() => { this.error = ""; }, 3500);
+      } finally {
+        this.loading = false;
+      }
+    },
+    async rejoinSavedRoom() {
+      if (this.loading || !this.recoverableRoom) return;
+      this.loading = true;
+      this.error = "";
+      try {
+        await this.$store.dispatch("rejoinSavedRoom", this.recoverableRoom);
+      } catch (e) {
+        apiService.clearRoomSession(this.recoverableRoom.roomId);
+        this.recoverableRoom = null;
+        this.error = e.message || "原房间已关闭";
         setTimeout(() => { this.error = ""; }, 3500);
       } finally {
         this.loading = false;
@@ -192,9 +286,9 @@ export default {
 
   &__nickname-input {
     width: 100%;
-    background: rgba(0, 0, 0, 0.45);
-    border: 1px solid rgba(255, 255, 255, 0.24);
-    border-radius: 10px;
+    background: rgba(20, 20, 30, 0.85);
+    border: 2px solid rgba(255, 255, 255, 0.18);
+    border-radius: 12px;
     padding: 10px 14px;
     color: #fff;
     font-size: 0.9rem;
@@ -207,7 +301,7 @@ export default {
     }
 
     &::placeholder {
-      color: rgba(255, 255, 255, 0.4);
+      color: rgba(255, 255, 255, 0.35);
     }
   }
 

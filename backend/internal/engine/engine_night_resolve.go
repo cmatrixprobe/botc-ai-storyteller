@@ -377,6 +377,47 @@ func applyResolveEffects(state *State, events []types.Event) {
 			newDemon := payload["new_demon"]
 			state.DemonID = newDemon
 			state.ScarletWomanTriggered = true
+		case "player.revived":
+			uid := payload["user_id"]
+			if p, ok := state.Players[uid]; ok {
+				p.Alive = true
+				state.Players[uid] = p
+			}
+		case "player.alignment.changed":
+			uid := payload["user_id"]
+			if p, ok := state.Players[uid]; ok && payload["team"] != "" {
+				p.Team = payload["team"]
+				state.Players[uid] = p
+			}
+		case "bmr.state.patch":
+			if raw, ok := payload["bmr"]; ok && raw != "" {
+				var bmr BMRState
+				if err := json.Unmarshal([]byte(raw), &bmr); err == nil {
+					state.BMR = &bmr
+				}
+			}
+		case "snv.state.patch":
+			if raw, ok := payload["snv"]; ok && raw != "" {
+				var snv SnVState
+				if err := json.Unmarshal([]byte(raw), &snv); err == nil {
+					state.SnV = &snv
+				}
+			}
+		case "role.assigned":
+			if uid := payload["user_id"]; uid != "" {
+				if p, ok := state.Players[uid]; ok {
+					if payload["role"] != "" {
+						p.Role = payload["role"]
+					}
+					if payload["true_role"] != "" {
+						p.TrueRole = payload["true_role"]
+					}
+					if payload["team"] != "" {
+						p.Team = payload["team"]
+					}
+					state.Players[uid] = p
+				}
+			}
 		}
 	}
 }

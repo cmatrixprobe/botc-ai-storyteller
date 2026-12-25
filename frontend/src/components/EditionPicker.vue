@@ -3,7 +3,6 @@
   [POS] 游戏剧本选择 UI -->
 <template>
   <div class="edition-picker">
-    <label class="edition-picker__label">{{ $t('lobby.edition') }}</label>
     <div class="edition-picker__options">
       <button
         v-for="ed in editions"
@@ -62,57 +61,52 @@ export default {
 @import "../vars";
 
 .edition-picker {
-  &__label {
-    display: block;
-    text-align: center;
-    font-size: 0.8rem;
-    opacity: 0.6;
-    margin-bottom: 8px;
-  }
+  width: 100%;
 
   &__options {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
-    justify-content: center;
   }
 
   &__option {
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 4px;
-    padding: 8px 12px;
-    border: 2px solid rgba(255, 255, 255, 0.15);
-    border-radius: 8px;
+    padding: 9px 6px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 10px;
     background: rgba(255, 255, 255, 0.05);
-    color: white;
+    color: rgba(255, 255, 255, 0.8);
     cursor: pointer;
-    transition: all 200ms;
-    min-width: 80px;
+    transition: all 180ms;
 
     &:hover {
-      border-color: rgba(255, 255, 255, 0.3);
+      border-color: rgba(255, 255, 255, 0.35);
     }
 
     &.active {
       border-color: $townsfolk;
-      background: rgba($townsfolk, 0.1);
+      background: rgba($townsfolk, 0.22);
+      color: #fff;
+      font-weight: 600;
     }
 
     &:active {
-      transform: scale(0.95);
+      transform: scale(0.97);
     }
   }
 
   &__logo {
-    width: 40px;
-    height: 40px;
+    width: 32px;
+    height: 32px;
     object-fit: contain;
   }
 
   &__name {
-    font-size: 0.65rem;
+    font-size: 0.78rem;
     text-align: center;
     white-space: nowrap;
   }

@@ -1,0 +1,527 @@
+// Package stats 服务端持久化历史战绩与胜率榜（零外部数据库依赖，原子 JSON 文件落盘）
+//
+// [IN]  internal/engine（State 结构体，从游戏结束终态自动采集全员战绩）
+// [OUT] internal/room（game.ended 事件回调写入）
+// [OUT] internal/api（GET /v1/stats/history 接口查询）
+// [POS] 轻量级服务端战绩持久层，适配本地局域网与 NAS 单容器部署
+package stats
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
+)
+
+const (
+	defaultMaxMatches = 500
+	historyFileName   = "match_history.json"
+)
+
+// MatchPlayer captures one participant's authoritative outcome in a finished match.
+type MatchPlayer struct {
+	UserID        string `json:"user_id"`
+	Nickname      string `json:"nickname"`
+	SeatNumber    int    `json:"seat_number"`
+	IsDM          bool   `json:"is_dm"`
+	IsBot         bool   `json:"is_bot"`
+	TrueRole      string `json:"true_role"`
+	PerceivedRole string `json:"perceived_role"`
+	Team          string `json:"team"`
+	Alive         bool   `json:"alive"`
+	Won           *bool  `json:"won"` // nil for Storyteller (DM)
+}
+
+// MatchRecord is one completed game persisted on the server.
+type MatchRecord struct {
+	ID          string        `json:"id"`
+	RoomID      string        `json:"room_id"`
+	Edition     string        `json:"edition"`
+	Winner      string        `json:"winner"`
+	WinReason   string        `json:"win_reason"`
+	DayCount    int           `json:"day_count"`
+	NightCount  int           `json:"night_count"`
+	PlayerCount int           `json:"player_count"`
+	HasHumanDM  bool          `json:"has_human_dm"`
+	FinishedAt  int64         `json:"finished_at"`
+	Players     []MatchPlayer `json:"players"`
+}
+
+// EditionPlayerStats tracks one player's played/win count in a specific edition.
+type EditionPlayerStats struct {
+	Played int `json:"played"`
+	Wins   int `json:"wins"`
+}
+
+// PlayerStats aggregates one human nickname's lifetime stats across persisted matches.
+type PlayerStats struct {
+	Nickname     string                        `json:"nickname"`
+	Played       int                           `json:"played"`
+	Wins         int                           `json:"wins"`
+	Losses       int                           `json:"losses"`
+	WinRate      int                           `json:"win_rate"`
+	GoodPlayed   int                           `json:"good_played"`
+	GoodWins     int                           `json:"good_wins"`
+	GoodRate     int                           `json:"good_rate"`
+	EvilPlayed   int                           `json:"evil_played"`
+	EvilWins     int                           `json:"evil_wins"`
+	EvilRate     int                           `json:"evil_rate"`
+	DMGames      int                           `json:"dm_games"`
+	TopRole      string                        `json:"top_role"`
+	TopRoleCount int                           `json:"top_role_count"`
+	ByEdition    map[string]EditionPlayerStats `json:"by_edition"`
+	LastPlayedAt int64                         `json:"last_played_at"`
+}
+
+// EditionServerStats aggregates server-wide match counts and faction wins for one edition.
+type EditionServerStats struct {
+	Matches  int `json:"matches"`
+	GoodWins int `json:"good_wins"`
+	EvilWins int `json:"evil_wins"`
+}
+
+// ServerSummary aggregates server-wide outcome metrics.
+type ServerSummary struct {
+	TotalMatches int                           `json:"total_matches"`
+	GoodWins     int                           `json:"good_wins"`
+	EvilWins     int                           `json:"evil_wins"`
+	GoodRate     int                           `json:"good_rate"`
+	EvilRate     int                           `json:"evil_rate"`
+	ByEdition    map[string]EditionServerStats `json:"by_edition"`
+}
+
+// StatsResponse is returned by GET /v1/stats/history.
+type StatsResponse struct {
+	TotalMatches   int           `json:"total_matches"`
+	Nicknames      []string      `json:"nicknames"`
+	Leaderboard    []PlayerStats `json:"leaderboard"`
+	ServerSummary  ServerSummary `json:"server_summary"`
+	SelectedPlayer *PlayerStats  `json:"selected_player,omitempty"`
+	Matches        []MatchRecord `json:"matches"`
+}
+
+type historyFilePayload struct {
+	Version int           `json:"version"`
+	Matches []MatchRecord `json:"matches"`
+}
+
+// HistoryStore manages thread-safe match history with atomic JSON file persistence.
+type HistoryStore struct {
+	mu         sync.RWMutex
+	filePath   string
+	maxMatches int
+	matches    []MatchRecord
+}
+
+// NewHistoryStore initializes a HistoryStore backed by <dataDir>/match_history.json.
+// If dataDir is empty, operates in memory only.
+func NewHistoryStore(dataDir string) (*HistoryStore, error) {
+	hs := &HistoryStore{
+		maxMatches: defaultMaxMatches,
+		matches:    []MatchRecord{},
+	}
+	dir := strings.TrimSpace(dataDir)
+	if dir != "" {
+		hs.filePath = filepath.Join(dir, historyFileName)
+		if err := hs.loadFromDisk(); err != nil {
+			return hs, err
+		}
+	}
+	return hs, nil
+}
+
+func (h *HistoryStore) loadFromDisk() error {
+	if h.filePath == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(h.filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read match history: %w", err)
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	var payload historyFilePayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return fmt.Errorf("parse match history: %w", err)
+	}
+	if payload.Matches != nil {
+		h.matches = payload.Matches
+	}
+	return nil
+}
+
+func (h *HistoryStore) saveToDiskLocked() error {
+	if h.filePath == "" {
+		return nil
+	}
+	dir := filepath.Dir(h.filePath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create data dir: %w", err)
+	}
+	payload := historyFilePayload{
+		Version: 1,
+		Matches: h.matches,
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal match history: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(dir, "match_history.*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp history file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return fmt.Errorf("write temp history file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("sync temp history file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("close temp history file: %w", err)
+	}
+	if err := os.Rename(tmpPath, h.filePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("rename temp history file: %w", err)
+	}
+	return nil
+}
+
+// RecordFromState extracts and persists a completed game's authoritative match record.
+// Deduplicates by roomID + endSeq so the same match is never recorded twice.
+func (h *HistoryStore) RecordFromState(roomID string, endSeq int64, st engine.State, finishedAt time.Time) (*MatchRecord, bool, error) {
+	if st.Winner == "" || roomID == "" {
+		return nil, false, nil
+	}
+	if finishedAt.IsZero() {
+		finishedAt = time.Now().UTC()
+	}
+
+	recID := fmt.Sprintf("%s:%d", roomID, endSeq)
+	edition := normalizeEdition(st.Edition)
+
+	players := make([]MatchPlayer, 0, len(st.Players))
+	seatedCount := 0
+	hasHumanDM := false
+
+	for _, p := range st.Players {
+		isBot := strings.HasPrefix(p.UserID, "bot-")
+		nick := strings.TrimSpace(p.Name)
+		if nick == "" {
+			if p.IsDM {
+				nick = "说书人"
+			} else if p.SeatNumber > 0 {
+				nick = fmt.Sprintf("玩家%d", p.SeatNumber)
+			} else {
+				nick = "未命名玩家"
+			}
+		}
+
+		mp := MatchPlayer{
+			UserID:     p.UserID,
+			Nickname:   nick,
+			SeatNumber: p.SeatNumber,
+			IsDM:       p.IsDM,
+			IsBot:      isBot,
+			Alive:      p.Alive,
+		}
+		if p.IsDM {
+			if !isBot {
+				hasHumanDM = true
+			}
+			mp.TrueRole = "storyteller"
+			mp.PerceivedRole = "storyteller"
+			mp.Team = ""
+			mp.Alive = true
+			mp.Won = nil
+		} else {
+			seatedCount++
+			trueRole := p.TrueRole
+			if trueRole == "" {
+				trueRole = p.Role
+			}
+			perceivedRole := p.Role
+			if perceivedRole == "" {
+				perceivedRole = trueRole
+			}
+			won := p.Team != "" && p.Team == st.Winner
+			mp.TrueRole = trueRole
+			mp.PerceivedRole = perceivedRole
+			mp.Team = p.Team
+			mp.Won = &won
+		}
+		players = append(players, mp)
+	}
+
+	sort.Slice(players, func(i, j int) bool {
+		if players[i].IsDM != players[j].IsDM {
+			return !players[i].IsDM // Seated players first, DM at the end
+		}
+		if players[i].SeatNumber != players[j].SeatNumber {
+			return players[i].SeatNumber < players[j].SeatNumber
+		}
+		return players[i].Nickname < players[j].Nickname
+	})
+
+	record := MatchRecord{
+		ID:          recID,
+		RoomID:      roomID,
+		Edition:     edition,
+		Winner:      st.Winner,
+		WinReason:   st.WinReason,
+		DayCount:    st.DayCount,
+		NightCount:  st.NightCount,
+		PlayerCount: seatedCount,
+		HasHumanDM:  hasHumanDM,
+		FinishedAt:  finishedAt.UnixMilli(),
+		Players:     players,
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for _, existing := range h.matches {
+		if existing.ID == recID {
+			cp := existing
+			return &cp, false, nil
+		}
+	}
+
+	h.matches = append([]MatchRecord{record}, h.matches...)
+	if len(h.matches) > h.maxMatches {
+		h.matches = h.matches[:h.maxMatches]
+	}
+
+	err := h.saveToDiskLocked()
+	cp := record
+	return &cp, true, err
+}
+
+// Query computes leaderboard, server summary, and filtered matches.
+func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsResponse {
+	nickFilter := strings.TrimSpace(nickname)
+	edFilter := strings.TrimSpace(strings.ToLower(edition))
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > defaultMaxMatches {
+		limit = defaultMaxMatches
+	}
+
+	h.mu.RLock()
+	snapshot := make([]MatchRecord, len(h.matches))
+	copy(snapshot, h.matches)
+	h.mu.RUnlock()
+
+	// Filter by edition first if requested
+	edMatches := make([]MatchRecord, 0, len(snapshot))
+	for _, m := range snapshot {
+		if edFilter != "" && m.Edition != edFilter {
+			continue
+		}
+		edMatches = append(edMatches, m)
+	}
+
+	// Build ServerSummary & per-human-nickname aggregates
+	srv := ServerSummary{
+		TotalMatches: len(edMatches),
+		ByEdition: map[string]EditionServerStats{
+			"tb":  {},
+			"bmr": {},
+			"snv": {},
+		},
+	}
+
+	type playerAgg struct {
+		stats    PlayerStats
+		roleFreq map[string]int
+	}
+	byNick := make(map[string]*playerAgg)
+
+	getOrCreate := func(nick string) *playerAgg {
+		agg, ok := byNick[nick]
+		if !ok {
+			agg = &playerAgg{
+				stats: PlayerStats{
+					Nickname: nick,
+					ByEdition: map[string]EditionPlayerStats{
+						"tb":  {},
+						"bmr": {},
+						"snv": {},
+					},
+				},
+				roleFreq: make(map[string]int),
+			}
+			byNick[nick] = agg
+		}
+		return agg
+	}
+
+	filteredMatches := make([]MatchRecord, 0, len(edMatches))
+
+	for _, m := range edMatches {
+		ed := normalizeEdition(m.Edition)
+		edStat := srv.ByEdition[ed]
+		edStat.Matches++
+		if m.Winner == "good" {
+			srv.GoodWins++
+			edStat.GoodWins++
+		} else if m.Winner == "evil" {
+			srv.EvilWins++
+			edStat.EvilWins++
+		}
+		srv.ByEdition[ed] = edStat
+
+		matchedNick := nickFilter == ""
+		for _, p := range m.Players {
+			if p.IsBot {
+				continue
+			}
+			if nickFilter != "" && p.Nickname == nickFilter {
+				matchedNick = true
+			}
+
+			agg := getOrCreate(p.Nickname)
+			if m.FinishedAt > agg.stats.LastPlayedAt {
+				agg.stats.LastPlayedAt = m.FinishedAt
+			}
+			if p.IsDM {
+				agg.stats.DMGames++
+				continue
+			}
+
+			agg.stats.Played++
+			won := p.Won != nil && *p.Won
+			if won {
+				agg.stats.Wins++
+			}
+			if p.Team == "good" {
+				agg.stats.GoodPlayed++
+				if won {
+					agg.stats.GoodWins++
+				}
+			} else if p.Team == "evil" {
+				agg.stats.EvilPlayed++
+				if won {
+					agg.stats.EvilWins++
+				}
+			}
+			pe := agg.stats.ByEdition[ed]
+			pe.Played++
+			if won {
+				pe.Wins++
+			}
+			agg.stats.ByEdition[ed] = pe
+
+			if p.TrueRole != "" {
+				agg.roleFreq[p.TrueRole]++
+			}
+		}
+
+		if matchedNick {
+			filteredMatches = append(filteredMatches, m)
+		}
+	}
+
+	srv.GoodRate = pct(srv.GoodWins, srv.TotalMatches)
+	srv.EvilRate = pct(srv.EvilWins, srv.TotalMatches)
+
+	leaderboard := make([]PlayerStats, 0, len(byNick))
+	for _, agg := range byNick {
+		ps := agg.stats
+		ps.Losses = ps.Played - ps.Wins
+		ps.WinRate = pct(ps.Wins, ps.Played)
+		ps.GoodRate = pct(ps.GoodWins, ps.GoodPlayed)
+		ps.EvilRate = pct(ps.EvilWins, ps.EvilPlayed)
+
+		topRole := ""
+		topCount := 0
+		for rid, cnt := range agg.roleFreq {
+			if cnt > topCount || (cnt == topCount && rid < topRole) {
+				topRole = rid
+				topCount = cnt
+			}
+		}
+		ps.TopRole = topRole
+		ps.TopRoleCount = topCount
+		leaderboard = append(leaderboard, ps)
+	}
+
+	sort.Slice(leaderboard, func(i, j int) bool {
+		a, b := leaderboard[i], leaderboard[j]
+		if (a.Played > 0) != (b.Played > 0) {
+			return a.Played > 0
+		}
+		if a.Wins != b.Wins {
+			return a.Wins > b.Wins
+		}
+		if a.WinRate != b.WinRate {
+			return a.WinRate > b.WinRate
+		}
+		if a.Played != b.Played {
+			return a.Played > b.Played
+		}
+		if a.DMGames != b.DMGames {
+			return a.DMGames > b.DMGames
+		}
+		return a.LastPlayedAt > b.LastPlayedAt
+	})
+
+	nicknames := make([]string, 0, len(leaderboard))
+	var selected *PlayerStats
+	for i := range leaderboard {
+		nicknames = append(nicknames, leaderboard[i].Nickname)
+		if nickFilter != "" && leaderboard[i].Nickname == nickFilter {
+			cp := leaderboard[i]
+			selected = &cp
+		}
+	}
+
+	if len(filteredMatches) > limit {
+		filteredMatches = filteredMatches[:limit]
+	}
+
+	return StatsResponse{
+		TotalMatches:   len(edMatches),
+		Nicknames:      nicknames,
+		Leaderboard:    leaderboard,
+		ServerSummary:  srv,
+		SelectedPlayer: selected,
+		Matches:        filteredMatches,
+	}
+}
+
+func normalizeEdition(ed string) string {
+	switch strings.ToLower(strings.TrimSpace(ed)) {
+	case "bmr", "snv", "tb":
+		return strings.ToLower(strings.TrimSpace(ed))
+	default:
+		return "tb"
+	}
+}
+
+func pct(wins, played int) int {
+	if played <= 0 {
+		return 0
+	}
+	return int(math.Round(float64(wins) * 100.0 / float64(played)))
+}

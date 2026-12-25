@@ -64,6 +64,7 @@ type RoomActor struct {
 	judge       game.StorytellerJudge
 	phaseTimer  *PhaseTimer
 	botNotifier BotEventNotifier
+	onGameEnded GameEndedHook
 }
 
 func NewRoomActor(loadCtx context.Context, loopCtx context.Context, roomID string, deps RoomDeps, onCrash func(roomID string)) (*RoomActor, error) {
@@ -87,6 +88,7 @@ func NewRoomActor(loadCtx context.Context, loopCtx context.Context, roomID strin
 		composer:    deps.Composer,
 		judge:       deps.Judge,
 		botNotifier: deps.BotNotifier,
+		onGameEnded: deps.OnGameEnded,
 	}
 	// PhaseTimer dispatches timeout commands through the actor's serial loop.
 	ra.phaseTimer = NewPhaseTimer(roomID, func(cmd types.CommandEnvelope) {
@@ -335,6 +337,14 @@ func (ra *RoomActor) handleCommand(ctx context.Context, cmd types.CommandEnvelop
 	stateSnapshot := ra.state.Copy()
 	ra.stateMu.Unlock()
 
+	if ra.onGameEnded != nil {
+		for _, e := range storedEvents {
+			if e.EventType == "game.ended" {
+				ra.onGameEnded(ra.RoomID, e.Seq, stateSnapshot, e.ServerTime)
+			}
+		}
+	}
+
 	ra.broadcast(ctx, storedEvents, stateSnapshot)
 	ra.scheduleTimeouts(storedEvents, stateSnapshot.Config)
 	return result, nil
@@ -356,17 +366,24 @@ func (ra *RoomActor) broadcast(ctx context.Context, events []store.StoredEvent, 
 			ServerTimestampMs: e.ServerTime.UnixMilli(),
 		}
 
-		// Notify subscribers (WebSocket clients)
+		// Notify subscribers (WebSocket clients) — derive viewer dynamically so claiming DM in lobby upgrades visibility immediately
 		for _, sub := range ra.subs {
-			viewer := types.Viewer{UserID: sub.UserID, IsDM: sub.IsDM}
+			viewer := projection.ViewerForState(state, sub.UserID)
 			projected := projection.Project(ev, state, viewer)
 			if projected != nil {
 				sub.Send(*projected)
 			}
 		}
 
-		// Notify AutoDM to respond to game events
-		if ra.autoDM != nil && ra.autoDM.Enabled() {
+		// Notify AutoDM to respond to game events (skip when a human Storyteller is hosting)
+		humanDM := false
+		for _, p := range state.Players {
+			if p.IsDM {
+				humanDM = true
+				break
+			}
+		}
+		if ra.autoDM != nil && ra.autoDM.Enabled() && !humanDM {
 			go ra.autoDM.OnEvent(ctx, ev, state)
 		}
 

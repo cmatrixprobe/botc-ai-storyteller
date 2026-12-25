@@ -50,14 +50,18 @@ func (fc *FallbackComposer) ComposeRoles(ctx context.Context, req ComposeRequest
 // RandomComposer picks roles randomly according to standard distribution rules.
 type RandomComposer struct{}
 
-// ComposeRoles selects roles randomly using the standard distribution.
+// ComposeRoles selects roles randomly using the standard distribution for the requested edition.
 func (rc *RandomComposer) ComposeRoles(_ context.Context, req ComposeRequest) (*ComposeResult, error) {
 	dist := GetDistribution(req.PlayerCount)
 	if dist == nil {
 		return nil, fmt.Errorf("compose.ComposeRoles: no distribution for %d players", req.PlayerCount)
 	}
+	edition, err := NormalizeEdition(req.Edition)
+	if err != nil {
+		edition = EditionTroubleBrewing
+	}
 
-	roles, _, err := selectRolesRandomly(dist, req.PlayerCount)
+	roles, _, err := selectRolesRandomlyForEdition(edition, dist, req.PlayerCount)
 	if err != nil {
 		return nil, fmt.Errorf("compose.ComposeRoles: %w", err)
 	}

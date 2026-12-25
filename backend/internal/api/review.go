@@ -249,6 +249,27 @@ func buildReviewReport(roomID string, events []store.StoredEvent) ReviewReport {
 			payload = map[string]string{}
 		}
 
+		// When a room resets for a rematch, discard prior match review logs while keeping player roster in state
+		if e.EventType == "room.reset" {
+			state.Reduce(engine.EventPayload{
+				Seq:     e.Seq,
+				Type:    e.EventType,
+				Actor:   e.ActorUserID,
+				Payload: payload,
+			})
+			deathCause = make(map[string]string)
+			deathPhase = make(map[string]string)
+			currentPhaseLabel = "开局"
+			snapshots = nil
+			nightLogMap = make(map[int]*ReviewNightLog)
+			nightNumbers = nil
+			voteHistory = nil
+			activeVote = nil
+			slayerShots = nil
+			openingCaptured = false
+			continue
+		}
+
 		// Capture end-of-night snapshot right BEFORE phase.day resets/advances state
 		if e.EventType == "phase.day" && state.NightCount > 0 {
 			nLabel := fmt.Sprintf("第 %d 夜结算", state.NightCount)
@@ -703,6 +724,26 @@ func formatDeathCauseCN(cause string) string {
 		return "猎手击杀"
 	case "virgin_ability":
 		return "贞洁者处决"
+	case "assassin":
+		return "刺客必杀"
+	case "gambler":
+		return "赌徒猜错死亡"
+	case "gossip":
+		return "造谣者生效死亡"
+	case "godfather":
+		return "教父复仇夜杀"
+	case "grandmother":
+		return "祖母随孙子殉情"
+	case "moonchild":
+		return "月之子指认死亡"
+	case "tinker":
+		return "修补匠意外死亡"
+	case "witch_curse":
+		return "女巫诅咒死亡"
+	case "fanggu_jump":
+		return "方古转生"
+	case "storyteller":
+		return "说书人裁决"
 	default:
 		if cause == "" {
 			return "死亡"

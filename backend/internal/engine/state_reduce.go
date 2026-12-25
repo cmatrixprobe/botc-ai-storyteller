@@ -6,6 +6,7 @@ package engine
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 	"time"
 )
@@ -29,8 +30,39 @@ func (s *State) Reduce(event EventPayload) {
 			p.Name = event.Payload["name"]
 			s.Players[uid] = p
 		}
+	case "dm.claimed":
+		s.reduceDMClaimed(event)
+	case "dm.released":
+		s.reduceDMReleased(event)
+	case "night.ruling.pending":
+		s.reduceNightRulingPending(event)
+	case "dm.player.updated":
+		s.reduceDMPlayerUpdated(event)
+	case "bmr.state.patch":
+		if raw, ok := event.Payload["bmr"]; ok && raw != "" {
+			var bmr BMRState
+			if err := json.Unmarshal([]byte(raw), &bmr); err == nil {
+				s.BMR = &bmr
+			}
+		}
+	case "snv.state.patch":
+		if raw, ok := event.Payload["snv"]; ok && raw != "" {
+			var snv SnVState
+			if err := json.Unmarshal([]byte(raw), &snv); err == nil {
+				s.SnV = &snv
+			}
+		}
+	case "player.alignment.changed":
+		if p, ok := s.Players[event.Payload["user_id"]]; ok && event.Payload["team"] != "" {
+			p.Team = event.Payload["team"]
+			s.Players[event.Payload["user_id"]] = p
+		}
 	case "seat.claimed":
 		s.reduceSeatClaimed(event)
+	case "seats.shuffled":
+		s.reduceSeatsShuffled(event)
+	case "room.reset":
+		s.reduceRoomReset()
 	case "room.settings.changed":
 		s.reduceRoomSettings(event)
 	case "game.started":
@@ -70,6 +102,11 @@ func (s *State) Reduce(event EventPayload) {
 		s.reduceExecutionResolved(event)
 	case "player.died":
 		s.reducePlayerDied(event.Payload["user_id"])
+	case "player.revived":
+		if p, ok := s.Players[event.Payload["user_id"]]; ok {
+			p.Alive = true
+			s.Players[event.Payload["user_id"]] = p
+		}
 	case "player.protected":
 		s.reducePlayerFlag(event.Payload["user_id"], "protected")
 	case "player.poisoned":
@@ -255,6 +292,7 @@ func (s *State) reducePhaseDay() {
 	s.Phase = PhaseDay
 	s.DayCount++
 	s.SubPhase = SubPhaseDiscussion
+	s.PendingRuling = nil
 	s.PhaseStartedAt = time.Now().UnixMilli()
 	s.PhaseEndsAt = time.Now().Add(time.Duration(s.Config.DiscussionDurationSec) * time.Second).UnixMilli()
 	s.Nomination = nil
@@ -286,7 +324,7 @@ func (s *State) buildVoteOrder(nomineeSeat int) []string {
 		idx := (nomineeIdx + offset) % n
 		uid := s.SeatOrder[idx]
 		p := s.Players[uid]
-		if p.Alive || p.HasGhostVote {
+		if !p.IsDM && (p.Alive || p.HasGhostVote) {
 			order = append(order, uid)
 		}
 	}
@@ -304,7 +342,7 @@ func (s *State) reduceNominationCreated(event EventPayload) {
 
 	aliveCount := 0
 	for _, p := range s.Players {
-		if p.Alive {
+		if p.Alive && !p.IsDM {
 			aliveCount++
 		}
 	}
@@ -465,6 +503,9 @@ func (s *State) reduceNightActionCompleted(event EventPayload) {
 					s.NightActions[i].TargetIDs = targetList
 				}
 			}
+			if tr, ok := event.Payload["target_role"]; ok && tr != "" {
+				s.NightActions[i].TargetRole = tr
+			}
 			s.NightActions[i].Result = event.Payload["result"]
 			break
 		}
@@ -569,4 +610,196 @@ func (s *State) reducePlayerUnpoison(userID string) {
 		p.IsPoisoned = false
 		s.Players[userID] = p
 	}
+}
+
+func (s *State) reduceDMClaimed(event EventPayload) {
+	uid := event.Payload["user_id"]
+	if uid == "" {
+		uid = event.Actor
+	}
+	p, ok := s.Players[uid]
+	if !ok {
+		return
+	}
+	p.IsDM = true
+	p.SeatNumber = 0
+	s.Players[uid] = p
+	// Remove DM from player SeatOrder
+	for i, seatUID := range s.SeatOrder {
+		if seatUID == uid {
+			s.SeatOrder = append(s.SeatOrder[:i], s.SeatOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+func (s *State) reduceDMReleased(event EventPayload) {
+	uid := event.Payload["user_id"]
+	if uid == "" {
+		uid = event.Actor
+	}
+	p, ok := s.Players[uid]
+	if !ok {
+		return
+	}
+	p.IsDM = false
+	if sn, err := json.Number(event.Payload["seat_number"]).Int64(); err == nil && sn > 0 {
+		p.SeatNumber = int(sn)
+	}
+	s.Players[uid] = p
+	found := false
+	for _, seatUID := range s.SeatOrder {
+		if seatUID == uid {
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.SeatOrder = append(s.SeatOrder, uid)
+	}
+}
+
+func (s *State) reduceNightRulingPending(event EventPayload) {
+	s.SubPhase = SubPhaseNightRuling
+	if raw, ok := event.Payload["draft"]; ok && raw != "" {
+		var draft NightRulingDraft
+		if err := json.Unmarshal([]byte(raw), &draft); err == nil {
+			s.PendingRuling = &draft
+		}
+	}
+}
+
+func (s *State) reduceDMPlayerUpdated(event EventPayload) {
+	uid := event.Payload["user_id"]
+	p, ok := s.Players[uid]
+	if !ok {
+		return
+	}
+	if v, has := event.Payload["alive"]; has {
+		p.Alive = v == "true"
+	}
+	if v, has := event.Payload["is_poisoned"]; has {
+		p.IsPoisoned = v == "true"
+	}
+	if v, has := event.Payload["is_protected"]; has {
+		p.IsProtected = v == "true"
+	}
+	if v, has := event.Payload["has_ghost_vote"]; has {
+		p.HasGhostVote = v == "true"
+	}
+	if v, has := event.Payload["true_role"]; has && v != "" {
+		p.TrueRole = v
+		if event.Payload["perceived_role"] != "" {
+			p.Role = event.Payload["perceived_role"]
+		} else if v != "drunk" {
+			p.Role = v
+		}
+	} else if v, has := event.Payload["perceived_role"]; has && v != "" {
+		p.Role = v
+	}
+	if v, has := event.Payload["team"]; has && v != "" {
+		p.Team = v
+	}
+	if v, has := event.Payload["red_herring"]; has {
+		if v == "true" {
+			s.RedHerringID = uid
+		} else if s.RedHerringID == uid {
+			s.RedHerringID = ""
+		}
+	}
+	if v, has := event.Payload["add_reminder"]; has && v != "" {
+		p.Reminders = append(p.Reminders, v)
+	}
+	if v, has := event.Payload["remove_reminder"]; has && v != "" {
+		filtered := make([]string, 0, len(p.Reminders))
+		removed := false
+		for _, r := range p.Reminders {
+			if !removed && r == v {
+				removed = true
+				continue
+			}
+			filtered = append(filtered, r)
+		}
+		p.Reminders = filtered
+	}
+	s.Players[uid] = p
+}
+
+func (s *State) reduceRoomReset() {
+	s.Phase = PhaseLobby
+	s.SubPhase = SubPhaseNone
+	s.DayCount = 0
+	s.NightCount = 0
+	s.Nomination = nil
+	s.NominationQueue = []Nomination{}
+	s.OnTheBlock = nil
+	s.NightActions = []NightAction{}
+	s.CurrentAction = 0
+	s.PendingDeaths = []PendingDeath{}
+	s.DemonID = ""
+	s.MinionIDs = []string{}
+	s.BluffRoles = []string{}
+	s.ExecutedToday = ""
+	s.RedHerringID = ""
+	s.ScarletWomanTriggered = false
+	s.AwaitingRavenkeeper = false
+	s.Winner = ""
+	s.WinReason = ""
+	s.GameRecap = ""
+	s.PhaseStartedAt = 0
+	s.PhaseEndsAt = 0
+	s.ExtensionsUsed = 0
+	s.AIDecisionLog = []AIDecisionEntry{}
+	s.PendingRuling = nil
+	s.BMR = nil
+	s.SnV = nil
+
+	for uid, p := range s.Players {
+		p.Role = ""
+		p.TrueRole = ""
+		p.Team = ""
+		p.Alive = true
+		p.HasGhostVote = true
+		p.HasNominated = false
+		p.WasNominated = false
+		p.IsPoisoned = false
+		p.IsProtected = false
+		p.ButlerMaster = ""
+		p.SpyApparentRole = ""
+		p.Reminders = []string{}
+		p.NightInfo = nil
+		s.Players[uid] = p
+	}
+}
+
+func (s *State) reduceSeatsShuffled(event EventPayload) {
+	raw := event.Payload["seats"]
+	if raw == "" {
+		return
+	}
+	var seatMap map[string]int
+	if err := json.Unmarshal([]byte(raw), &seatMap); err != nil {
+		return
+	}
+	for uid, seatNum := range seatMap {
+		if p, ok := s.Players[uid]; ok && !p.IsDM && seatNum > 0 {
+			p.SeatNumber = seatNum
+			s.Players[uid] = p
+		}
+	}
+	order := make([]string, 0, len(s.Players))
+	for uid, p := range s.Players {
+		if p.IsDM {
+			continue
+		}
+		order = append(order, uid)
+	}
+	sort.Slice(order, func(i, j int) bool {
+		pi, pj := s.Players[order[i]], s.Players[order[j]]
+		if pi.SeatNumber != pj.SeatNumber {
+			return pi.SeatNumber < pj.SeatNumber
+		}
+		return pi.UserID < pj.UserID
+	})
+	s.SeatOrder = order
 }

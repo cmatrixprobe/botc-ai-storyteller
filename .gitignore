@@ -44,6 +44,8 @@ frontend/.vite/
 bin/
 
 # Dev artifacts
+data/
+backend/data/
 backend/*.py
 backend/*.json
 backend/tools/

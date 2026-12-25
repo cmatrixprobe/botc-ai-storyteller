@@ -38,7 +38,7 @@ Vue.use(Vuex);
 const editionsByKey = new Map(editionJSON.map(e => [e.id, e]));
 const rolesByKey = new Map(rolesJSON.map(r => [r.id, r]));
 const fabledByKey = new Map(fabledJSON.map(f => [f.id, f]));
-const SUPPORTED_EDITION_IDS = new Set(['tb']);
+const SUPPORTED_EDITION_IDS = new Set(['tb', 'bmr', 'snv']);
 const supportedEditions = editionJSON.filter(e => SUPPORTED_EDITION_IDS.has(e.id));
 
 const getRolesByEdition = (edition) => {
@@ -67,6 +67,11 @@ export default new Vuex.Store({
     roomId: '',
     role: 'spectator', // 'player' | 'spectator'
     isRoomOwner: false,
+    isDM: false,
+    dmUserId: '',
+    dmName: '',
+    dmSnapshot: null,
+    pendingRuling: null,
     playerId: apiService.userId || '',
     seatIndex: -1, // -1 = not seated (backend uses 1-indexed seats)
     edition: editionsByKey.get('tb') || null,
@@ -99,6 +104,17 @@ export default new Vuex.Store({
     },
     setIsRoomOwner(state, isOwner) {
       state.isRoomOwner = isOwner;
+    },
+    setDMInfo(state, { isDM, dmUserId, dmName }) {
+      state.isDM = !!isDM;
+      state.dmUserId = dmUserId || '';
+      state.dmName = dmName || '';
+    },
+    setDMSnapshot(state, snap) {
+      state.dmSnapshot = snap || null;
+    },
+    setPendingRuling(state, draft) {
+      state.pendingRuling = draft || null;
     },
     setPlayerId(state, id) {
       state.playerId = id;
@@ -143,6 +159,11 @@ export default new Vuex.Store({
       state.roomId = '';
       state.role = 'spectator';
       state.isRoomOwner = false;
+      state.isDM = false;
+      state.dmUserId = '';
+      state.dmName = '';
+      state.dmSnapshot = null;
+      state.pendingRuling = null;
       state.seatIndex = -1;
       state.connected = false;
       state.reconnecting = false;
@@ -174,6 +195,7 @@ export default new Vuex.Store({
     async createRoom({ commit, dispatch }) {
       await dispatch('ensureAuth');
       const data = await apiService.createRoom();
+      apiService.saveRoomSession(data.room_id);
       commit('setRoomId', data.room_id);
       commit('setIsRoomOwner', true);
       await dispatch('refreshAssistantAvailability');
@@ -183,12 +205,31 @@ export default new Vuex.Store({
 
     /**
      * Join an existing room via REST API (with JWT auth).
+     * If this device already has a seat in an in-progress match, auto-restores its session.
      */
     async joinRoom({ commit, dispatch }, roomId) {
-      await dispatch('ensureAuth');
       const code = String(roomId || '').trim();
+      await apiService.tryRestoreInGameSession(code);
+      await dispatch('ensureAuth');
       const res = await apiService.joinRoom(code);
       const resolvedRoomId = (res && res.room_id) || code;
+      apiService.saveRoomSession(resolvedRoomId);
+      commit('setRoomId', resolvedRoomId);
+      commit('setIsRoomOwner', false);
+      await dispatch('refreshAssistantAvailability');
+      commit('ui/setScreen', 'lobby');
+    },
+
+    /**
+     * Explicitly recover a previously saved room session (e.g. after mobile Safari killed the tab).
+     */
+    async rejoinSavedRoom({ commit, dispatch }, session) {
+      if (!session || !session.roomId || !session.token || !session.userId) return;
+      apiService.adoptSession(session);
+      commit('setPlayerId', session.userId);
+      const res = await apiService.joinRoom(session.roomId);
+      const resolvedRoomId = (res && res.room_id) || session.roomId;
+      apiService.saveRoomSession(resolvedRoomId);
       commit('setRoomId', resolvedRoomId);
       commit('setIsRoomOwner', false);
       await dispatch('refreshAssistantAvailability');
@@ -233,9 +274,26 @@ export default new Vuex.Store({
      * Leave the room entirely.
      * Backend command: "leave"
      */
-    leaveRoom({ commit, dispatch }) {
+    leaveRoom({ commit, dispatch, state }) {
+      if (state.roomId) {
+        apiService.clearRoomSession(state.roomId);
+      }
       commit('sendCommand', { type: 'leave', data: {} });
       dispatch('resetAll');
+    },
+
+    /**
+     * Reset an ended room back to lobby for a rematch (owner or DM).
+     */
+    resetRoomForRematch({ commit }) {
+      commit('sendCommand', { type: 'reset_room', data: {} });
+    },
+
+    /**
+     * Randomly shuffle all seated players in lobby (owner or DM).
+     */
+    shuffleSeats({ commit }) {
+      commit('sendCommand', { type: 'shuffle_seats', data: {} });
     },
 
     /**
@@ -243,7 +301,7 @@ export default new Vuex.Store({
      * Backend command: "start_game" with { edition }
      */
     startGame({ commit, state }) {
-      if (!state.isRoomOwner) return;
+      if (!state.isRoomOwner && !state.isDM) return;
       commit('sendCommand', {
         type: 'start_game',
         data: {
@@ -304,16 +362,73 @@ export default new Vuex.Store({
 
     /**
      * Send night action (ability use).
-     * Backend command: "ability.use" with { targets }
+     * Backend command: "ability.use" with { targets, target_role? }
      */
-    sendNightAction({ commit }, { targets }) {
+    sendNightAction({ commit }, { targets, targetRole }) {
       commit('night/setStep', 'waiting');
       // Extract user IDs and JSON-stringify for backend map[string]string format
       const targetIds = (targets || []).map(t => t.id || String(t));
+      const data = { targets: JSON.stringify(targetIds) };
+      if (targetRole) {
+        data.target_role = targetRole;
+      }
       commit('sendCommand', {
         type: 'ability.use',
-        data: { targets: JSON.stringify(targetIds) }
+        data
       });
+    },
+
+    /**
+     * BMR: Publicly make a Gossip daytime statement.
+     */
+    sendGossipClaim({ commit }, statement) {
+      const text = String(statement || '').trim();
+      if (!text) throw new Error('请输入造谣声明内容');
+      commit('sendCommand', {
+        type: 'gossip_claim',
+        data: { statement: text }
+      });
+    },
+
+    /**
+     * BMR: Dead player publicly chooses an alive player for Moonchild.
+     */
+    sendMoonchildChoose({ commit, rootState }, targetSeat) {
+      const targetPlayer = rootState.players.players.find(p => p.seatIndex === targetSeat);
+      if (!targetPlayer) throw new Error('无效的目标座位');
+      commit('sendCommand', {
+        type: 'moonchild_choose',
+        data: { target: targetPlayer.id }
+      });
+    },
+
+    /** SnV: Savant visits the Storyteller for 2 private statements (1 true, 1 false). */
+    sendSavantVisit({ commit }) {
+      commit('sendCommand', { type: 'savant_visit', data: {} });
+    },
+
+    /** SnV: Artist asks the Storyteller 1 private yes/no question. */
+    sendArtistAsk({ commit }, question) {
+      const q = String(question || '').trim();
+      if (!q) throw new Error('请输入要询问的是非问题');
+      commit('sendCommand', { type: 'artist_ask', data: { question: q } });
+    },
+
+    /** SnV: Juggler publicly guesses up to 5 seat-role pairs on Day 1. */
+    sendJugglerGuess({ commit, rootState }, guesses) {
+      const mapped = (guesses || []).map(g => {
+        const p = rootState.players.players.find(pl => pl.seatIndex === g.seatIndex);
+        return p && g.roleId ? { user_id: p.id, role_id: g.roleId } : null;
+      }).filter(Boolean);
+      if (!mapped.length) throw new Error('请至少添加 1 条有效猜测');
+      commit('sendCommand', { type: 'juggler_guess', data: { guesses: mapped } });
+    },
+
+    /** SnV: Dead Klutz publicly chooses 1 alive player. */
+    sendKlutzChoose({ commit, rootState }, targetSeat) {
+      const targetPlayer = rootState.players.players.find(p => p.seatIndex === targetSeat);
+      if (!targetPlayer) throw new Error('无效的目标座位');
+      commit('sendCommand', { type: 'klutz_choose', data: { target: targetPlayer.id } });
     },
 
     /**

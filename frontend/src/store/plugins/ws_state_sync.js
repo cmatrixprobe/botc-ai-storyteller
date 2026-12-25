@@ -17,6 +17,26 @@ export function syncRoomState(state, store) {
     store.commit('setIsRoomOwner', state.owner_id === apiService.userId);
   }
 
+  let dmUserId = '';
+  let dmName = '';
+  if (state.players && typeof state.players === 'object') {
+    Object.entries(state.players).forEach(([uid, p]) => {
+      if (p && p.is_dm) {
+        dmUserId = uid;
+        dmName = p.name || '说书人';
+      }
+    });
+  }
+  const isMeDM = dmUserId !== '' && dmUserId === apiService.userId;
+  store.commit('setDMInfo', { isDM: isMeDM, dmUserId, dmName });
+  if (isMeDM) {
+    store.commit('setDMSnapshot', state);
+    store.commit('setPendingRuling', state.pending_ruling || null);
+  } else {
+    store.commit('setDMSnapshot', null);
+    store.commit('setPendingRuling', null);
+  }
+
   if (state.players) {
     syncPlayers(state.players, store);
   }
@@ -76,6 +96,7 @@ function syncPlayers(playersMap, store) {
 
   let mySeatIndex = -1;
   entries.forEach(([userId, p]) => {
+    if (p && p.is_dm) return;
     const seatIndex = p.seat_number || 0;
     const isMe = userId === apiService.userId;
     playersList.push({
@@ -112,6 +133,16 @@ function syncOwnRole(playersMap, store) {
       isPoisoned: !!meData.is_poisoned,
       reminders: Array.isArray(meData.reminders) ? meData.reminders : []
     });
+  } else if (!meData || !meData.role) {
+    store.commit('players/setMyRole', {
+      roleId: '',
+      roleName: '',
+      team: '',
+      ability: '',
+      isPoisoned: false,
+      reminders: []
+    });
+    store.commit('players/setBluffs', []);
   }
 }
 

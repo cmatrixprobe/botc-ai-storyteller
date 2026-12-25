@@ -9,7 +9,8 @@
   <div class="game-screen" :class="{ 'is-wide': !isMobile }">
     <!-- Mobile: tab-switched views -->
     <template v-if="isMobile">
-      <SquareView v-show="activeTab === 'square'" />
+      <StorytellerView v-if="isDM" v-show="activeTab === 'square'" />
+      <SquareView v-else v-show="activeTab === 'square'" />
       <ChatView v-show="activeTab === 'chat'" />
       <TimelineView v-show="activeTab === 'timeline'" />
       <SkillsView v-show="activeTab === 'skills'" />
@@ -22,14 +23,15 @@
     <!-- Tablet/Desktop: multi-column layout -->
     <template v-else>
       <!-- Left sidebar (desktop only, via CSS) -->
-      <div class="game-screen__sidebar">
+      <div class="game-screen__sidebar" v-if="!isDM">
         <MeView @open-settings="$emit('open-settings')" />
         <NightInfoLog />
       </div>
 
-      <!-- Center: Town Square -->
+      <!-- Center: Storyteller Grimoire (for DM) or Town Square (for players) -->
       <div class="game-screen__center">
-        <SquareView />
+        <StorytellerView v-if="isDM" />
+        <SquareView v-else />
       </div>
 
       <!-- Right panel: Chat / Timeline tabs -->
@@ -69,6 +71,7 @@
 <script>
 import { mapState, mapGetters } from "vuex";
 import SquareView from "./SquareView";
+import StorytellerView from "./StorytellerView";
 import ChatView from "./ChatView";
 import TimelineView from "./TimelineView";
 import SkillsView from "./SkillsView";
@@ -77,13 +80,14 @@ import NightInfoLog from "./NightInfoLog";
 
 export default {
   name: "GameScreen",
-  components: { SquareView, ChatView, TimelineView, SkillsView, MeView, NightInfoLog },
+  components: { SquareView, StorytellerView, ChatView, TimelineView, SkillsView, MeView, NightInfoLog },
   data() {
     return {
       rightTab: 'chat'
     };
   },
   computed: {
+    ...mapState(["isDM"]),
     ...mapState("ui", ["activeTab", "isMobile"]),
     ...mapGetters("chat", ["totalUnread"]),
     isChatVisible() {

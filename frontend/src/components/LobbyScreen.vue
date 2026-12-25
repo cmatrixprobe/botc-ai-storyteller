@@ -1,148 +1,162 @@
-<!-- LobbyScreen 大厅：房间码、座位格、游戏配置
+<!-- LobbyScreen 大厅：三段式卡片布局（房间邀请 / 主持与座位 / 剧本与开局）
   [IN]  LobbyPlayerGrid（座位格）
   [IN]  EditionPicker（剧本选择）
   [OUT] App.vue（屏幕路由）
   [POS] 游戏开始前的等待与配置画面 -->
 <template>
   <div class="lobby-screen">
-    <!-- Room code & QR invite display -->
-    <div class="lobby-screen__room-info">
-      <div class="lobby-screen__room-code">
-        <span class="lobby-screen__room-label">{{ $t('lobby.roomCode') }}:</span>
-        <span class="lobby-screen__room-value" :title="roomId">{{ shortRoomId }}</span>
-      </div>
-      <div class="lobby-screen__invite-actions">
-        <button
-          class="lobby-screen__copy-btn"
-          @click="copyRoomId"
-        >
-          <font-awesome-icon icon="copy" />
-          {{ copyLabel }}
-        </button>
-        <button
-          class="lobby-screen__copy-btn"
-          @click="showQR = !showQR"
-        >
-          <font-awesome-icon icon="link" />
-          {{ showQR ? '收起二维码' : '扫码进房' }}
-        </button>
-      </div>
-      <div v-if="showQR && qrDataUrl" class="lobby-screen__qr-box">
-        <img :src="qrDataUrl" alt="扫码进房" class="lobby-screen__qr-img" />
-        <div class="lobby-screen__qr-url">{{ inviteUrl }}</div>
-      </div>
-    </div>
-
-    <!-- Nickname quick editor -->
-    <div class="lobby-screen__nickname-row">
-      <input
-        class="lobby-screen__nickname-input"
-        v-model="myNickname"
-        @keydown.enter="saveNickname"
-        placeholder="设置你的昵称..."
-        maxlength="20"
-      />
-      <button class="lobby-screen__copy-btn" @click="saveNickname">
-        {{ nicknameSaved ? '已保存' : '改昵称' }}
-      </button>
-    </div>
-
-    <!-- Status message -->
-    <div class="lobby-screen__status">
-      <p v-if="!isSeated" class="lobby-screen__hint pulse">
-        {{ $t('lobby.clickToSeat') }}
-      </p>
-      <p v-else-if="!isRoomOwner" class="lobby-screen__hint pulse">
-        {{ $t('lobby.waitingForStart') }}
-      </p>
-    </div>
-
-    <!-- Seat grid -->
-    <LobbyPlayerGrid
-      @seat-down="seatDown"
-      @leave-seat="confirmLeaveSeat"
-      @kick-player="kickPlayer"
-    />
-
-    <!-- Spectator count -->
-    <div class="lobby-screen__spectators" v-if="spectatorCount > 0">
-      {{ $t('lobby.spectators', { count: spectatorCount }) }}
-    </div>
-
-    <!-- Room Owner: Game config -->
-    <div class="lobby-screen__config" v-if="isRoomOwner">
-      <!-- Seat count adjuster -->
-      <div class="lobby-screen__seat-count">
-        <span class="lobby-screen__divider">{{ $t('lobby.seatCount') }}</span>
-        <div class="lobby-screen__counter">
-          <button
-            class="lobby-screen__counter-btn"
-            :class="{ disabled: seatCount <= 5 }"
-            @click="adjustSeatCount(-1)"
-          >-</button>
-          <span class="lobby-screen__counter-value">{{ seatCount }}</span>
-          <button
-            class="lobby-screen__counter-btn"
-            :class="{ disabled: seatCount >= 15 }"
-            @click="adjustSeatCount(1)"
-          >+</button>
+    <!-- Card 1: Room code, invite QR, nickname -->
+    <section class="lobby-card">
+      <div class="lobby-row">
+        <div class="lobby-room-code">
+          <span class="lobby-label">{{ $t('lobby.roomCode') }}</span>
+          <span class="lobby-code-val" :title="roomId">{{ shortRoomId }}</span>
+        </div>
+        <div class="lobby-btn-group">
+          <button class="lobby-pill-btn" @click="copyRoomId">
+            <font-awesome-icon icon="copy" />
+            <span>{{ copyLabel }}</span>
+          </button>
+          <button class="lobby-pill-btn" :class="{ active: showQR }" @click="showQR = !showQR">
+            <font-awesome-icon icon="link" />
+            <span>{{ showQR ? '收起码' : '二维码' }}</span>
+          </button>
         </div>
       </div>
 
-      <div class="lobby-screen__divider">{{ $t('lobby.edition') }}</div>
+      <div v-if="showQR && qrDataUrl" class="lobby-qr-box">
+        <img :src="qrDataUrl" alt="扫码进房" class="lobby-qr-img" />
+        <div class="lobby-qr-url">{{ inviteUrl }}</div>
+      </div>
+
+      <div class="lobby-divider-line"></div>
+
+      <div class="lobby-nick-row">
+        <span class="lobby-label">我的昵称</span>
+        <input
+          class="lobby-nick-input"
+          v-model="myNickname"
+          @keydown.enter="saveNickname"
+          @blur="saveNickname"
+          placeholder="输入昵称（可选）"
+          maxlength="20"
+        />
+        <button class="lobby-pill-btn" @click="saveNickname">
+          {{ nicknameSaved ? '已保存' : '保存' }}
+        </button>
+      </div>
+    </section>
+
+    <!-- Card 2: Host mode + Seat Grid + Seat Count & Bot Controls -->
+    <section class="lobby-card">
+      <div class="lobby-row">
+        <div class="lobby-dm-info">
+          <span class="lobby-dm-badge" :class="dmUserId ? 'is-human' : 'is-ai'">
+            {{ dmUserId ? '真人说书人' : 'AI 自动主持' }}
+          </span>
+          <span class="lobby-dm-desc">
+            {{ dmUserId ? (dmName || '说书人') : '全员下场玩' }}
+          </span>
+        </div>
+        <button v-if="!dmUserId" class="lobby-pill-btn" @click="claimDM">
+          我当说书人
+        </button>
+        <button v-else-if="isDM" class="lobby-pill-btn" @click="leaveDM">
+          回座位玩
+        </button>
+      </div>
+
+      <p v-if="statusHint" class="lobby-hint" :class="{ pulse: !isDM }">
+        {{ statusHint }}
+      </p>
+
+      <LobbyPlayerGrid
+        @seat-down="seatDown"
+        @leave-seat="confirmLeaveSeat"
+        @kick-player="kickPlayer"
+      />
+
+      <div class="lobby-spectators" v-if="spectatorCount > 0">
+        {{ $t('lobby.spectators', { count: spectatorCount }) }}
+      </div>
+
+      <template v-if="canManageRoom">
+        <div class="lobby-divider-line"></div>
+        <div class="lobby-row">
+          <div class="lobby-counter">
+            <span class="lobby-label">人数</span>
+            <button
+              class="lobby-counter-btn"
+              :disabled="seatCount <= 5"
+              @click="adjustSeatCount(-1)"
+            >−</button>
+            <span class="lobby-counter-val">{{ seatCount }}</span>
+            <button
+              class="lobby-counter-btn"
+              :disabled="seatCount >= 15"
+              @click="adjustSeatCount(1)"
+            >+</button>
+          </div>
+          <div class="lobby-btn-group">
+            <button
+              class="lobby-pill-btn"
+              :disabled="playerCount < 2"
+              @click="shuffleSeats"
+              title="随机打乱所有玩家座位顺序"
+            >
+              <font-awesome-icon icon="dice" />
+              <span>洗座位</span>
+            </button>
+            <button
+              class="lobby-pill-btn"
+              :disabled="addingBots || remainingSeats <= 0"
+              @click="addBots(1)"
+            >
+              <font-awesome-icon :icon="addingBots ? 'spinner' : 'plus-circle'" :spin="addingBots" />
+              <span>+1 机器人</span>
+            </button>
+            <button
+              class="lobby-pill-btn"
+              :disabled="addingBots || remainingSeats <= 0"
+              @click="addBots(remainingSeats)"
+            >
+              <font-awesome-icon :icon="addingBots ? 'spinner' : 'users'" :spin="addingBots" />
+              <span>补满 ({{ remainingSeats }})</span>
+            </button>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- Card 3: Edition Picker + Team Preview + Start Game (Owner / DM) -->
+    <section class="lobby-card" v-if="canManageRoom">
+      <div class="lobby-row lobby-row--tight">
+        <span class="lobby-section-title">选择剧本</span>
+        <span class="lobby-teams" v-if="teamPreview">{{ teamPreview }}</span>
+      </div>
+
       <EditionPicker @change="onEditionChange" />
 
-      <div class="lobby-screen__team-preview" v-if="teamPreview">
-        <span class="lobby-screen__divider">{{ $t('lobby.expectedTeams') }}</span>
-        <p class="lobby-screen__teams">{{ teamPreview }}</p>
-      </div>
-
-      <!-- Add bots controls -->
-      <div class="lobby-screen__bot-actions">
-        <button
-          class="button lobby-screen__bot-btn"
-          :class="{ disabled: addingBots || remainingSeats <= 0 }"
-          @click="addBots(1)"
-        >
-          <font-awesome-icon :icon="addingBots ? 'spinner' : 'plus-circle'" :spin="addingBots" />
-          +1 机器人
-        </button>
-        <button
-          class="button lobby-screen__bot-btn"
-          :class="{ disabled: addingBots || remainingSeats <= 0 }"
-          @click="addBots(remainingSeats)"
-        >
-          <font-awesome-icon :icon="addingBots ? 'spinner' : 'users'" :spin="addingBots" />
-          一键补满 ({{ remainingSeats }})
-        </button>
-      </div>
-
       <button
-        class="button townsfolk lobby-screen__start-btn"
+        class="button townsfolk lobby-start-btn"
         :class="{ disabled: !canStart || starting }"
+        :disabled="!canStart || starting"
         @click="startGame"
       >
         <font-awesome-icon :icon="starting ? 'spinner' : 'dice'" :spin="starting" />
         {{ starting ? $t('lobby.startingGame') : $t('lobby.startGame') }}
       </button>
-      <p class="lobby-screen__min-players" v-if="!canStart">
+      <p class="lobby-min-tip" v-if="!canStart">
         {{ $t('lobby.minPlayers') }}
       </p>
-    </div>
+    </section>
 
-    <!-- Bottom action -->
-    <div class="lobby-screen__bottom-actions">
-      <button
-        v-if="isSeated"
-        class="button lobby-screen__action-btn"
-        @click="confirmLeaveSeat"
-      >
+    <!-- Bottom actions (native .button style) -->
+    <div class="lobby-footer">
+      <button v-if="isSeated" class="button lobby-footer-btn" @click="confirmLeaveSeat">
         {{ $t('lobby.leaveSeat') }}
       </button>
-      <button
-        class="button lobby-screen__action-btn"
-        @click="confirmLeaveRoom"
-      >
+      <button class="button lobby-footer-btn" @click="confirmLeaveRoom">
         {{ $t('lobby.leaveRoom') }}
       </button>
     </div>
@@ -162,11 +176,11 @@ export default {
   data() {
     return {
       spectatorCount: 0,
-      copyLabel: this.$t('lobby.copyLink'),
+      copyLabel: "复制链接",
       copyTimer: null,
       starting: false,
       addingBots: false,
-      showQR: true,
+      showQR: false,
       lanHost: "",
       qrDataUrl: "",
       myNickname: apiService.displayName || "",
@@ -174,18 +188,27 @@ export default {
     };
   },
   computed: {
-    ...mapState(["roomId", "isRoomOwner", "seatIndex", "edition", "seatCount"]),
+    ...mapState(["roomId", "isRoomOwner", "isDM", "dmUserId", "dmName", "seatIndex", "edition", "seatCount"]),
     ...mapGetters(["isSeated"]),
     ...mapGetters("players", ["playerCount"]),
+    canManageRoom() {
+      return this.isRoomOwner || this.isDM;
+    },
+    statusHint() {
+      if (this.isDM) return "你是真人说书人（不占座位），开局后进入完整魔典。";
+      if (!this.isSeated) return this.$t("lobby.clickToSeat");
+      if (!this.canManageRoom) return this.$t("lobby.waitingForStart");
+      return "";
+    },
     inviteUrl() {
       const proto = window.location.protocol;
-      const port = window.location.port ? `:${window.location.port}` : '';
+      const port = window.location.port ? `:${window.location.port}` : "";
       const host = this.lanHost || window.location.hostname;
       return `${proto}//${host}${port}/#${this.roomId}`;
     },
     shortRoomId() {
-      if (!this.roomId) return '';
-      return this.roomId.length > 8 ? this.roomId.substr(0, 8) + '...' : this.roomId;
+      if (!this.roomId) return "";
+      return this.roomId.length > 8 ? this.roomId.substr(0, 8) + "..." : this.roomId;
     },
     canStart() {
       return this.playerCount >= 5;
@@ -194,8 +217,8 @@ export default {
       return Math.max(0, Math.min(14, this.seatCount - this.playerCount));
     },
     teamPreview() {
-      if (!this.edition) return '';
-      const count = this.playerCount || this.seatCount;
+      if (!this.edition) return "";
+      const count = Math.max(5, this.playerCount || this.seatCount);
       const configs = {
         5: { t: 3, o: 0, m: 1, d: 1 },
         6: { t: 3, o: 1, m: 1, d: 1 },
@@ -210,8 +233,8 @@ export default {
         15: { t: 9, o: 2, m: 3, d: 1 }
       };
       const cfg = configs[count];
-      if (!cfg) return '';
-      return `${cfg.t}${this.$t('teams.townsfolk')} ${cfg.o}${this.$t('teams.outsider')} ${cfg.m}${this.$t('teams.minion')} ${cfg.d}${this.$t('teams.demon')}`;
+      if (!cfg) return "";
+      return `${cfg.t}镇 · ${cfg.o}外 · ${cfg.m}爪 · ${cfg.d}魔`;
     }
   },
   mounted() {
@@ -225,7 +248,7 @@ export default {
   methods: {
     async resolveLanAndQR() {
       const curHost = window.location.hostname;
-      if (curHost === 'localhost' || curHost === '127.0.0.1') {
+      if (curHost === "localhost" || curHost === "127.0.0.1") {
         try {
           const info = await apiService.getLanInfo();
           if (info && info.primary_ip) {
@@ -241,32 +264,38 @@ export default {
         this.qrDataUrl = await QRCode.toDataURL(this.inviteUrl, {
           width: 176,
           margin: 2,
-          color: { dark: '#111118', light: '#ffffff' }
+          color: { dark: "#111118", light: "#ffffff" }
         });
       } catch (_e) {
-        this.qrDataUrl = '';
+        this.qrDataUrl = "";
       }
     },
     saveNickname() {
-      const name = (this.myNickname || '').trim();
+      const name = (this.myNickname || "").trim();
       if (!name) return;
       apiService.setDisplayName(name);
-      this.$store.commit('sendCommand', {
-        type: 'set_name',
+      this.$store.commit("sendCommand", {
+        type: "set_name",
         data: { name }
       });
       this.nicknameSaved = true;
       setTimeout(() => { this.nicknameSaved = false; }, 1800);
     },
     kickPlayer(userId) {
-      if (!this.isRoomOwner || !userId) return;
-      this.$store.commit('sendCommand', {
-        type: 'kick_player',
+      if (!this.canManageRoom || !userId) return;
+      this.$store.commit("sendCommand", {
+        type: "kick_player",
         data: { user_id: userId }
       });
     },
+    claimDM() {
+      this.$store.commit("sendCommand", { type: "claim_dm", data: {} });
+    },
+    leaveDM() {
+      this.$store.commit("sendCommand", { type: "leave_dm", data: {} });
+    },
     seatDown(seatIndex) {
-      if (this.isSeated) return;
+      if (this.isDM || this.isSeated) return;
       this.$store.dispatch("seatDown", seatIndex);
     },
     confirmLeaveSeat() {
@@ -305,6 +334,10 @@ export default {
         this.addingBots = false;
       }
     },
+    shuffleSeats() {
+      if (this.playerCount < 2) return;
+      this.$store.dispatch("shuffleSeats");
+    },
     startGame() {
       if (!this.canStart || this.starting) return;
       this.starting = true;
@@ -312,14 +345,12 @@ export default {
       this._startingTimer = setTimeout(() => { this.starting = false; }, 20000);
     },
     onEditionChange(ed) {
-      // Send to backend
       this.$store.dispatch("updateRoomSettings", { edition: ed.id });
     },
     adjustSeatCount(delta) {
       const newCount = this.seatCount + delta;
       if (newCount < 5 || newCount > 15) return;
       this.$store.commit("setSeatCount", newCount);
-      // Send to backend
       this.$store.dispatch("updateRoomSettings", { max_players: String(newCount) });
     },
     async copyRoomId() {
@@ -334,15 +365,17 @@ export default {
         document.execCommand("copy");
         document.body.removeChild(el);
       }
-      // Show feedback
-      this.copyLabel = this.$t('toast.copied');
+      this.copyLabel = "已复制";
       clearTimeout(this.copyTimer);
       this.copyTimer = setTimeout(() => {
-        this.copyLabel = this.$t('lobby.copyLink');
+        this.copyLabel = "复制链接";
       }, 2000);
     }
   },
-  beforeDestroy() { clearTimeout(this.copyTimer); clearTimeout(this._startingTimer); }
+  beforeDestroy() {
+    clearTimeout(this.copyTimer);
+    clearTimeout(this._startingTimer);
+  }
 };
 </script>
 
@@ -350,254 +383,269 @@ export default {
 @import "../vars";
 
 .lobby-screen {
-  padding: 20px 16px;
-  max-width: 480px;
+  padding: 16px 14px 36px;
+  max-width: 440px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 12px;
   min-height: 100%;
+}
 
-  &__room-info {
-    text-align: center;
-  }
-  &__room-code {
-    margin-bottom: 8px;
-  }
+.lobby-card {
+  background: rgba(20, 20, 30, 0.85);
+  border: 2px solid rgba(255, 255, 255, 0.15);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
 
-  &__room-label {
-    font-size: 0.8rem;
-    opacity: 0.5;
-  }
-  &__room-value {
-    font-family: monospace;
-    font-size: 1.4rem;
-    letter-spacing: 4px;
-    margin-left: 8px;
-    font-weight: bold;
-  }
+.lobby-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 
-  &__invite-actions {
-    display: flex;
-    justify-content: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  &__qr-box {
-    margin: 12px auto 0;
-    padding: 10px;
-    border-radius: 12px;
-    background: rgba(0, 0, 0, 0.45);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-  }
-
-  &__qr-img {
-    width: 148px;
-    height: 148px;
-    border-radius: 8px;
-    display: block;
-  }
-
-  &__qr-url {
-    font-family: monospace;
-    font-size: 0.7rem;
-    opacity: 0.7;
-    word-break: break-all;
-  }
-
-  &__nickname-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    max-width: 280px;
-    width: 100%;
-    margin: 0 auto;
-  }
-
-  &__nickname-input {
-    flex: 1;
-    min-width: 0;
-    background: rgba(255, 255, 255, 0.07);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    border-radius: 6px;
-    padding: 6px 10px;
-    color: #fff;
-    font-size: 0.8rem;
-    outline: none;
-
-    &:focus {
-      border-color: $townsfolk;
-    }
-  }
-
-  &__copy-btn {
-    background: none;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    border-radius: 6px;
-    color: white;
-    padding: 6px 12px;
-    font-size: 0.75rem;
-    cursor: pointer;
-    transition: all 200ms;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-
-    &:hover {
-      border-color: rgba(255, 255, 255, 0.4);
-    }
-
-    &:active {
-      transform: scale(0.95);
-    }
-  }
-
-  &__status {
-    text-align: center;
-  }
-  &__hint {
-    font-size: 0.85rem;
-    opacity: 0.6;
-    margin: 0;
-
-    &.pulse {
-      animation: lobby-pulse 2s ease-in-out infinite;
-    }
-  }
-
-  &__spectators {
-    text-align: center;
-    font-size: 0.75rem;
-    opacity: 0.4;
-  }
-  &__config {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    align-items: center;
-  }
-
-  &__divider {
-    font-size: 0.75rem;
-    opacity: 0.4;
-    text-transform: uppercase;
-    letter-spacing: 2px;
-    text-align: center;
-  }
-
-  &__seat-count {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-  }
-  &__counter {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-  }
-
-  &__counter-btn {
-    width: 36px;
-    height: 36px;
-    border: 2px solid rgba(255, 255, 255, 0.3);
-    border-radius: 50%;
-    background: rgba(255, 255, 255, 0.05);
-    color: white;
-    font-size: 1.2rem;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: all 200ms;
-
-    &:hover:not(.disabled) {
-      border-color: $townsfolk;
-      background: rgba($townsfolk, 0.1);
-    }
-
-    &:active:not(.disabled) {
-      transform: scale(0.9);
-    }
-
-    &.disabled {
-      opacity: 0.3;
-      cursor: default;
-    }
-  }
-
-  &__counter-value {
-    font-size: 1.4rem;
-    font-weight: bold;
-    min-width: 30px;
-    text-align: center;
-  }
-  &__team-preview {
-    text-align: center;
-  }
-
-  &__teams {
-    font-size: 0.8rem;
-    opacity: 0.7;
-    margin: 4px 0 0;
-  }
-  &__bot-actions {
-    display: flex;
-    gap: 10px;
-    width: 100%;
-    max-width: 280px;
-  }
-
-  &__bot-btn {
-    flex: 1;
-    font-size: 0.85rem;
-    padding: 6px 8px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-  }
-
-  &__start-btn {
-    width: 100%;
-    max-width: 280px;
-    font-size: 1rem;
-    padding: 6px 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-  }
-
-  &__min-players {
-    font-size: 0.7rem;
-    opacity: 0.4;
-    text-align: center;
-    margin: 0;
-  }
-  &__bottom-actions {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    align-items: center;
-    padding-top: 12px;
-    margin-top: auto;
-  }
-
-  &__action-btn {
-    width: 100%;
-    max-width: 280px;
-    font-size: 0.85rem;
+  &--tight {
+    margin-bottom: -2px;
   }
 }
+
+.lobby-divider-line {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.09);
+  width: 100%;
+}
+
+.lobby-label {
+  font-size: 0.74rem;
+  opacity: 0.55;
+  white-space: nowrap;
+}
+
+.lobby-section-title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.lobby-room-code {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.lobby-code-val {
+  font-family: monospace;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 3px;
+  color: #fff;
+}
+
+.lobby-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lobby-pill-btn {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.9);
+  padding: 5px 10px;
+  font-size: 0.74rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: all 160ms;
+
+  &:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.42);
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  &.active {
+    border-color: $townsfolk;
+    background: rgba($townsfolk, 0.2);
+    color: #fff;
+  }
+
+  &:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+}
+
+.lobby-qr-box {
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.lobby-qr-img {
+  width: 144px;
+  height: 144px;
+  border-radius: 8px;
+}
+
+.lobby-qr-url {
+  font-family: monospace;
+  font-size: 0.68rem;
+  opacity: 0.65;
+  word-break: break-all;
+  text-align: center;
+}
+
+.lobby-nick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lobby-nick-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  padding: 5px 10px;
+  color: #fff;
+  font-size: 0.8rem;
+  outline: none;
+
+  &:focus {
+    border-color: $townsfolk;
+  }
+}
+
+.lobby-dm-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
+.lobby-dm-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+
+  &.is-ai {
+    background: rgba($townsfolk, 0.25);
+    color: #8ec1ff;
+  }
+
+  &.is-human {
+    background: rgba($fabled, 0.2);
+    color: $fabled;
+  }
+}
+
+.lobby-dm-desc {
+  opacity: 0.8;
+}
+
+.lobby-hint {
+  font-size: 0.76rem;
+  opacity: 0.65;
+  margin: -4px 0 0;
+  text-align: center;
+
+  &.pulse {
+    animation: lobby-pulse 2s ease-in-out infinite;
+  }
+}
+
+.lobby-spectators {
+  text-align: center;
+  font-size: 0.72rem;
+  opacity: 0.45;
+}
+
+.lobby-counter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lobby-counter-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font-size: 0.95rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  &:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+}
+
+.lobby-counter-val {
+  font-size: 1rem;
+  font-weight: 700;
+  min-width: 22px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.lobby-teams {
+  font-size: 0.74rem;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.lobby-start-btn {
+  width: 100%;
+  font-size: 0.96rem;
+  padding: 4px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.lobby-min-tip {
+  font-size: 0.72rem;
+  opacity: 0.5;
+  text-align: center;
+  margin: -4px 0 0;
+}
+
+.lobby-footer {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.lobby-footer-btn {
+  flex: 1;
+  max-width: 160px;
+  font-size: 0.82rem;
+  padding: 2px 0;
+}
+
 @keyframes lobby-pulse {
-  0%, 100% { opacity: 0.6; }
-  50% { opacity: 0.3; }
+  0%, 100% { opacity: 0.65; }
+  50% { opacity: 0.35; }
 }
 </style>

@@ -47,6 +47,47 @@ class SoundService {
     clone.play().catch(() => {});
   }
 
+  /**
+   * Subtle gothic two-note chime + mobile vibration when woken up at night.
+   * Uses Web Audio API so zero extra audio files are required.
+   */
+  playWakeChime() {
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate([120, 60, 120]);
+      }
+    } catch (_e) { /* ignore vibration restrictions */ }
+
+    if (this.muted || this.volume <= 0) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!this._audioCtx) {
+        this._audioCtx = new AudioCtx();
+      }
+      const ctx = this._audioCtx;
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime;
+      const notes = [523.25, 659.25]; // C5 -> E5 soft bell
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+        const peak = Math.min(0.22, this.volume * 0.25);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
+        gain.gain.exponentialRampToValueAtTime(peak, now + idx * 0.14 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.35);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.14);
+        osc.stop(now + idx * 0.14 + 0.38);
+      });
+    } catch (_e) { /* ignore autoplay / WebAudio errors */ }
+  }
+
   setMuted(muted) {
     this.muted = muted;
   }

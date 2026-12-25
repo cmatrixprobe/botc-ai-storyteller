@@ -128,13 +128,16 @@ export default {
   },
   created() {
     // Check if public access passcode is required before auto-authenticating
+    const initialHash = window.location.hash ? window.location.hash.substr(1).trim() : "";
     apiService.getAccessStatus().then(status => {
+      if (initialHash) {
+        // Attempt in-game seat recovery BEFORE creating a new quick-login identity
+        return this.$store.dispatch("joinRoom", initialHash).catch(() => {});
+      }
       if (status && status.passcode_required && !apiService.passcode && !apiService.isAuthenticated) {
         return;
       }
-      return this.$store.dispatch("ensureAuth").then(() => {
-        this.handleHash();
-      });
+      return this.$store.dispatch("ensureAuth");
     }).catch(() => {});
     this.detectMobile();
     window.addEventListener("resize", this.detectMobile);

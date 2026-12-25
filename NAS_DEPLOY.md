@@ -116,3 +116,4 @@ server {
 1. **务必在 `.env.nas` 中设置 `ACCESS_PASSCODE`**：开启后，陌生人打开域名无法创建房间或消耗你的 OpenAI API 额度；朋友首次在首页输入一次口令即可自动记住。
 2. **务必修改 `JWT_SECRET`**：用 `openssl rand -hex 32` 生成随机密钥。
 3. **手机端 PWA 安装**：部署到 HTTPS 公网域名后，iPhone Safari（分享 → 添加到主屏幕）和 Android Chrome（右上角菜单 → 安装应用）都可以直接安装成独立全屏 App 图标。
+4. **服务端历史战绩持久化**：全员历史战绩与胜率榜会自动落盘至容器内的 `/app/data/match_history.json`，并通过 Docker 命名卷 `botc_data` 持久化；执行 `docker compose pull && up -d` 升级镜像或重启 NAS 均不会丢失战绩。

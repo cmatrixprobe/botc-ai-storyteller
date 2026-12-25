@@ -6,21 +6,37 @@
     <div class="ref-modal">
       <div class="ref-modal__header">
         <div>
-          <h2 class="ref-modal__title">暗流涌动 · 剧本速查</h2>
-          <p class="ref-modal__subtitle">Trouble Brewing（22 个基础角色）</p>
+          <h2 class="ref-modal__title">{{ editionHeaderTitle }}</h2>
+          <p class="ref-modal__subtitle">{{ editionHeaderSubtitle }}</p>
         </div>
         <button class="ref-modal__close" @click="$emit('close')" aria-label="关闭">
           <font-awesome-icon icon="times" />
         </button>
       </div>
 
-      <!-- Mode tabs -->
+      <!-- Edition + Mode tabs -->
       <div class="ref-modal__tabs">
+        <button
+          class="ref-modal__tab"
+          :class="{ active: activeEditionId === 'tb' }"
+          @click="selectedEditionId = 'tb'"
+        >暗流涌动</button>
+        <button
+          class="ref-modal__tab"
+          :class="{ active: activeEditionId === 'bmr' }"
+          @click="selectedEditionId = 'bmr'"
+        >黯月初升</button>
+        <button
+          class="ref-modal__tab"
+          :class="{ active: activeEditionId === 'snv' }"
+          @click="selectedEditionId = 'snv'"
+        >梦殒春宵</button>
+        <span class="ref-modal__tab-sep"></span>
         <button
           class="ref-modal__tab"
           :class="{ active: activeTab === 'roles' }"
           @click="activeTab = 'roles'"
-        >角色一览 (22)</button>
+        >角色一览 ({{ totalRoleCount }})</button>
         <button
           class="ref-modal__tab"
           :class="{ active: activeTab === 'night' }"
@@ -129,7 +145,8 @@ export default {
   data() {
     return {
       activeTab: "roles",
-      roleGroups: [
+      selectedEditionId: "",
+      tbRoleGroups: [
         {
           type: "townsfolk",
           label: "镇民 Townsfolk",
@@ -177,7 +194,7 @@ export default {
           ]
         }
       ],
-      firstNightOrder: [
+      tbFirstNightOrder: [
         { id: "imp", name: "邪恶阵营互认", note: "恶魔与爪牙相认，恶魔获得 3 个不在场善良伪装" },
         { id: "poisoner", name: "投毒者", note: "先手选择 1 名玩家下毒（影响后续信息位）" },
         { id: "washerwoman", name: "洗衣妇", note: "得知 2 人中 1 位特定镇民" },
@@ -189,7 +206,7 @@ export default {
         { id: "butler", name: "管家", note: "选择明天投票的主人" },
         { id: "spy", name: "间谍", note: "查看完整魔典快照" }
       ],
-      otherNightOrder: [
+      tbOtherNightOrder: [
         { id: "poisoner", name: "投毒者", note: "重新选择今晚中毒目标（上一夜中毒已清除）" },
         { id: "monk", name: "僧侣", note: "选择 1 名其他玩家今晚免受恶魔伤害" },
         { id: "scarletwoman", name: "红唇女郎", note: "若恶魔死亡且存活 ≥ 5 人则接任恶魔" },
@@ -200,6 +217,160 @@ export default {
         { id: "butler", name: "管家", note: "重新选择明天投票的主人" },
         { id: "undertaker", name: "送葬者", note: "得知今天白天被处决玩家的角色" },
         { id: "spy", name: "间谍", note: "查看最新魔典快照" }
+      ],
+      bmrRoleGroups: [
+        {
+          type: "townsfolk",
+          label: "镇民 Townsfolk",
+          roles: [
+            { id: "grandmother", name: "祖母", tag: "首夜", ability: "首夜得知一名善良玩家（孙子）及其角色；若恶魔杀死孙子，你也会死亡。" },
+            { id: "sailor", name: "水手", tag: "每夜", ability: "每夜选 1 名存活玩家共饮：你或他之一醉酒直到黄昏。清醒时你不会死亡。" },
+            { id: "chambermaid", name: "侍女", tag: "每夜", ability: "每夜选 2 名其他存活玩家：得知他们中有几人今晚因自身能力被唤醒。" },
+            { id: "exorcist", name: "驱魔人", tag: "他夜", ability: "每个夜晚*，选 1 人（与昨晚不同）：若选中恶魔，他得知你是驱魔人且今晚不行动。" },
+            { id: "innkeeper", name: "旅店老板", tag: "他夜", ability: "每个夜晚*，选 2 名玩家：他们今晚免死，但其中一人醉酒直到黄昏。" },
+            { id: "gambler", name: "赌徒", tag: "他夜", ability: "每个夜晚*，选 1 名玩家并猜测其角色：猜错则你死亡。" },
+            { id: "gossip", name: "造谣者", tag: "白天", ability: "每个白天可公开发表一条声明：若为真，当晚有一名玩家死亡。" },
+            { id: "courtier", name: "侍臣", tag: "每局一次", ability: "每局一次，夜晚选 1 个角色：若在场则使其醉酒三天三夜。" },
+            { id: "professor", name: "教授", tag: "每局一次", ability: "每局一次，夜晚*选 1 名死亡玩家：若是镇民则将其复活。" },
+            { id: "minstrel", name: "吟游诗人", tag: "被动", ability: "当一名爪牙死于处决时，除你之外的所有玩家醉酒直到明天黄昏。" },
+            { id: "tealady", name: "茶艺师", tag: "被动", ability: "若你两侧的存活邻居均为善良，他们两人不会死亡。" },
+            { id: "pacifist", name: "和平主义者", tag: "被动", ability: "被处决的善良玩家可能不会死亡。" },
+            { id: "fool", name: "弄臣", tag: "被动", ability: "你首次将要死亡时，你不会死亡。" }
+          ]
+        },
+        {
+          type: "outsider",
+          label: "外来者 Outsider",
+          roles: [
+            { id: "goon", name: "莽夫", tag: "被动", ability: "每夜首个对你发动能力的玩家醉酒直到黄昏，且你转变为他的阵营。" },
+            { id: "lunatic", name: "疯子", tag: "开局", ability: "你以为自己是恶魔但其实不是；真恶魔知道你是疯子以及你每夜选的目标。" },
+            { id: "tinker", name: "修补匠", tag: "被动", ability: "你随时可能意外死亡。" },
+            { id: "moonchild", name: "月之子", tag: "死亡触发", ability: "当你死亡时公开选 1 名存活玩家：若对方善良，当晚他死亡。" }
+          ]
+        },
+        {
+          type: "minion",
+          label: "爪牙 Minion",
+          roles: [
+            { id: "godfather", name: "教父", tag: "首夜/触发", ability: "首夜得知在场外来者；若白天有外来者死亡，今晚选 1 人杀死。[-1或+1外来者]" },
+            { id: "devilsadvocate", name: "魔鬼代言人", tag: "每夜", ability: "每夜选 1 名存活玩家（与昨晚不同）：明天若他被处决不会死亡。" },
+            { id: "assassin", name: "刺客", tag: "每局一次", ability: "每局一次，夜晚*选 1 名玩家必杀（无视水手/茶艺师/旅店/弄臣等一切保护）。" },
+            { id: "mastermind", name: "主谋", tag: "被动", ability: "若恶魔死于处决本应结束游戏，额外进行 1 天；当天被处决者的阵营落败。" }
+          ]
+        },
+        {
+          type: "demon",
+          label: "恶魔 Demon",
+          roles: [
+            { id: "zombuul", name: "僵怖", tag: "他夜", ability: "每个夜晚*，若今天白天无人死亡则选 1 人杀死。首次死亡时假死（仍存活但显示已死）。" },
+            { id: "pukka", name: "普卡", tag: "每夜", ability: "每夜选 1 人下毒；昨晚被你下毒的玩家今晚死亡并恢复健康。" },
+            { id: "shabaloth", name: "沙巴洛斯", tag: "他夜", ability: "每个夜晚*，选 2 人杀死；昨晚被你杀死的玩家之一可能被你反刍复活。" },
+            { id: "po", name: "珀", tag: "他夜", ability: "每个夜晚*，选 1 人杀死；若昨晚选择跳过蓄力，今晚必须选 3 人杀死。" }
+          ]
+        }
+      ],
+      bmrFirstNightOrder: [
+        { id: "pukka", name: "邪恶阵营互认", note: "恶魔与爪牙相认（疯子也会收到伪互认），恶魔得知疯子是谁" },
+        { id: "sailor", name: "水手", note: "选 1 名存活玩家共饮（你或他之一醉酒）" },
+        { id: "courtier", name: "侍臣", note: "（可选，每局一次）选 1 个角色使其醉酒三天三夜" },
+        { id: "godfather", name: "教父", note: "得知哪些外来者在场" },
+        { id: "devilsadvocate", name: "魔鬼代言人", note: "选 1 名存活玩家明天免受处决死亡" },
+        { id: "pukka", name: "普卡", note: "（若在场）首夜即选 1 人下毒" },
+        { id: "grandmother", name: "祖母", note: "得知孙子及其真实角色" },
+        { id: "chambermaid", name: "侍女", note: "选 2 名其他存活玩家，得知今晚有几人醒来" }
+      ],
+      bmrOtherNightOrder: [
+        { id: "sailor", name: "水手", note: "选 1 名存活玩家共饮" },
+        { id: "courtier", name: "侍臣", note: "（若未用）可选 1 个角色醉酒三回合" },
+        { id: "innkeeper", name: "旅店老板", note: "选 2 人免死，其中 1 人醉酒" },
+        { id: "gambler", name: "赌徒", note: "选 1 人猜角色，猜错自毙" },
+        { id: "devilsadvocate", name: "魔鬼代言人", note: "选 1 人明天免死于处决（与昨晚不同）" },
+        { id: "exorcist", name: "驱魔人", note: "选 1 人（与昨晚不同），命中恶魔则阻止其当晚行动" },
+        { id: "zombuul", name: "恶魔行动（僵怖/普卡/沙巴洛斯/珀）", note: "按在场恶魔规则执行击杀/下毒/蓄力/反刍" },
+        { id: "assassin", name: "刺客", note: "（若未用）可选 1 人无视保护必杀" },
+        { id: "godfather", name: "教父", note: "若今天有外来者被处决，选 1 人杀死" },
+        { id: "gossip", name: "造谣者 / 月之子 / 修补匠", note: "结算今日真造谣、月之子死后指认与修补匠" },
+        { id: "professor", name: "教授", note: "（若未用）选 1 名死亡玩家，若是镇民则复活" },
+        { id: "chambermaid", name: "侍女", note: "选 2 名存活玩家，得知今晚有几人被唤醒" }
+      ],
+      snvRoleGroups: [
+        {
+          type: "townsfolk",
+          label: "镇民 Townsfolk",
+          roles: [
+            { id: "clockmaker", name: "钟表匠", tag: "首夜", ability: "首夜得知恶魔与最近爪牙之间的座位距离。" },
+            { id: "dreamer", name: "筑梦师", tag: "每夜", ability: "每夜选 1 名其他玩家：得知 1 个善良角色和 1 个邪恶角色，其中一个是真。" },
+            { id: "snakecharmer", name: "舞蛇人", tag: "每夜", ability: "每夜选 1 名存活玩家：若选中恶魔则互换角色与阵营，原恶魔中毒。" },
+            { id: "mathematician", name: "数学家", tag: "每夜", ability: "每夜得知自黎明以来有多少名玩家的能力因其他能力而未正常生效。" },
+            { id: "flowergirl", name: "卖花女孩", tag: "他夜", ability: "每个夜晚*，得知今天白天恶魔是否投过赞成票。" },
+            { id: "towncrier", name: "城镇公告员", tag: "他夜", ability: "每个夜晚*，得知今天白天是否有爪牙发起过提名。" },
+            { id: "oracle", name: "神谕者", tag: "他夜", ability: "每个夜晚*，得知当前有多少名死亡玩家是邪恶阵营。" },
+            { id: "savant", name: "博学者", tag: "白天", ability: "每个白天可拜访说书人获得 2 条私密信息：1 条正确、1 条错误。" },
+            { id: "seamstress", name: "女裁缝", tag: "每局一次", ability: "每局一次，夜晚选 2 名其他玩家：得知他们是否属于同一阵营。" },
+            { id: "philosopher", name: "哲学家", tag: "每局一次", ability: "每局一次，夜晚选 1 个善良角色获得其能力；若该角色在场则原玩家醉酒。" },
+            { id: "artist", name: "艺术家", tag: "白天一次", ability: "每局一次，白天私下向说书人提出任意是非问题并获得回答。" },
+            { id: "juggler", name: "杂耍艺人", tag: "首日", ability: "首个白天公开猜测最多 5 名玩家的角色，当晚得知猜对了几个。" },
+            { id: "sage", name: "贤者", tag: "死亡触发", ability: "如果恶魔在夜晚杀死了你，你得知 2 名玩家中有 1 人是恶魔。" }
+          ]
+        },
+        {
+          type: "outsider",
+          label: "外来者 Outsider",
+          roles: [
+            { id: "mutant", name: "畸形秀演员", tag: "疯狂", ability: "如果你“疯狂”地证明自己是外来者，你可能会被处决。" },
+            { id: "sweetheart", name: "心上人", tag: "死亡触发", ability: "当你死亡时，一名存活善良玩家从此永久醉酒。" },
+            { id: "barber", name: "理发师", tag: "死亡触发", ability: "如果你死亡，恶魔当晚可选择 2 名玩家交换角色。" },
+            { id: "klutz", name: "呆瓜", tag: "死亡触发", ability: "当你死亡时公开选 1 名存活玩家：若对方邪恶，善良立即失败。" }
+          ]
+        },
+        {
+          type: "minion",
+          label: "爪牙 Minion",
+          roles: [
+            { id: "eviltwin", name: "镜像双子", tag: "首夜/被动", ability: "与一名善良双子互认；善良双子被处决则邪恶胜；两人同活时善良无法获胜。" },
+            { id: "witch", name: "女巫", tag: "每夜", ability: "每夜诅咒 1 名玩家：明天他若发起提名立刻死亡（剩 3 人时失效）。" },
+            { id: "cerenovus", name: "洗脑师", tag: "每夜", ability: "每夜选 1 名玩家和 1 个善良角色：明天他必须“疯狂”宣称该角色，否则可能被处决。" },
+            { id: "pithag", name: "麻脸巫婆", tag: "他夜", ability: "每个夜晚*，选 1 名玩家和 1 个不在场角色使其变身；若造出新恶魔则当晚死亡任意。" }
+          ]
+        },
+        {
+          type: "demon",
+          label: "恶魔 Demon",
+          roles: [
+            { id: "fanggu", name: "方古", tag: "他夜", ability: "每夜*杀 1 人；首次杀死外来者时对方变邪恶方古且你代替其死亡。[+1外来者]" },
+            { id: "vigormortis", name: "亡骨魔", tag: "他夜", ability: "每夜*杀 1 人；被你杀死的爪牙死后保留能力并使 1 名邻近镇民中毒。[-1外来者]" },
+            { id: "nodashii", name: "诺-达鲺", tag: "他夜", ability: "每夜*杀 1 人；你两侧最近的各 1 名镇民邻居始终中毒。" },
+            { id: "vortox", name: "涡流", tag: "他夜", ability: "每夜*杀 1 人；所有镇民能力必获假信息；若白天无人被处决则邪恶立即获胜。" }
+          ]
+        }
+      ],
+      snvFirstNightOrder: [
+        { id: "philosopher", name: "哲学家", note: "（可选，每局一次）选 1 个善良角色获得其能力" },
+        { id: "vortox", name: "邪恶阵营互认", note: "恶魔与爪牙相认，恶魔获得 3 个不在场伪装身份" },
+        { id: "snakecharmer", name: "舞蛇人", note: "选 1 名存活玩家，若选中恶魔则互换角色与阵营" },
+        { id: "eviltwin", name: "镜像双子", note: "邪恶双子与善良双子互相得知对方身份" },
+        { id: "witch", name: "女巫", note: "选择 1 名玩家诅咒其明天的提名" },
+        { id: "cerenovus", name: "洗脑师", note: "选择 1 名玩家和 1 个善良角色令其明天疯狂" },
+        { id: "clockmaker", name: "钟表匠", note: "得知恶魔与最近爪牙的距离" },
+        { id: "dreamer", name: "筑梦师", note: "选 1 人得知一善一恶两个角色（其一为真）" },
+        { id: "seamstress", name: "女裁缝", note: "（可选，每局一次）选 2 人得知是否同阵营" },
+        { id: "mathematician", name: "数学家", note: "得知自黎明以来有多少能力异常" }
+      ],
+      snvOtherNightOrder: [
+        { id: "philosopher", name: "哲学家", note: "（若未用）可选 1 个善良角色获得其能力" },
+        { id: "snakecharmer", name: "舞蛇人", note: "选 1 名存活玩家尝试换角" },
+        { id: "witch", name: "女巫", note: "重新选择明天被诅咒的玩家" },
+        { id: "cerenovus", name: "洗脑师", note: "重新指定明天的疯狂目标与角色" },
+        { id: "pithag", name: "麻脸巫婆", note: "选 1 名玩家变成 1 个不在场角色" },
+        { id: "fanggu", name: "恶魔行动（方古/亡骨魔/诺-达鲺/涡流）", note: "按在场恶魔规则执行击杀或方古转生" },
+        { id: "sage", name: "贤者", note: "若今晚被恶魔杀死，得知 2 人中谁是恶魔" },
+        { id: "dreamer", name: "筑梦师", note: "选 1 人得知一善一恶两个角色" },
+        { id: "flowergirl", name: "卖花女孩", note: "得知今天白天恶魔是否投过赞成票" },
+        { id: "towncrier", name: "城镇公告员", note: "得知今天白天是否有爪牙提名" },
+        { id: "oracle", name: "神谕者", note: "得知死亡玩家中有几名邪恶玩家" },
+        { id: "seamstress", name: "女裁缝", note: "（若未用）可选 2 人查验是否同阵营" },
+        { id: "juggler", name: "杂耍艺人", note: "（第 2 夜）得知首日公开猜测中猜对了几个" },
+        { id: "mathematician", name: "数学家", note: "得知自黎明以来有多少能力异常" }
       ],
       distributions: [
         { n: 5, t: 3, o: 0, m: 1, d: 1 },
@@ -218,6 +389,40 @@ export default {
   },
   computed: {
     ...mapGetters("players", ["playerCount"]),
+    activeEditionId() {
+      if (this.selectedEditionId) return this.selectedEditionId;
+      const roomEd = this.$store.state.edition && this.$store.state.edition.id;
+      if (roomEd === "bmr" || roomEd === "snv") return roomEd;
+      return "tb";
+    },
+    editionHeaderTitle() {
+      if (this.activeEditionId === "bmr") return "黯月初升 · 剧本速查";
+      if (this.activeEditionId === "snv") return "梦殒春宵 · 剧本速查";
+      return "暗流涌动 · 剧本速查";
+    },
+    editionHeaderSubtitle() {
+      if (this.activeEditionId === "bmr") return "Bad Moon Rising（25 个基础角色）";
+      if (this.activeEditionId === "snv") return "Sects & Violets（25 个基础角色）";
+      return "Trouble Brewing（22 个基础角色）";
+    },
+    roleGroups() {
+      if (this.activeEditionId === "bmr") return this.bmrRoleGroups;
+      if (this.activeEditionId === "snv") return this.snvRoleGroups;
+      return this.tbRoleGroups;
+    },
+    firstNightOrder() {
+      if (this.activeEditionId === "bmr") return this.bmrFirstNightOrder;
+      if (this.activeEditionId === "snv") return this.snvFirstNightOrder;
+      return this.tbFirstNightOrder;
+    },
+    otherNightOrder() {
+      if (this.activeEditionId === "bmr") return this.bmrOtherNightOrder;
+      if (this.activeEditionId === "snv") return this.snvOtherNightOrder;
+      return this.tbOtherNightOrder;
+    },
+    totalRoleCount() {
+      return this.roleGroups.reduce((sum, g) => sum + g.roles.length, 0);
+    },
     currentPlayerCount() {
       return this.playerCount || this.$store.state.seatCount || 7;
     }
@@ -252,13 +457,13 @@ export default {
   width: 100%;
   max-width: 760px;
   max-height: 86dvh;
-  background: #141622;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 16px;
+  background: rgba(20, 20, 30, 0.95);
+  border: 2px solid rgba(255, 255, 255, 0.15);
+  border-radius: 12px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.65);
 
   &__header {
     display: flex;
@@ -270,12 +475,15 @@ export default {
 
   &__title {
     font-size: 1.05rem;
+    font-family: PiratesBay, sans-serif;
+    letter-spacing: 1px;
     text-align: left;
     margin: 0;
   }
 
   &__subtitle {
     font-size: 0.74rem;
+    font-family: Papyrus, serif;
     opacity: 0.55;
     margin: 2px 0 0;
   }
@@ -293,19 +501,27 @@ export default {
 
   &__tabs {
     display: flex;
-    gap: 8px;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
     padding: 10px 16px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     flex-shrink: 0;
   }
 
+  &__tab-sep {
+    width: 1px;
+    height: 16px;
+    background: rgba(255, 255, 255, 0.16);
+  }
+
   &__tab {
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 999px;
+    border-radius: 6px;
     color: rgba(255, 255, 255, 0.75);
-    padding: 5px 14px;
-    font-size: 0.8rem;
+    padding: 5px 12px;
+    font-size: 0.78rem;
     cursor: pointer;
 
     &.active {
@@ -395,6 +611,7 @@ export default {
   &__ability {
     margin: 0;
     font-size: 0.76rem;
+    font-family: Papyrus, serif;
     line-height: 1.45;
     opacity: 0.82;
   }

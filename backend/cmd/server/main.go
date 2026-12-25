@@ -37,11 +37,13 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/auth"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/bot"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/config"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/observability"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/queue"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/rag"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/realtime"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/room"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/stats"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/store"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 
@@ -186,6 +188,14 @@ func main() {
 		logger.Warn("AI Storyteller balance judge running in rule-fallback mode (set AUTODM_LLM_API_KEY in backend/.env to enable LLM balancing)")
 	}
 
+	historyStore, histErr := stats.NewHistoryStore(cfg.DataDir)
+	if histErr != nil {
+		logger.Warn("failed to load persisted match history, starting with empty history",
+			zap.String("data_dir", cfg.DataDir), zap.Error(histErr))
+	} else {
+		logger.Info("server-side match history ready", zap.String("data_dir", cfg.DataDir))
+	}
+
 	roomMgr := room.NewRoomManager(ctx, room.RoomDeps{
 		Store:            st,
 		Logger:           logger,
@@ -194,6 +204,17 @@ func main() {
 		AutoDM:           autoDM,
 		Composer:         composer,
 		Judge:            judge,
+		OnGameEnded: func(roomID string, endSeq int64, endState engine.State, finishedAt time.Time) {
+			if _, added, err := historyStore.RecordFromState(roomID, endSeq, endState, finishedAt); err != nil {
+				logger.Warn("failed to persist match history",
+					zap.String("room_id", roomID), zap.Error(err))
+			} else if added {
+				logger.Info("recorded completed match to server history",
+					zap.String("room_id", roomID),
+					zap.String("edition", endState.Edition),
+					zap.String("winner", endState.Winner))
+			}
+		},
 	})
 	defer roomMgr.Close()
 	if autoDM.Enabled() {
@@ -253,6 +274,7 @@ func main() {
 			Enabled:  cfg.AutoDMEnabled,
 		}),
 		api.WithBotManager(botMgr),
+		api.WithHistoryStore(historyStore),
 		api.WithAccessPasscode(cfg.AccessPasscode),
 		api.WithStaticDir(cfg.StaticDir),
 	)

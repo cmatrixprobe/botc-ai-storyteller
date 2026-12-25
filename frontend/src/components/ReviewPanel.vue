@@ -486,7 +486,57 @@ export default {
         spy: "间谍",
         scarletwoman: "红唇女郎",
         baron: "男爵",
-        imp: "小恶魔"
+        imp: "小恶魔",
+        grandmother: "祖母",
+        sailor: "水手",
+        chambermaid: "侍女",
+        exorcist: "驱魔人",
+        innkeeper: "旅店老板",
+        gambler: "赌徒",
+        gossip: "造谣者",
+        courtier: "侍臣",
+        professor: "教授",
+        minstrel: "吟游诗人",
+        tealady: "茶艺师",
+        pacifist: "和平主义者",
+        fool: "弄臣",
+        goon: "莽夫",
+        lunatic: "疯子",
+        tinker: "修补匠",
+        moonchild: "月之子",
+        godfather: "教父",
+        devilsadvocate: "魔鬼代言人",
+        assassin: "刺客",
+        mastermind: "主谋",
+        zombuul: "僵怖",
+        pukka: "普卡",
+        shabaloth: "沙巴洛斯",
+        po: "珀",
+        clockmaker: "钟表匠",
+        dreamer: "筑梦师",
+        snakecharmer: "舞蛇人",
+        mathematician: "数学家",
+        flowergirl: "卖花女孩",
+        towncrier: "城镇公告员",
+        oracle: "神谕者",
+        savant: "博学者",
+        seamstress: "女裁缝",
+        philosopher: "哲学家",
+        artist: "艺术家",
+        juggler: "杂耍艺人",
+        sage: "贤者",
+        mutant: "畸形秀演员",
+        sweetheart: "心上人",
+        barber: "理发师",
+        klutz: "呆瓜",
+        eviltwin: "镜像双子",
+        witch: "女巫",
+        cerenovus: "洗脑师",
+        pithag: "麻脸巫婆",
+        fanggu: "方古",
+        vigormortis: "亡骨魔",
+        nodashii: "诺-达鲺",
+        vortox: "涡流"
       };
       if (map[roleId]) return map[roleId];
       const key = "roles." + roleId;
@@ -499,7 +549,17 @@ export default {
         starpass: "恶魔自刀传位",
         execution: "白天处决",
         slayer: "猎手击杀",
-        virgin_ability: "贞洁者处决"
+        virgin_ability: "贞洁者处决",
+        assassin: "刺客必杀",
+        gambler: "赌徒猜错死亡",
+        gossip: "造谣者生效死亡",
+        godfather: "教父复仇夜杀",
+        grandmother: "祖母随孙子殉情",
+        moonchild: "月之子指认死亡",
+        tinker: "修补匠意外死亡",
+        witch_curse: "女巫诅咒死亡",
+        fanggu_jump: "方古转生",
+        storyteller: "说书人裁决"
       };
       return m[cause] || cause || "死亡";
     },
@@ -556,11 +616,11 @@ export default {
 
   &__tab {
     background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 6px;
     color: rgba(255, 255, 255, 0.8);
-    padding: 7px 14px;
-    font-size: 0.85rem;
+    padding: 6px 14px;
+    font-size: 0.84rem;
     cursor: pointer;
     display: inline-flex;
     align-items: center;

@@ -141,6 +141,54 @@ type StorytellerJudge interface {
 	JudgeMayorBounce(ctx context.Context, req MayorBounceRequest) (*MayorBounceDecision, error)
 }
 
+// BMRDecisionRequest asks the AI Storyteller to make a Bad Moon Rising balancing ruling.
+// Kind is one of: "sailor_drunk", "innkeeper_drunk", "gossip_truth", "pacifist_save",
+// "shabaloth_regurgitate", "tinker_death".
+type BMRDecisionRequest struct {
+	Kind               string        `json:"kind"`
+	Board              BoardSnapshot `json:"board"`
+	ActorUserID        string        `json:"actor_user_id,omitempty"`
+	CandidateUserIDs   []string      `json:"candidate_user_ids,omitempty"`
+	Statement          string        `json:"statement,omitempty"` // For gossip_truth
+}
+
+// BMRDecisionResult holds the AI Storyteller's Bad Moon Rising ruling.
+type BMRDecisionResult struct {
+	BoolResult   bool   `json:"bool_result"`             // true/false for gossip_truth, pacifist_save, tinker_death
+	ChosenUserID string `json:"chosen_user_id,omitempty"` // chosen drunk/victim/regurgitate target from CandidateUserIDs
+	Reasoning    string `json:"reasoning"`
+}
+
+// BMRStorytellerJudge is an optional extension implemented by LLM judges for Bad Moon Rising subjective rulings.
+type BMRStorytellerJudge interface {
+	JudgeBMRDecision(ctx context.Context, req BMRDecisionRequest) (*BMRDecisionResult, error)
+}
+
+// SnVDecisionRequest asks the AI Storyteller for a Sects & Violets creative/subjective ruling.
+// Kind: "artist_question", "savant_statements", "madness_check".
+type SnVDecisionRequest struct {
+	Kind          string        `json:"kind"`
+	Board         BoardSnapshot `json:"board"`
+	ActorUserID   string        `json:"actor_user_id,omitempty"`
+	Question      string        `json:"question,omitempty"`       // For artist_question
+	ChatMessage   string        `json:"chat_message,omitempty"`   // For madness_check
+	ExpectedRole  string        `json:"expected_role,omitempty"`  // For cerenovus madness
+	VortoxActive  bool          `json:"vortox_active,omitempty"`  // All Townsfolk info must be false!
+	IsMalfunction bool          `json:"is_malfunction,omitempty"` // Drunk/poisoned
+}
+
+// SnVDecisionResult holds the AI Storyteller's Sects & Violets output.
+type SnVDecisionResult struct {
+	BoolResult bool     `json:"bool_result"`          // Yes/No for artist_question, or brokeMadness for madness_check
+	Statements []string `json:"statements,omitempty"` // 2 Chinese statements for savant_statements
+	Reasoning  string   `json:"reasoning"`
+}
+
+// SnVStorytellerJudge is an optional extension implemented by LLM judges for Sects & Violets.
+type SnVStorytellerJudge interface {
+	JudgeSnVDecision(ctx context.Context, req SnVDecisionRequest) (*SnVDecisionResult, error)
+}
+
 // BuildBoardSnapshot converts a GameContext into a BoardSnapshot for the Storyteller judge.
 func BuildBoardSnapshot(ctx *GameContext) BoardSnapshot {
 	snap := BoardSnapshot{

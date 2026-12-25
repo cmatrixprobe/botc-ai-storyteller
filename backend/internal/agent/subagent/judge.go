@@ -263,6 +263,114 @@ func (j *AIStorytellerJudge) JudgeMayorBounce(ctx context.Context, req game.Mayo
 	return &dec, nil
 }
 
+// JudgeBMRDecision handles subjective Bad Moon Rising Storyteller rulings with strict candidate validation.
+func (j *AIStorytellerJudge) JudgeBMRDecision(ctx context.Context, req game.BMRDecisionRequest) (*game.BMRDecisionResult, error) {
+	reqJSON, _ := json.Marshal(req)
+	var taskDesc string
+	switch req.Kind {
+	case "sailor_drunk":
+		taskDesc = `水手（Sailor）今晚与一名善良玩家共饮。请从 candidate_user_ids（水手本人或目标玩家）中选 1 人作为 chosen_user_id 使其醉酒直到黄昏，保持好坏阵营平衡。`
+	case "innkeeper_drunk":
+		taskDesc = `旅店老板（Innkeeper）今晚保护了 2 名玩家，必须使其中 1 人醉酒直到黄昏。请从 candidate_user_ids 中选 1 人作为 chosen_user_id。`
+	case "gossip_truth":
+		taskDesc = `造谣者（Gossip）今天公开声明："${STATEMENT}"。请结合完整魔典客观判断该声明是否为真（bool_result=true表示真，false表示假）。若为真，请从 candidate_user_ids 中挑选 1 名最能保持局势悬念的存活玩家作为 chosen_user_id 今晚死亡；若为假，chosen_user_id 留空。`
+		taskDesc = fmt.Sprintf(`造谣者（Gossip）今天公开声明：%q。请严格对照完整魔典事实判断该声明在今天发表时是否为真（bool_result=true 表示为真，false 表示为假）。若为真，请从 candidate_user_ids 中挑选 1 名最能平衡局势的存活玩家作为 chosen_user_id 今晚死亡；若为假，chosen_user_id 留空。`, req.Statement)
+	case "pacifist_save":
+		taskDesc = `一名善良玩家今天被处决，场上有清醒的和平主义者（Pacifist）。请决定是否发动和平主义者保下该善良玩家（bool_result=true 表示免死，false 表示正常处决死亡）。`
+	case "shabaloth_regurgitate":
+		taskDesc = `沙巴洛斯（Shabaloth）昨晚杀死的死亡玩家在 candidate_user_ids 中。请决定今晚是否反刍复活其中 1 人（bool_result=true 并填 chosen_user_id；不复活则 bool_result=false 且 chosen_user_id 留空）。`
+	case "tinker_death":
+		taskDesc = `场上有存活的修补匠（Tinker）。请决定今晚是否让修补匠意外死亡以制造死亡数悬念（bool_result=true 表示死亡，false 表示存活；不要在首夜或刚开局就轻易杀死）。`
+	default:
+		return nil, fmt.Errorf("unknown BMR judge kind: %s", req.Kind)
+	}
+
+	prompt := fmt.Sprintf(`当前任务：《黯月初升》（Bad Moon Rising）说书人平衡裁决（%s）。
+%s
+
+完整魔典与候选数据（JSON）：
+%s
+
+严格输出 JSON：
+{"bool_result": true或false, "chosen_user_id": "candidate_user_ids之一或空", "reasoning": "简短中文平衡理由（30字内）"}`,
+		req.Kind, taskDesc, string(reqJSON))
+
+	var dec game.BMRDecisionResult
+	if err := j.callJSON(ctx, prompt, &dec); err != nil {
+		return nil, err
+	}
+
+	candSet := toSet(req.CandidateUserIDs)
+	switch req.Kind {
+	case "sailor_drunk", "innkeeper_drunk":
+		if !candSet[dec.ChosenUserID] {
+			return nil, fmt.Errorf("invalid chosen_user_id %q for %s", dec.ChosenUserID, req.Kind)
+		}
+	case "gossip_truth", "shabaloth_regurgitate":
+		if dec.BoolResult && !candSet[dec.ChosenUserID] {
+			return nil, fmt.Errorf("invalid chosen_user_id %q for %s", dec.ChosenUserID, req.Kind)
+		}
+		if !dec.BoolResult {
+			dec.ChosenUserID = ""
+		}
+	}
+
+	slog.Info("ai.judge: bmr decision made",
+		"kind", req.Kind, "bool", dec.BoolResult, "chosen", dec.ChosenUserID, "reasoning", dec.Reasoning)
+	return &dec, nil
+}
+
+// JudgeSnVDecision handles creative/subjective Sects & Violets rulings (Artist yes/no, Savant 2 statements, Madness).
+func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVDecisionRequest) (*game.SnVDecisionResult, error) {
+	reqJSON, _ := json.Marshal(req)
+	var taskDesc string
+	switch req.Kind {
+	case "artist_question":
+		taskDesc = fmt.Sprintf(`艺术家（Artist）向你私下提问：%q。
+请严格对照完整魔典事实先得出真实答案（是=true / 否=false）。
+- 若 vortox_active=true：按涡流规则，必须返回与真实答案**相反**的错误答案！
+- 若 is_malfunction=true（醉酒/中毒）：由你按局势平衡自由决定给 true 或 false。
+- 否则：必须返回客观真实答案。
+输出 JSON：{"bool_result": true或false, "reasoning": "简短中文理由"}`, req.Question)
+	case "savant_statements":
+		ruleLine := "请生成恰好 2 条简短、有趣且有推理价值的中文陈述（放入 statements 数组）：**必须 1 条为真、1 条为假**（随机顺序，不要标注真假）。"
+		if req.VortoxActive {
+			ruleLine = "当前场上有涡流（Vortox）：按规则镇民只能获得假信息，请生成恰好 2 条**全部为假**但听起来合理的中文陈述（放入 statements 数组）。"
+		} else if req.IsMalfunction {
+			ruleLine = "当前博学者醉酒/中毒：请生成恰好 2 条最能平衡局势的中文陈述（可全假、一真一假或全真，放入 statements 数组）。"
+		}
+		taskDesc = fmt.Sprintf(`博学者（Savant）今天白天拜访你。%s
+陈述应围绕场上真实座位、阵营、角色或事件，具体且可验证（例如“邪恶玩家彼此不相邻”“今天提名的玩家里没有恶魔”“场上有两名外来者”）。
+输出 JSON：{"statements": ["陈述1", "陈述2"], "reasoning": "简短中文说明哪条真哪条假及平衡意图"}`, ruleLine)
+	case "madness_check":
+		taskDesc = fmt.Sprintf(`请判断玩家在公屏的发言 %q 是否违反“疯狂”规则：
+- 若 expected_role="outsider"（畸形秀演员）：发言是否在试图证明自己是外来者？若是则 bool_result=true（可能被处决）。
+- 否则（洗脑师指定角色 %q）：发言是否公然否认或违背自己宣称 %q 的疯狂要求？若是则 bool_result=true。
+注意：保持克制，只有在明确公然打破疯狂时才返回 true。
+输出 JSON：{"bool_result": true或false, "reasoning": "简短中文判断理由"}`, req.ChatMessage, req.ExpectedRole, req.ExpectedRole)
+	default:
+		return nil, fmt.Errorf("unknown SnV judge kind: %s", req.Kind)
+	}
+
+	prompt := fmt.Sprintf(`当前任务：《梦殒春宵》（Sects & Violets）说书人裁决（%s）。
+%s
+
+完整魔典数据（JSON）：
+%s`, req.Kind, taskDesc, string(reqJSON))
+
+	var dec game.SnVDecisionResult
+	if err := j.callJSON(ctx, prompt, &dec); err != nil {
+		return nil, err
+	}
+	if req.Kind == "savant_statements" && len(dec.Statements) != 2 {
+		return nil, fmt.Errorf("savant_statements requires exactly 2 statements, got %d", len(dec.Statements))
+	}
+
+	slog.Info("ai.judge: snv decision made",
+		"kind", req.Kind, "bool", dec.BoolResult, "stmts", len(dec.Statements), "reasoning", dec.Reasoning)
+	return &dec, nil
+}
+
 func validateMalfunctionDecision(req game.MalfunctionInfoRequest, dec *game.MalfunctionInfoDecision) error {
 	candSet := toSet(req.CandidateUserIDs)
 	roleSet := toSet(req.AllowedRoleIDs)

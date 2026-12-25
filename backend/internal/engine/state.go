@@ -31,6 +31,7 @@ const (
 	SubPhaseNominationOpen SubPhase = "nomination_open"
 	SubPhaseDefense        SubPhase = "defense"
 	SubPhaseVoting         SubPhase = "voting"
+	SubPhaseNightRuling    SubPhase = "night_ruling"
 )
 
 type Player struct {
@@ -90,7 +91,66 @@ type NightAction struct {
 	ActionType string   `json:"action_type,omitempty"`
 	Completed  bool     `json:"completed"`
 	TargetIDs  []string `json:"target_ids,omitempty"`
+	TargetRole string   `json:"target_role,omitempty"` // For Gambler / Courtier
 	Result     string   `json:"result,omitempty"`
+}
+
+// BMRState holds Bad Moon Rising edition-specific state (persisted via bmr.state.patch events).
+type BMRState struct {
+	GrandchildID           string          `json:"grandchild_id,omitempty"`
+	DrunkTurns             map[string]int  `json:"drunk_turns,omitempty"` // userID -> remaining dusk cycles (1 = tonight+tomorrow, 3 = courtier)
+	CourtierUsed           bool            `json:"courtier_used,omitempty"`
+	ProfessorUsed          bool            `json:"professor_used,omitempty"`
+	AssassinUsed           bool            `json:"assassin_used,omitempty"`
+	FoolUsed               bool            `json:"fool_used,omitempty"`
+	MoonchildUsed          bool            `json:"moonchild_used,omitempty"`
+	ExorcistLastTarget     string          `json:"exorcist_last_target,omitempty"`
+	ExorcisedDemonTonight  bool            `json:"exorcised_demon_tonight,omitempty"`
+	ExorcistUserID         string          `json:"exorcist_user_id,omitempty"`
+	DALastTarget           string          `json:"da_last_target,omitempty"`
+	DAProtectedID          string          `json:"da_protected_id,omitempty"`
+	MinstrelDrunkActive    bool            `json:"minstrel_drunk_active,omitempty"`
+	PukkaPoisonedID        string          `json:"pukka_poisoned_id,omitempty"`
+	PukkaPrevPoisonedID    string          `json:"pukka_prev_poisoned_id,omitempty"`
+	PoCharged              bool            `json:"po_charged,omitempty"`
+	ZombuulFakeDead        bool            `json:"zombuul_fake_dead,omitempty"`
+	ShabalothLastKills     []string        `json:"shabaloth_last_kills,omitempty"`
+	DiedToday              bool            `json:"died_today,omitempty"`
+	OutsiderExecutedToday  bool            `json:"outsider_executed_today,omitempty"`
+	GossipStatement        string          `json:"gossip_statement,omitempty"`
+	GossipUserID           string          `json:"gossip_user_id,omitempty"`
+	PendingMoonchildTarget string          `json:"pending_moonchild_target,omitempty"`
+	MastermindDayActive    bool            `json:"mastermind_day_active,omitempty"`
+	MastermindTriggered    bool            `json:"mastermind_triggered,omitempty"`
+	WokeTonight            map[string]bool `json:"woke_tonight,omitempty"`
+	LunaticID              string          `json:"lunatic_id,omitempty"`
+	LunaticTargets         []string        `json:"lunatic_targets,omitempty"`
+}
+
+func (b *BMRState) Copy() *BMRState {
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	if b.DrunkTurns != nil {
+		cp.DrunkTurns = make(map[string]int, len(b.DrunkTurns))
+		for k, v := range b.DrunkTurns {
+			cp.DrunkTurns[k] = v
+		}
+	}
+	if b.WokeTonight != nil {
+		cp.WokeTonight = make(map[string]bool, len(b.WokeTonight))
+		for k, v := range b.WokeTonight {
+			cp.WokeTonight[k] = v
+		}
+	}
+	if b.ShabalothLastKills != nil {
+		cp.ShabalothLastKills = append([]string(nil), b.ShabalothLastKills...)
+	}
+	if b.LunaticTargets != nil {
+		cp.LunaticTargets = append([]string(nil), b.LunaticTargets...)
+	}
+	return &cp
 }
 
 type PendingDeath struct {
@@ -131,8 +191,115 @@ type State struct {
 	PhaseStartedAt        int64             `json:"phase_started_at"`
 	PhaseEndsAt           int64             `json:"phase_ends_at"`
 	ExtensionsUsed        int               `json:"extensions_used"`
-	Config                GameConfig        `json:"config"`
-	AIDecisionLog         []AIDecisionEntry `json:"ai_decision_log"`
+	Config                GameConfig         `json:"config"`
+	AIDecisionLog         []AIDecisionEntry  `json:"ai_decision_log"`
+	PendingRuling         *NightRulingDraft  `json:"pending_ruling,omitempty"`
+	BMR                   *BMRState          `json:"bmr,omitempty"`
+	SnV                   *SnVState          `json:"snv,omitempty"`
+}
+
+// JugglerGuess records one public role guess made by Juggler on Day 1.
+type JugglerGuess struct {
+	UserID string `json:"user_id"`
+	RoleID string `json:"role_id"`
+}
+
+// SnVState holds Sects & Violets edition-specific state (persisted via snv.state.patch events).
+type SnVState struct {
+	GoodTwinID             string            `json:"good_twin_id,omitempty"`
+	EvilTwinID             string            `json:"evil_twin_id,omitempty"`
+	WitchCursedID          string            `json:"witch_cursed_id,omitempty"`
+	CerenovusTargetID      string            `json:"cerenovus_target_id,omitempty"`
+	CerenovusMadRole       string            `json:"cerenovus_mad_role,omitempty"`
+	SeamstressUsed         bool              `json:"seamstress_used,omitempty"`
+	PhilosopherUsed        bool              `json:"philosopher_used,omitempty"`
+	PhilosopherID          string            `json:"philosopher_id,omitempty"`
+	PhilosopherAbilityRole string            `json:"philosopher_ability_role,omitempty"`
+	PhilosopherDrunkID     string            `json:"philosopher_drunk_id,omitempty"`
+	ArtistUsed             bool              `json:"artist_used,omitempty"`
+	SavantUsedDay          int               `json:"savant_used_day,omitempty"`
+	KlutzUsed              bool              `json:"klutz_used,omitempty"`
+	SweetheartDrunkID      string            `json:"sweetheart_drunk_id,omitempty"`
+	FangGuJumped           bool              `json:"fang_gu_jumped,omitempty"`
+	VigormortisKeptMinions map[string]bool   `json:"vigormortis_kept_minions,omitempty"`
+	VigormortisPoisonedIDs map[string]bool   `json:"vigormortis_poisoned_ids,omitempty"`
+	DemonVotedToday        bool              `json:"demon_voted_today,omitempty"`
+	MinionNominatedToday   bool              `json:"minion_nominated_today,omitempty"`
+	JugglerUserID          string            `json:"juggler_user_id,omitempty"`
+	JugglerGuesses         []JugglerGuess    `json:"juggler_guesses,omitempty"`
+	JugglerScored          bool              `json:"juggler_scored,omitempty"`
+	BarberDied             bool              `json:"barber_died,omitempty"`
+	SageKilledTonight      bool              `json:"sage_killed_tonight,omitempty"`
+	AbnormalCount          int               `json:"abnormal_count,omitempty"`
+	SnakeCharmedOldDemonID string            `json:"snake_charmed_old_demon_id,omitempty"`
+}
+
+func (sn *SnVState) Copy() *SnVState {
+	if sn == nil {
+		return nil
+	}
+	cp := *sn
+	if sn.VigormortisKeptMinions != nil {
+		cp.VigormortisKeptMinions = make(map[string]bool, len(sn.VigormortisKeptMinions))
+		for k, v := range sn.VigormortisKeptMinions {
+			cp.VigormortisKeptMinions[k] = v
+		}
+	}
+	if sn.VigormortisPoisonedIDs != nil {
+		cp.VigormortisPoisonedIDs = make(map[string]bool, len(sn.VigormortisPoisonedIDs))
+		for k, v := range sn.VigormortisPoisonedIDs {
+			cp.VigormortisPoisonedIDs[k] = v
+		}
+	}
+	if sn.JugglerGuesses != nil {
+		cp.JugglerGuesses = append([]JugglerGuess(nil), sn.JugglerGuesses...)
+	}
+	return &cp
+}
+
+// NightRulingDraft holds the night resolution preview presented to a human Storyteller
+// for manual judgment before dawn (Mayor bounce, drunk/poisoned fake info, Recluse/Spy misregistration).
+type NightRulingDraft struct {
+	NightNumber           int                   `json:"night_number"`
+	IsFirstNight          bool                  `json:"is_first_night"`
+	Actions               []RulingActionSummary `json:"actions"`
+	MayorAttacked         bool                  `json:"mayor_attacked"`
+	MayorUserID           string                `json:"mayor_user_id,omitempty"`
+	MayorBounceCandidates []RulingSeatOption    `json:"mayor_bounce_candidates,omitempty"`
+	DefaultMayorBounceID  string                `json:"default_mayor_bounce_id,omitempty"`
+	InfoDrafts            []RulingInfoDraft     `json:"info_drafts"`
+}
+
+type RulingActionSummary struct {
+	UserID       string   `json:"user_id"`
+	SeatNumber   int      `json:"seat_number"`
+	PlayerName   string   `json:"player_name"`
+	RoleID       string   `json:"role_id"`
+	TrueRole     string   `json:"true_role"`
+	TargetIDs    []string `json:"target_ids"`
+	TargetLabels []string `json:"target_labels"`
+}
+
+type RulingSeatOption struct {
+	UserID     string `json:"user_id"`
+	SeatNumber int    `json:"seat_number"`
+	Name       string `json:"name"`
+	TrueRole   string `json:"true_role"`
+}
+
+type RulingInfoDraft struct {
+	UserID           string   `json:"user_id"`
+	SeatNumber       int      `json:"seat_number"`
+	PlayerName       string   `json:"player_name"`
+	RoleID           string   `json:"role_id"`
+	TrueRole         string   `json:"true_role"`
+	InfoType         string   `json:"info_type"`
+	SuggestedMessage string   `json:"suggested_message"`
+	SuggestedContent string   `json:"suggested_content"`
+	IsFalse          bool     `json:"is_false"`
+	IsPoisoned       bool     `json:"is_poisoned"`
+	IsDrunk          bool     `json:"is_drunk"`
+	Warnings         []string `json:"warnings,omitempty"` // e.g. "酒鬼", "中毒", "涉及陌客", "涉及间谍"
 }
 
 type AIDecisionEntry struct {
@@ -232,6 +399,16 @@ func (s State) Copy() State {
 
 	cp.AIDecisionLog = make([]AIDecisionEntry, len(s.AIDecisionLog))
 	copy(cp.AIDecisionLog, s.AIDecisionLog)
+
+	if s.PendingRuling != nil {
+		pr := *s.PendingRuling
+		pr.Actions = append([]RulingActionSummary(nil), s.PendingRuling.Actions...)
+		pr.MayorBounceCandidates = append([]RulingSeatOption(nil), s.PendingRuling.MayorBounceCandidates...)
+		pr.InfoDrafts = append([]RulingInfoDraft(nil), s.PendingRuling.InfoDrafts...)
+		cp.PendingRuling = &pr
+	}
+	cp.BMR = s.BMR.Copy()
+	cp.SnV = s.SnV.Copy()
 
 	if s.Nomination != nil {
 		votes := make(map[string]bool, len(s.Nomination.Votes))
@@ -337,6 +514,27 @@ func (s *State) GetAliveNeighbors(userID string) (left, right string) {
 
 // CheckWinCondition checks if the game has ended.
 func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
+	// Mastermind extra day resolution (BMR): whoever gets executed loses!
+	if s.BMR != nil && s.BMR.MastermindDayActive {
+		if s.ExecutedToday != "" {
+			if p, ok := s.Players[s.ExecutedToday]; ok {
+				if p.Team == "good" {
+					return true, "evil", "主谋生效：额外白天善良玩家被处决"
+				}
+				return true, "good", "主谋生效：额外白天邪恶玩家被处决"
+			}
+		}
+		// Still in mastermind extra day with no execution yet — game continues until dusk
+		return false, "", ""
+	}
+
+	// Evil Twin execution rule (SnV): if Good Twin is executed, Evil wins immediately!
+	if s.SnV != nil && s.SnV.GoodTwinID != "" && s.ExecutedToday == s.SnV.GoodTwinID {
+		if et, ok := s.Players[s.SnV.EvilTwinID]; ok && et.Alive && !et.IsPoisoned {
+			return true, "evil", "镜像双子生效：善良双子被处决，邪恶阵营获胜"
+		}
+	}
+
 	// Check for Saint execution (via ExecutedToday)
 	if s.ExecutedToday != "" {
 		if p, ok := s.Players[s.ExecutedToday]; ok && p.TrueRole == "saint" && !p.IsPoisoned {
@@ -344,19 +542,30 @@ func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
 		}
 	}
 
-	// Check if demon is dead
+	// Check if demon is dead (accounting for Zombuul's 1st fake death in BMR and Evil Twin pair in SnV)
 	if demon, ok := s.Players[s.DemonID]; ok && !demon.Alive {
-		// Check for Scarlet Woman takeover (5+ players alive)
-		aliveCount := s.GetAliveCount()
-		hasScarletWoman := false
-		for _, p := range s.Players {
-			if p.TrueRole == "scarletwoman" && p.Alive {
-				hasScarletWoman = true
-				break
+		zombuulStillLiving := demon.TrueRole == "zombuul" && s.BMR != nil && s.BMR.ZombuulFakeDead
+		bothTwinsAlive := false
+		if s.SnV != nil && s.SnV.GoodTwinID != "" && s.SnV.EvilTwinID != "" {
+			gt, gok := s.Players[s.SnV.GoodTwinID]
+			et, eok := s.Players[s.SnV.EvilTwinID]
+			if gok && eok && gt.Alive && et.Alive && !et.IsPoisoned {
+				bothTwinsAlive = true
 			}
 		}
-		if !hasScarletWoman || aliveCount < 5 {
-			return true, "good", "恶魔已死亡"
+		if !zombuulStillLiving && !bothTwinsAlive {
+			// Check for Scarlet Woman takeover (5+ players alive)
+			aliveCount := s.GetAliveCount()
+			hasScarletWoman := false
+			for _, p := range s.Players {
+				if p.TrueRole == "scarletwoman" && p.Alive {
+					hasScarletWoman = true
+					break
+				}
+			}
+			if !hasScarletWoman || aliveCount < 5 {
+				return true, "good", "恶魔已死亡"
+			}
 		}
 	}
 
@@ -370,7 +579,7 @@ func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
 		}
 	}
 
-	// Check if only 2 players remain - evil wins
+	// Check if only 2 players remain - evil wins (ZombuulFakeDead counts as 1 hidden living evil if only 2 visible players left)
 	if aliveCount <= 2 {
 		return true, "evil", "只剩2名玩家存活"
 	}

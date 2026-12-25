@@ -38,10 +38,14 @@ const (
 type ActionType string
 
 const (
-	ActionInfo      ActionType = "info"       // 被动获取信息，无需选人
-	ActionSelectOne ActionType = "select_one" // 选择 1 名玩家
-	ActionSelectTwo ActionType = "select_two" // 选择 2 名玩家
-	ActionNoAction  ActionType = "no_action"  // 本夜无需行动
+	ActionInfo          ActionType = "info"                // 被动获取信息，无需选人
+	ActionSelectOne     ActionType = "select_one"          // 选择 1 名存活玩家
+	ActionSelectTwo     ActionType = "select_two"          // 选择 2 名存活玩家
+	ActionSelectThree   ActionType = "select_three"        // 选择 3 名存活玩家（蓄力后的珀）
+	ActionSelectDead    ActionType = "select_dead"         // 选择 1 名死亡玩家（教授）
+	ActionSelectRole    ActionType = "select_role"         // 选择 1 个角色（侍臣）
+	ActionSelectOneRole ActionType = "select_one_and_role" // 选择 1 名玩家并猜测其角色（赌徒）
+	ActionNoAction      ActionType = "no_action"           // 本夜无需行动
 )
 
 // Role represents a game role with all its properties.
@@ -124,7 +128,9 @@ var TroubleBrewingDistributions = []PlayerDistribution{
 var roleMap map[string]*Role
 
 func init() {
-	roleMap = make(map[string]*Role)
+	if roleMap == nil {
+		roleMap = make(map[string]*Role)
+	}
 	for i := range TroubleBrewingRoles {
 		roleMap[TroubleBrewingRoles[i].ID] = &TroubleBrewingRoles[i]
 	}

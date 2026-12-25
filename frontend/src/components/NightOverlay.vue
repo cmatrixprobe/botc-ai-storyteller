@@ -195,6 +195,7 @@ export default {
      * Covers: role_reveal, sleeping, woken, selecting, waiting, result.
      */
     showOverlay() {
+      if (this.$store.state.isDM) return false;
       return this.isActive && this.step !== 'selecting';
     },
     myRoleName() {

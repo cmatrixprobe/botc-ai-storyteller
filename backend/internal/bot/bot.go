@@ -140,7 +140,33 @@ func (b *Bot) OnEvent(ctx context.Context, ev types.Event) {
 		b.knownPlayers[ev.ActorUserID] = knownPlayer{Alive: true}
 
 	case "player.left":
-		delete(b.knownPlayers, ev.ActorUserID)
+		leftUID := payload["user_id"]
+		if leftUID == "" {
+			leftUID = ev.ActorUserID
+		}
+		delete(b.knownPlayers, leftUID)
+
+	case "room.reset":
+		b.role = ""
+		b.trueRole = ""
+		b.team = ""
+		b.alive = true
+		b.hasGhostVote = true
+		b.demonID = ""
+		b.teammates = nil
+		b.bluffs = nil
+		b.phase = "lobby"
+		b.dayCount = 0
+		b.hasVoted = false
+		b.voteActive = false
+		b.voteRound++
+		b.lastNominator = ""
+		b.lastNominee = ""
+		b.lastVoteOrder = nil
+		for uid, kp := range b.knownPlayers {
+			kp.Alive = true
+			b.knownPlayers[uid] = kp
+		}
 
 	case "role.assigned":
 		if payload["user_id"] == b.userID {
@@ -262,7 +288,8 @@ func (b *Bot) handleNightActionPrompt(ctx context.Context, payload map[string]st
 	if roleID == "" {
 		roleID = b.role
 	}
-	chosenTargets := b.selectNightTargetsLocked(payload["action_type"], roleID)
+	actionType := payload["action_type"]
+	chosenTargets, chosenRole := b.selectNightTargetsAndRoleLocked(actionType, roleID)
 	b.mu.RUnlock()
 
 	if dispatcher == nil {
@@ -270,9 +297,13 @@ func (b *Bot) handleNightActionPrompt(ctx context.Context, payload map[string]st
 	}
 
 	targetsBytes, _ := json.Marshal(chosenTargets)
-	cmdPayload, _ := json.Marshal(map[string]string{
+	payloadMap := map[string]string{
 		"targets": string(targetsBytes),
-	})
+	}
+	if chosenRole != "" {
+		payloadMap["target_role"] = chosenRole
+	}
+	cmdPayload, _ := json.Marshal(payloadMap)
 	cmdID := fmt.Sprintf("bot-%s-ability-%d", b.userID, time.Now().UnixNano())
 	err := dispatcher.DispatchAsync(types.CommandEnvelope{
 		CommandID:      cmdID,
@@ -287,13 +318,37 @@ func (b *Bot) handleNightActionPrompt(ctx context.Context, payload map[string]st
 	}
 }
 
-func (b *Bot) selectNightTargetsLocked(actionType, roleID string) []string {
-	if actionType != "select_one" && actionType != "select_two" {
-		return []string{}
+func (b *Bot) selectNightTargetsAndRoleLocked(actionType, roleID string) ([]string, string) {
+	bmrRolePool := []string{
+		"grandmother", "sailor", "chambermaid", "exorcist", "innkeeper",
+		"gambler", "gossip", "courtier", "professor", "minstrel", "tealady",
+		"pacifist", "fool", "goon", "lunatic", "tinker", "moonchild",
+		"godfather", "devilsadvocate", "assassin", "mastermind",
+		"zombuul", "pukka", "shabaloth", "po",
+	}
+	snvGoodRolePool := []string{
+		"clockmaker", "dreamer", "snakecharmer", "mathematician", "flowergirl",
+		"towncrier", "oracle", "savant", "seamstress", "philosopher",
+		"artist", "juggler", "sage", "mutant", "sweetheart", "barber", "klutz",
 	}
 
-	// Build candidate list of alive players
-	var others, allAlive []string
+	if actionType == "select_role" {
+		if randomChance(50) {
+			return []string{}, ""
+		}
+		if roleID == "philosopher" {
+			return []string{}, snvGoodRolePool[randomInt(len(snvGoodRolePool))]
+		}
+		return []string{}, bmrRolePool[randomInt(len(bmrRolePool))]
+	}
+
+	if actionType != "select_one" && actionType != "select_two" &&
+		actionType != "select_three" && actionType != "select_dead" &&
+		actionType != "select_one_and_role" {
+		return []string{}, ""
+	}
+
+	var others, allAlive, allDead []string
 	evilSet := make(map[string]bool)
 	if b.demonID != "" {
 		evilSet[b.demonID] = true
@@ -303,6 +358,7 @@ func (b *Bot) selectNightTargetsLocked(actionType, roleID string) []string {
 	}
 	for uid, p := range b.knownPlayers {
 		if !p.Alive {
+			allDead = append(allDead, uid)
 			continue
 		}
 		allAlive = append(allAlive, uid)
@@ -311,37 +367,71 @@ func (b *Bot) selectNightTargetsLocked(actionType, roleID string) []string {
 		}
 	}
 
-	if actionType == "select_one" {
-		pool := others
-		// Imp & Poisoner prefer targeting non-teammates when available
-		if (roleID == "imp" || roleID == "poisoner") && len(evilSet) > 0 {
-			var goodTargets []string
-			for _, uid := range others {
-				if !evilSet[uid] {
-					goodTargets = append(goodTargets, uid)
-				}
-			}
-			if len(goodTargets) > 0 {
-				pool = goodTargets
-			}
+	if actionType == "select_dead" {
+		if len(allDead) == 0 {
+			return []string{}, ""
 		}
+		return []string{allDead[randomInt(len(allDead))]}, ""
+	}
+
+	if actionType == "select_one_and_role" {
+		if len(others) == 0 {
+			return []string{}, ""
+		}
+		if roleID == "cerenovus" || roleID == "pithag" {
+			return []string{others[randomInt(len(others))]}, snvGoodRolePool[randomInt(len(snvGoodRolePool))]
+		}
+		return []string{others[randomInt(len(others))]}, bmrRolePool[randomInt(len(bmrRolePool))]
+	}
+
+	pickN := func(pool []string, n int) []string {
 		if len(pool) == 0 {
 			return []string{}
 		}
-		return []string{pool[randomInt(len(pool))]}
+		cp := append([]string(nil), pool...)
+		for i := len(cp) - 1; i > 0; i-- {
+			j := randomInt(i + 1)
+			cp[i], cp[j] = cp[j], cp[i]
+		}
+		if n > len(cp) {
+			n = len(cp)
+		}
+		return cp[:n]
 	}
 
-	// select_two (e.g., Fortune Teller)
-	pool := allAlive
-	if len(pool) < 2 {
-		return []string{}
+	isEvilAttacker := roleID == "imp" || roleID == "poisoner" || roleID == "pukka" ||
+		roleID == "zombuul" || roleID == "shabaloth" || roleID == "po" || roleID == "assassin" || roleID == "godfather" ||
+		roleID == "fanggu" || roleID == "vigormortis" || roleID == "nodashii" || roleID == "vortox" || roleID == "witch"
+
+	pool := others
+	if isEvilAttacker && len(evilSet) > 0 {
+		var goodTargets []string
+		for _, uid := range others {
+			if !evilSet[uid] {
+				goodTargets = append(goodTargets, uid)
+			}
+		}
+		if len(goodTargets) > 0 {
+			pool = goodTargets
+		}
 	}
-	i1 := randomInt(len(pool))
-	i2 := randomInt(len(pool) - 1)
-	if i2 >= i1 {
-		i2++
+
+	switch actionType {
+	case "select_one":
+		// Po occasionally skips to charge for 3 attacks next night
+		if roleID == "po" && randomChance(30) {
+			return []string{}, ""
+		}
+		return pickN(pool, 1), ""
+	case "select_two":
+		if roleID == "fortuneteller" {
+			return pickN(allAlive, 2), ""
+		}
+		return pickN(pool, 2), ""
+	case "select_three":
+		return pickN(pool, 3), ""
 	}
-	return []string{pool[i1], pool[i2]}
+	return []string{}, ""
 }
 
 func (b *Bot) maybeChatAfterDelay(ctx context.Context) {

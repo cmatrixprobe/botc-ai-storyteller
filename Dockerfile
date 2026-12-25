@@ -44,11 +44,12 @@ WORKDIR /app
 COPY --from=backend-builder /out/agentdm /app/agentdm
 COPY --from=frontend-builder /app/frontend/dist /app/static
 
-RUN chown -R botc:botc /app
+RUN mkdir -p /app/data && chown -R botc:botc /app
 USER botc
 
 ENV HTTP_ADDR=":8080" \
     STATIC_DIR="/app/static" \
+    DATA_DIR="/app/data" \
     DB_DSN="memory" \
     RABBITMQ_URL="" \
     QDRANT_HOST="" \

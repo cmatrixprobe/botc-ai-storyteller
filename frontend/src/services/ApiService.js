@@ -25,6 +25,8 @@ const TOKEN_KEY = 'botc_token';
 const USER_ID_KEY = 'botc_user_id';
 const NICKNAME_KEY = 'botc_nickname';
 const PASSCODE_KEY = 'botc_passcode';
+const ROOM_SESSIONS_KEY = 'botc_room_sessions_v1';
+const SESSION_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 class ApiService {
   constructor() {
@@ -75,6 +77,158 @@ class ApiService {
     try {
       localStorage.setItem(PASSCODE_KEY, this._passcode);
     } catch (_e) { /* ignore storage errors */ }
+  }
+
+  _readRoomSessions() {
+    try {
+      const raw = localStorage.getItem(ROOM_SESSIONS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  _writeRoomSessions(map) {
+    try {
+      localStorage.setItem(ROOM_SESSIONS_KEY, JSON.stringify(map));
+    } catch (_e) { /* ignore storage errors */ }
+  }
+
+  saveRoomSession(roomId) {
+    const rid = String(roomId || '').trim();
+    if (!rid || !this._token || !this._userId) return;
+    const map = this._readRoomSessions();
+    const now = Date.now();
+    // Prune expired sessions
+    Object.keys(map).forEach(k => {
+      if (!map[k] || now - (map[k].savedAt || 0) > SESSION_MAX_AGE_MS) {
+        delete map[k];
+      }
+    });
+    map[rid] = {
+      roomId: rid,
+      token: this._token,
+      userId: this._userId,
+      savedAt: now
+    };
+    this._writeRoomSessions(map);
+  }
+
+  getSavedRoomSession(roomId) {
+    const rid = String(roomId || '').trim();
+    if (!rid) return null;
+    const map = this._readRoomSessions();
+    const rec = map[rid];
+    if (!rec || !rec.token || !rec.userId) return null;
+    if (Date.now() - (rec.savedAt || 0) > SESSION_MAX_AGE_MS) {
+      delete map[rid];
+      this._writeRoomSessions(map);
+      return null;
+    }
+    return rec;
+  }
+
+  getLatestSavedRoomSession() {
+    const map = this._readRoomSessions();
+    const now = Date.now();
+    let best = null;
+    Object.values(map).forEach(rec => {
+      if (!rec || !rec.roomId || !rec.token || !rec.userId) return;
+      if (now - (rec.savedAt || 0) > SESSION_MAX_AGE_MS) return;
+      if (!best || rec.savedAt > best.savedAt) {
+        best = rec;
+      }
+    });
+    return best;
+  }
+
+  clearRoomSession(roomId) {
+    const rid = String(roomId || '').trim();
+    if (!rid) return;
+    const map = this._readRoomSessions();
+    if (map[rid]) {
+      delete map[rid];
+      this._writeRoomSessions(map);
+    }
+  }
+
+  adoptSession({ token, userId }) {
+    if (!token || !userId) return;
+    this._token = token;
+    this._userId = userId;
+    sessionStorage.setItem(TOKEN_KEY, this._token);
+    sessionStorage.setItem(USER_ID_KEY, this._userId);
+  }
+
+  /**
+   * When a freshly opened tab (e.g. mobile Safari killed background tab) opens an active
+   * room link, check if this device already holds a seat in that in-progress game and
+   * automatically restore the original token/userId.
+   * Leaves lobby multi-tab testing unaffected (in lobby, a fresh tab gets a new identity).
+   */
+  async tryRestoreInGameSession(roomId) {
+    if (this._token) return false;
+    const saved = this.getSavedRoomSession(roomId);
+    if (!saved) return false;
+    try {
+      const resp = await fetch(`${API_BASE}/v1/rooms/${encodeURIComponent(saved.roomId)}/state`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${saved.token}`
+        }
+      });
+      if (!resp.ok) {
+        if (resp.status === 404 || resp.status === 401) {
+          this.clearRoomSession(saved.roomId);
+        }
+        return false;
+      }
+      const st = await resp.json();
+      if (st && st.phase && st.phase !== 'lobby' && st.players && st.players[saved.userId]) {
+        this.adoptSession(saved);
+        return true;
+      }
+    } catch (_e) { /* ignore network errors */ }
+    return false;
+  }
+
+  /**
+   * Check whether this device has a live, recoverable room session for the HomeScreen quick-rejoin button.
+   */
+  async checkSavedRoomRecoverable() {
+    const saved = this.getLatestSavedRoomSession();
+    if (!saved) return null;
+    try {
+      const resp = await fetch(`${API_BASE}/v1/rooms/${encodeURIComponent(saved.roomId)}/state`, {
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${saved.token}`
+        }
+      });
+      if (!resp.ok) {
+        if (resp.status === 404 || resp.status === 401) {
+          this.clearRoomSession(saved.roomId);
+        }
+        return null;
+      }
+      const st = await resp.json();
+      const me = st && st.players && st.players[saved.userId];
+      if (!me) {
+        this.clearRoomSession(saved.roomId);
+        return null;
+      }
+      return {
+        ...saved,
+        phase: st.phase || 'lobby',
+        edition: st.edition || 'tb',
+        seatNumber: me.seat_number || 0,
+        isDM: !!me.is_dm
+      };
+    } catch (_e) {
+      return null;
+    }
   }
 
   async getAccessStatus() {
@@ -229,6 +383,33 @@ class ApiService {
   async getLanInfo() {
     const response = await fetch(`${API_BASE}/v1/lan-info`);
     if (!response.ok) return { primary_ip: '', lan_ips: [] };
+    return response.json();
+  }
+
+  /**
+   * Fetch server-side persistent match history & player win-rate leaderboard.
+   * Backend: GET /v1/stats/history?nickname=...&edition=...&limit=...
+   */
+  async getStatsHistory({ nickname = '', edition = '', limit = 100 } = {}) {
+    const params = new URLSearchParams();
+    if (nickname) params.set('nickname', nickname);
+    if (edition) params.set('edition', edition);
+    if (limit) params.set('limit', String(limit));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const headers = {};
+    if (this._passcode) {
+      headers['X-Access-Passcode'] = this._passcode;
+    }
+    if (this._token) {
+      headers['Authorization'] = `Bearer ${this._token}`;
+    }
+    const response = await fetch(`${API_BASE}/v1/stats/history${qs}`, { headers });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      const err = new Error(text.trim() || `获取历史战绩失败 (${response.status})`);
+      err.status = response.status;
+      throw err;
+    }
     return response.json();
   }
 

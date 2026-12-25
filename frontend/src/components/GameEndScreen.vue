@@ -15,14 +15,29 @@
           <p class="game-end__reason" v-if="winReason">{{ winReason }}</p>
         </div>
         <div class="game-end__actions">
-          <button class="button townsfolk" @click="backToLobby">
-            {{ $t('game.backToLobby') }}
+          <button class="button" @click="showStats = true">
+            历史战绩
+          </button>
+          <button
+            v-if="canRematch"
+            class="button townsfolk"
+            :class="{ disabled: resetting }"
+            :disabled="resetting"
+            @click="rematchToLobby"
+          >
+            {{ resetting ? '正在重置大厅...' : '再来一局（全员回大厅）' }}
           </button>
           <button class="button" @click="backToHome">
             {{ $t('game.newGame') }}
           </button>
         </div>
       </div>
+
+      <p v-if="!canRematch" class="game-end__wait-hint">
+        等待房主或说书人点击「再来一局」后，将自动全员返回同一房间大厅。
+      </p>
+
+      <StatsModal v-if="showStats" :defaultNickname="myNickname" @close="showStats = false" />
 
       <!-- Post-Game Review Workbench -->
       <div v-if="loadingReview" class="game-end__loading">
@@ -54,20 +69,29 @@
 import { mapState } from "vuex";
 import apiService from "../services/ApiService";
 import ReviewPanel from "./ReviewPanel";
+import StatsModal from "./StatsModal";
 
 export default {
   name: "GameEndScreen",
-  components: { ReviewPanel },
+  components: { ReviewPanel, StatsModal },
   data() {
     return {
       loadingReview: false,
       reviewError: "",
-      reviewReport: null
+      reviewReport: null,
+      showStats: false,
+      resetting: false
     };
   },
   computed: {
-    ...mapState(["roomId"]),
-    ...mapState("game", ["winner", "winReason", "recap"])
+    ...mapState(["roomId", "isRoomOwner", "isDM"]),
+    ...mapState("game", ["winner", "winReason", "recap"]),
+    canRematch() {
+      return !!(this.isRoomOwner || this.isDM);
+    },
+    myNickname() {
+      return apiService.displayName || "";
+    }
   },
   mounted() {
     this.loadReview();
@@ -92,11 +116,16 @@ export default {
         this.loadingReview = false;
       }
     },
-    backToLobby() {
-      this.$store.commit("game/reset");
-      this.$store.commit("ui/setScreen", "lobby");
+    rematchToLobby() {
+      if (this.resetting) return;
+      this.resetting = true;
+      this.$store.dispatch("resetRoomForRematch");
+      setTimeout(() => { this.resetting = false; }, 5000);
     },
     backToHome() {
+      if (this.roomId) {
+        apiService.clearRoomSession(this.roomId);
+      }
       this.$store.dispatch("resetAll");
     }
   }
@@ -168,6 +197,13 @@ export default {
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
+  }
+
+  &__wait-hint {
+    margin: -8px 0 0;
+    font-size: 0.78rem;
+    opacity: 0.6;
+    text-align: center;
   }
 
   &__loading,

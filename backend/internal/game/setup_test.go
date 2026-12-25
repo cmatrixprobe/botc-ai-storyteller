@@ -68,7 +68,43 @@ func TestDrunkPerceivedRoleExcludesInPlayTownsfolk(t *testing.T) {
 }
 
 func TestNormalizeEditionRejectsUnsupportedEdition(t *testing.T) {
-	if _, err := NormalizeEdition("bmr"); err == nil {
+	if _, err := NormalizeEdition("unknown_custom"); err == nil {
 		t.Fatal("expected unsupported edition to be rejected")
+	}
+	if ed, err := NormalizeEdition("bmr"); err != nil || ed != EditionBadMoonRising {
+		t.Fatalf("expected bmr edition to be supported, got ed=%q err=%v", ed, err)
+	}
+	if ed, err := NormalizeEdition("snv"); err != nil || ed != EditionSectsAndViolet {
+		t.Fatalf("expected snv edition to be supported, got ed=%q err=%v", ed, err)
+	}
+}
+
+func TestBMRSetupAssignsLunaticPerceivedDemonAndGrandchild(t *testing.T) {
+	agent := NewSetupAgent(SetupConfig{
+		Edition:     "bmr",
+		PlayerCount: 6,
+		CustomRoles: []string{"pukka", "godfather", "lunatic", "grandmother", "sailor", "chambermaid"},
+	})
+	res, err := agent.GenerateAssignments(
+		[]string{"u1", "u2", "u3", "u4", "u5", "u6"},
+		[]int{1, 2, 3, 4, 5, 6},
+	)
+	if err != nil {
+		t.Fatalf("BMR GenerateAssignments failed: %v", err)
+	}
+	if res.GrandchildID == "" {
+		t.Fatal("expected Grandmother GrandchildID to be assigned")
+	}
+	foundLunatic := false
+	for _, a := range res.Assignments {
+		if a.TrueRole == "lunatic" {
+			foundLunatic = true
+			if a.PerceivedRole != "pukka" {
+				t.Fatalf("expected Lunatic to perceive in-play demon pukka, got %q", a.PerceivedRole)
+			}
+		}
+	}
+	if !foundLunatic {
+		t.Fatal("expected lunatic in assignments")
 	}
 }

@@ -45,10 +45,14 @@ const mutations = {
     state.targets = targets;
   },
   selectTarget(state, target) {
-    if (state.actionType === 'select_one') {
+    if (state.actionType === 'select_one' || state.actionType === 'select_dead' || state.actionType === 'select_one_and_role') {
       state.selectedTargets = [target];
     } else if (state.actionType === 'select_two') {
       if (state.selectedTargets.length < 2) {
+        state.selectedTargets.push(target);
+      }
+    } else if (state.actionType === 'select_three') {
+      if (state.selectedTargets.length < 3) {
         state.selectedTargets.push(target);
       }
     }
@@ -156,9 +160,12 @@ const mutations = {
 
 const getters = {
   canSubmit: state => {
-    if (state.actionType === 'passive' || state.actionType === 'info') return true;
-    if (state.actionType === 'select_one') return state.selectedTargets.length === 1;
+    if (state.actionType === 'passive' || state.actionType === 'info' || state.actionType === 'select_role') return true;
+    if (state.actionType === 'select_one' || state.actionType === 'select_dead' || state.actionType === 'select_one_and_role') {
+      return state.selectedTargets.length === 1;
+    }
     if (state.actionType === 'select_two') return state.selectedTargets.length === 2;
+    if (state.actionType === 'select_three') return state.selectedTargets.length === 3;
     return false;
   },
   isActive: state => state.step !== 'idle' && state.step !== 'done',

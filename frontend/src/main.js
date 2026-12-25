@@ -28,6 +28,7 @@ const faIcons = [
   "Moon",
   "PlusCircle",
   "Question",
+  "Redo",
   "Skull",
   "Spinner",
   "Times",

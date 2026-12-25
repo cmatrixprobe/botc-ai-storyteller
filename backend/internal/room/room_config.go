@@ -6,10 +6,12 @@ package room
 
 import (
 	"context"
+	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/observability"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/store"
@@ -22,6 +24,9 @@ type BotEventNotifier interface {
 	OnEvent(ctx context.Context, roomID string, ev types.Event)
 }
 
+// GameEndedHook is invoked synchronously when a game.ended event is persisted.
+type GameEndedHook func(roomID string, endSeq int64, st engine.State, finishedAt time.Time)
+
 // RoomDeps holds shared dependencies for creating RoomActors.
 type RoomDeps struct {
 	Store            *store.Store
@@ -32,4 +37,5 @@ type RoomDeps struct {
 	Composer         game.Composer
 	Judge            game.StorytellerJudge
 	BotNotifier      BotEventNotifier
+	OnGameEnded      GameEndedHook
 }
