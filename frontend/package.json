@@ -1,0 +1,49 @@
+{
+  "name": "botc-auto-dm-frontend",
+  "version": "1.0.0",
+  "description": "Blood on the Clocktower - Auto DM Frontend (based on townsquare)",
+  "author": "Original: Steffen Baumgart, Modified for Auto-DM",
+  "scripts": {
+    "serve": "vue-cli-service serve",
+    "dev": "vue-cli-service serve",
+    "build": "vue-cli-service build ./src/main.js",
+    "lint": "vue-cli-service lint",
+    "lint-ci": "vue-cli-service lint --no-fix --max-warnings=0",
+    "e2e:room-flow": "node ./scripts/e2e_room_flow.cjs"
+  },
+  "main": "App.vue",
+  "dependencies": {
+    "@fortawesome/fontawesome-svg-core": "^1.2.32",
+    "@fortawesome/free-solid-svg-icons": "^5.15.1",
+    "@fortawesome/vue-fontawesome": "^0.1.10",
+    "@vue/cli-service": "^5.0.8",
+    "qrcode": "^1.5.4",
+    "sass": "^1.30.0",
+    "sass-loader": "^8.0.2",
+    "vue": "^2.6.12",
+    "vue-i18n": "^8.28.2",
+    "vue-template-compiler": "^2.7.15",
+    "vuex": "^3.6.0",
+    "ws": "^7.4.6"
+  },
+  "devDependencies": {
+    "@vue/cli-plugin-eslint": "^5.0.8",
+    "@vue/eslint-config-prettier": "^8.0.0",
+    "eslint": "^8.53.0",
+    "eslint-plugin-prettier": "^5.0.1",
+    "eslint-plugin-vue": "^9.18.1",
+    "playwright": "^1.58.2",
+    "prettier": "^3.0.3"
+  },
+  "keywords": [
+    "botc",
+    "townsquare",
+    "vue",
+    "scss"
+  ],
+  "license": "GPL-3.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com//bra1n/townsquare.git"
+  }
+}

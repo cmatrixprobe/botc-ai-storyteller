@@ -1,0 +1,167 @@
+/*** Media queries ***/
+
+// Desktop (≥1200px) — 3-column layout
+@media screen and (min-width: 1200px) {
+  html, body {
+    font-size: 1.2em;
+  }
+
+  // Hide bottom nav on desktop
+  .bottom-nav {
+    display: none !important;
+  }
+
+  // Remove bottom padding since no bottom nav
+  .app-content {
+    padding-bottom: 0 !important;
+  }
+
+  // Game screen: 3-column layout
+  .game-screen {
+    flex-direction: row !important;
+    height: 100%;
+  }
+
+  .game-screen__sidebar {
+    width: 240px;
+    flex-shrink: 0;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .game-screen__center {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .game-screen__right {
+    width: 360px;
+    flex-shrink: 0;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .game-screen__right-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 8px 12px;
+    flex-shrink: 0;
+  }
+
+  .game-screen__right-tab {
+    padding: 6px 14px;
+    border: none;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 0.7rem;
+    cursor: pointer;
+    transition: all 200ms;
+
+    &.active {
+      background: rgba(255, 255, 255, 0.2);
+      color: white;
+    }
+  }
+
+  .game-screen__right-content {
+    flex: 1;
+    overflow: hidden;
+  }
+}
+
+// Tablet (768-1199px) — 2-column layout
+@media screen and (min-width: 768px) and (max-width: 1199.98px) {
+  html, body {
+    font-size: 1.1em;
+  }
+
+  // Game screen: 2-column layout
+  .game-screen {
+    flex-direction: row !important;
+    height: 100%;
+  }
+
+  .game-screen__center {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .game-screen__right {
+    width: 320px;
+    flex-shrink: 0;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .game-screen__right-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 8px 12px;
+    flex-shrink: 0;
+  }
+
+  .game-screen__right-tab {
+    padding: 6px 12px;
+    border: none;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 0.7rem;
+    cursor: pointer;
+    transition: all 200ms;
+
+    &.active {
+      background: rgba(255, 255, 255, 0.2);
+      color: white;
+    }
+  }
+
+  .game-screen__right-content {
+    flex: 1;
+    overflow: hidden;
+  }
+
+  // Sidebar hidden on tablet
+  .game-screen__sidebar {
+    display: none;
+  }
+}
+
+// Mobile (< 768px) — single column with bottom nav
+@media screen and (max-width: 767.98px) {
+  html, body {
+    font-size: 0.9em;
+  }
+
+  // Desktop-only elements hidden
+  .game-screen__sidebar,
+  .game-screen__right-tabs {
+    display: none;
+  }
+
+  // Player touch target minimum
+  .player-node {
+    min-width: 48px;
+    min-height: 48px;
+  }
+}
+
+// Small phones
+@media screen and (max-width: 575.98px) {
+  html, body {
+    font-size: 0.8em;
+  }
+}
+
+// Touch devices
+@media (hover: none) {
+  // Larger touch targets
+  .player-node {
+    min-width: 48px;
+    min-height: 48px;
+  }
+}

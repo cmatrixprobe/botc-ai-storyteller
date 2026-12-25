@@ -1,0 +1,57 @@
+# ==============================================================================
+# 血染钟楼 AI 说书人 — NAS 单容器公网部署配置
+# 使用方式：
+#   1. cp .env.nas.example .env.nas && 编辑填入你的配置（JWT_SECRET / ACCESS_PASSCODE / API Key）
+#   2. docker compose -f docker-compose.nas.yml up -d --build
+#   3. 在 NAS 反代（群晖/Lucky/NPM/Caddy）中将公网域名指向本机 18080 端口（务必开启 WebSocket）
+# ==============================================================================
+services:
+  botc-ai-storyteller:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: botc-ai-storyteller:latest
+    container_name: botc-ai-storyteller
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-18080}:8080"
+    env_file:
+      - .env.nas
+    environment:
+      HTTP_ADDR: ":8080"
+      STATIC_DIR: "/app/static"
+      DB_DSN: "${DB_DSN:-memory}"
+      RABBITMQ_URL: ""
+      QDRANT_HOST: ""
+      TRACE_STDOUT: "false"
+      TZ: "Asia/Shanghai"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health | grep -q ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # 可选：如果需要 NAS 重启后依然保留历史对局与复盘，取消下方注释，
+  # 并在 .env.nas 中设置 MySQL 连接串 DB_DSN（使用自定义密码）
+  # ---------------------------------------------------------------------------
+  # botc-mysql:
+  #   image: mysql:8.0
+  #   container_name: botc-mysql
+  #   restart: unless-stopped
+  #   environment:
+  #     MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD}"
+  #     MYSQL_DATABASE: agentdm
+  #     MYSQL_USER: botc
+  #     MYSQL_PASSWORD: "${MYSQL_PASSWORD}"
+  #   volumes:
+  #     - ./backend/db/migrations:/docker-entrypoint-initdb.d:ro
+  #     - botc_mysql_data:/var/lib/mysql
+  #
+  # volumes:
+  #   botc_mysql_data:

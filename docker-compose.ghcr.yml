@@ -1,0 +1,36 @@
+# ==============================================================================
+# 血染钟楼 AI 说书人 — NAS 零编译极简部署（直接拉取 GitHub Actions 构建的 GHCR 镜像）
+# NAS 上只需本文件 + .env.nas（无需上传源码，无需在 NAS 上编译 Node/Go）
+#
+# 使用方式：
+#   1. 在 .env.nas 中设置 BOTC_IMAGE=ghcr.io/<你的GitHub用户名小写>/<仓库名小写>:latest
+#   2. docker compose -f docker-compose.ghcr.yml pull
+#   3. docker compose -f docker-compose.ghcr.yml up -d
+# ==============================================================================
+services:
+  botc-ai-storyteller:
+    image: ${BOTC_IMAGE:-ghcr.io/cmatrixprobe/botc-ai-storyteller:latest}
+    container_name: botc-ai-storyteller
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-18080}:8080"
+    env_file:
+      - .env.nas
+    environment:
+      HTTP_ADDR: ":8080"
+      STATIC_DIR: "/app/static"
+      DB_DSN: "${DB_DSN:-memory}"
+      RABBITMQ_URL: ""
+      QDRANT_HOST: ""
+      TRACE_STDOUT: "false"
+      TZ: "Asia/Shanghai"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health | grep -q ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

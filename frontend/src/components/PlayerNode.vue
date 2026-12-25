@@ -1,0 +1,386 @@
+<!-- PlayerNode 单个玩家令牌：角色图标、死亡阴影、提名脉冲
+  [OUT] PlayerCircle.vue（圆圈子组件）
+  [POS] 玩家在城镇广场上的视觉表示 -->
+<template>
+  <div
+    class="player-node"
+    :class="nodeClasses"
+    :style="nodeStyle"
+    role="button"
+    :tabindex="0"
+    :aria-label="$t('square.seat', { n: player.seatIndex }) + (player.isMe ? ' (' + $t('square.me') + ')' : '') + (!player.isAlive ? ' (' + $t('square.ghost') + ')' : '')"
+    @click="handleClick"
+    @keydown.enter="handleClick"
+    @touchstart.passive="onTouchStart"
+    @touchend.passive="onTouchEnd"
+  >
+    <!-- Token circle -->
+    <div class="player-node__token">
+      <!-- Role icon (only self or annotated) -->
+      <img
+        v-if="showRoleIcon"
+        class="player-node__icon"
+        :src="roleIconSrc"
+        :alt="roleLabel"
+      />
+      <!-- Unknown marker -->
+      <span v-else class="player-node__unknown">?</span>
+
+      <!-- Death shroud -->
+      <img
+        v-if="!player.isAlive"
+        class="player-node__shroud"
+        src="../assets/shroud.png"
+        alt="dead"
+      />
+
+      <!-- Ghost vote indicator -->
+      <span
+        v-if="!player.isAlive && player.hasGhostVote"
+        class="player-node__ghost-vote"
+        :title="$t('square.ghostVote')"
+      >&#x1F44B;</span>
+    </div>
+
+    <!-- Seat label + player nickname -->
+    <span class="player-node__seat">
+      {{ isMe ? $t('square.me') : '' }}
+      {{ $t('square.seat', { n: player.seatIndex }) }}
+      <template v-if="displayNickname">·{{ displayNickname }}</template>
+    </span>
+
+    <!-- Evil teammate indicator (only visible to fellow Evil players) -->
+    <span
+      v-if="evilTeammateTag"
+      class="player-node__evil-tag"
+      :class="'is-' + evilTeammateKind"
+    >{{ evilTeammateTag }}</span>
+
+    <!-- Annotation note indicator -->
+    <span
+      v-if="hasNote"
+      class="player-node__note-dot"
+      :title="annotation.note"
+    ></span>
+
+    <!-- Nomination pulse -->
+    <div
+      v-if="isNominated"
+      class="player-node__nomination-pulse"
+    ></div>
+  </div>
+</template>
+
+<script>
+import { mapState, mapGetters } from "vuex";
+
+export default {
+  name: "PlayerNode",
+  props: {
+    player: { type: Object, required: true },
+    angle: { type: Number, default: 0 }, // angle in degrees for circle positioning
+    radius: { type: Number, default: 120 } // circle radius in px
+  },
+  data() {
+    return {
+      touchTimer: null
+    };
+  },
+  computed: {
+    ...mapState("players", ["myRole"]),
+    ...mapState("night", ["step", "targets", "selectedTargets", "teamRecognition"]),
+    ...mapGetters("annotations", ["forSeat"]),
+    ...mapGetters("vote", ["isNominated"]),
+    isMe() {
+      return this.player.isMe;
+    },
+    displayNickname() {
+      const n = (this.player.name || '').trim();
+      if (!n || n === 'Player' || n === `玩家${this.player.seatIndex}`) return '';
+      return n.length > 6 ? n.slice(0, 6) + '…' : n;
+    },
+    evilTeammateKind() {
+      if (this.isMe || !this.myRole || this.myRole.team !== 'evil' || !this.teamRecognition) return '';
+      if (this.teamRecognition.demonId && this.player.id === this.teamRecognition.demonId) return 'demon';
+      if (Array.isArray(this.teamRecognition.minionIds) && this.teamRecognition.minionIds.includes(this.player.id)) return 'minion';
+      return '';
+    },
+    evilTeammateTag() {
+      if (this.evilTeammateKind === 'demon') return '恶魔队友';
+      if (this.evilTeammateKind === 'minion') return '爪牙队友';
+      return '';
+    },
+    annotation() {
+      return this.forSeat(this.player.seatIndex);
+    },
+    hasNote() {
+      return this.annotation && this.annotation.note;
+    },
+    showRoleIcon() {
+      if (this.isMe && this.myRole) return true;
+      if (this.annotation && this.annotation.guessedRoleId) return true;
+      if (this.evilTeammateKind === 'demon') return true;
+      return false;
+    },
+    roleIconSrc() {
+      if (this.isMe && this.myRole) {
+        try {
+          return require(`../assets/icons/${this.myRole.roleId}.png`);
+        } catch (e) {
+          return '';
+        }
+      }
+      if (this.annotation && this.annotation.guessedRoleId) {
+        try {
+          return require(`../assets/icons/${this.annotation.guessedRoleId}.png`);
+        } catch (e) {
+          return '';
+        }
+      }
+      if (this.evilTeammateKind === 'demon') {
+        try {
+          return require(`../assets/icons/imp.png`);
+        } catch (e) {
+          return '';
+        }
+      }
+      return '';
+    },
+    roleLabel() {
+      if (this.isMe && this.myRole) {
+        const key = 'roles.' + this.myRole.roleId;
+        return this.$te(key) ? this.$t(key) : this.myRole.roleName;
+      }
+      if (this.annotation && this.annotation.guessedRoleId) {
+        const key = 'roles.' + this.annotation.guessedRoleId;
+        return this.$te(key) ? this.$t(key) : this.annotation.guessedRoleId;
+      }
+      if (this.evilTeammateKind === 'demon') return '小恶魔';
+      return '?';
+    },
+    teamColor() {
+      if (this.isMe && this.myRole) return this.myRole.team;
+      if (this.evilTeammateKind) return this.evilTeammateKind;
+      if (this.annotation && this.annotation.guessedTeam) return this.annotation.guessedTeam;
+      return '';
+    },
+    isAnnotated() {
+      return !this.isMe && this.annotation && (this.annotation.guessedRoleId || this.annotation.guessedTeam);
+    },
+    isNightSelectable() {
+      if (this.step !== 'selecting' || !Array.isArray(this.targets)) return false;
+      return this.targets.some(target => target && target.seatIndex === this.player.seatIndex);
+    },
+    isNightSelected() {
+      if (this.step !== 'selecting' || !Array.isArray(this.selectedTargets)) return false;
+      return this.selectedTargets.some(target => target && target.seatIndex === this.player.seatIndex);
+    },
+    nodeClasses() {
+      return {
+        'is-me': this.isMe,
+        'is-dead': !this.player.isAlive,
+        'is-annotated': this.isAnnotated,
+        'is-nominated': this.isNominated(this.player.seatIndex),
+        'is-night-selectable': this.isNightSelectable,
+        'is-night-selected': this.isNightSelected,
+        [`team-${this.teamColor}`]: !!this.teamColor
+      };
+    },
+    nodeStyle() {
+      // Position on circle using angle and radius
+      const rad = (this.angle - 90) * (Math.PI / 180);
+      const x = Math.cos(rad) * this.radius;
+      const y = Math.sin(rad) * this.radius;
+      return {
+        transform: `translate(${x}px, ${y}px)`
+      };
+    }
+  },
+  methods: {
+    handleClick() {
+      this.$emit("click", this.player);
+    },
+    onTouchStart() {
+      this.touchTimer = setTimeout(() => {
+        this.$emit("longpress", this.player);
+      }, 500);
+    },
+    onTouchEnd() {
+      clearTimeout(this.touchTimer);
+    }
+  }
+};
+</script>
+
+<style lang="scss" scoped>
+@import "../vars";
+
+.player-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  transition: transform 0.5s ease;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+
+  &__token {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.6);
+    border: 3px solid rgba(255, 255, 255, 0.2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    transition: all 200ms;
+  }
+
+  &__icon {
+    width: 80%;
+    height: 80%;
+    object-fit: contain;
+    pointer-events: none;
+  }
+
+  &__unknown {
+    font-size: 1.4rem;
+    opacity: 0.3;
+    font-weight: bold;
+  }
+
+  &__evil-tag {
+    margin-top: 2px;
+    font-size: 0.62rem;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+
+    &.is-demon {
+      background: rgba($demon, 0.85);
+      color: #fff;
+    }
+    &.is-minion {
+      background: rgba($minion, 0.85);
+      color: #fff;
+    }
+  }
+
+  &__shroud {
+    position: absolute;
+    width: 36px;
+    height: auto;
+    top: -4px;
+    opacity: 0.8;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  &__ghost-vote {
+    position: absolute;
+    bottom: -2px;
+    right: -2px;
+    font-size: 0.7rem;
+    z-index: 3;
+  }
+
+  &__seat {
+    margin-top: 4px;
+    font-size: 0.55rem;
+    opacity: 0.7;
+    white-space: nowrap;
+    text-align: center;
+    line-height: 1.1;
+  }
+
+  &__note-dot {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: $fabled;
+    z-index: 3;
+  }
+
+  &__nomination-pulse {
+    position: absolute;
+    top: -3px;
+    left: -3px;
+    right: -3px;
+    bottom: -3px;
+    border-radius: 50%;
+    border: 3px solid $demon;
+    animation: nomination-pulse 1s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  // States
+  &.is-me .player-node__token {
+    border-width: 3px;
+    border-style: solid;
+  }
+
+  &.is-annotated .player-node__token {
+    border-width: 3px;
+    border-style: dashed;
+    opacity: 0.85;
+  }
+
+  &.is-dead {
+    opacity: 0.5;
+    .player-node__token {
+      filter: grayscale(50%);
+    }
+  }
+
+  &.is-nominated .player-node__token {
+    border-color: $demon;
+  }
+
+  &.is-night-selectable .player-node__token {
+    border-color: rgba($townsfolk, 0.95);
+    box-shadow:
+      0 0 0 2px rgba($townsfolk, 0.25),
+      0 0 12px rgba($townsfolk, 0.9),
+      0 0 20px rgba($townsfolk, 0.45);
+    animation: target-glow 1.1s ease-in-out infinite;
+  }
+
+  &.is-night-selected .player-node__token {
+    border-color: $fabled;
+    box-shadow:
+      0 0 0 2px rgba($fabled, 0.35),
+      0 0 14px rgba($fabled, 0.95),
+      0 0 24px rgba($fabled, 0.6);
+    animation: none;
+  }
+
+  // Team colors
+  &.team-townsfolk .player-node__token { border-color: $townsfolk; }
+  &.team-outsider .player-node__token { border-color: $outsider; }
+  &.team-minion .player-node__token { border-color: $minion; }
+  &.team-demon .player-node__token { border-color: $demon; }
+  &.team-traveler .player-node__token { border-color: $traveler; }
+
+  &:active {
+    .player-node__token {
+      transform: scale(0.9);
+    }
+  }
+}
+
+@keyframes nomination-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(1.1); }
+}
+
+@keyframes target-glow {
+  0%, 100% { box-shadow: 0 0 0 2px rgba($townsfolk, 0.2), 0 0 10px rgba($townsfolk, 0.72), 0 0 18px rgba($townsfolk, 0.38); }
+  50% { box-shadow: 0 0 0 2px rgba($townsfolk, 0.38), 0 0 16px rgba($townsfolk, 1), 0 0 28px rgba($townsfolk, 0.68); }
+}
+</style>

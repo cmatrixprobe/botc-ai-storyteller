@@ -1,0 +1,167 @@
+// WebSocket 状态同步：REST 拉取完整房间状态后同步到 Vuex
+//
+// [IN]  websocket.js（WebSocketManager 调用）
+// [OUT] store modules（通过 store.commit 更新状态）
+// [POS] 初次连接或重连后同步完整游戏状态
+import apiService from "../../services/ApiService";
+
+/**
+ * Sync full room state from REST API response into Vuex store.
+ * @param {object} state - Backend room state object
+ * @param {object} store - Vuex store instance
+ */
+export function syncRoomState(state, store) {
+  if (!state) return;
+
+  if (typeof state.owner_id === 'string') {
+    store.commit('setIsRoomOwner', state.owner_id === apiService.userId);
+  }
+
+  if (state.players) {
+    syncPlayers(state.players, store);
+  }
+
+  if (state.phase) {
+    store.commit('game/setPhase', state.phase);
+    if (state.phase === 'lobby') {
+      store.commit('ui/setScreen', 'lobby');
+    } else if (state.phase === 'ended') {
+      store.commit('ui/setScreen', 'end');
+      if (state.winner) store.commit('game/setWinner', state.winner);
+      if (state.win_reason) store.commit('game/setWinReason', state.win_reason);
+      if (state.game_recap) store.commit('game/setRecap', state.game_recap);
+    } else {
+      store.commit('ui/setScreen', 'game');
+    }
+  }
+
+  if (state.day_count !== undefined) {
+    store.commit('game/setDayCount', state.day_count);
+  }
+  if (state.edition) {
+    store.commit('setEdition', state.edition);
+  }
+  if (state.max_players) {
+    store.commit('setSeatCount', state.max_players);
+  }
+  if (state.phase_ends_at !== undefined) {
+    store.commit('game/setPhaseDeadline', state.phase_ends_at || 0);
+  }
+
+  syncVoteState(state, store);
+  syncOwnRole(state.players, store);
+  syncEvilTeamInfo(state, store);
+}
+
+function syncEvilTeamInfo(state, store) {
+  const me = state.players && state.players[apiService.userId];
+  if (!me || me.team !== 'evil') return;
+  if (state.demon_id || (Array.isArray(state.minion_ids) && state.minion_ids.length > 0)) {
+    store.commit('night/setTeamRecognition', {
+      team: 'evil',
+      demonId: state.demon_id || '',
+      minionIds: Array.isArray(state.minion_ids) ? state.minion_ids : [],
+      bluffs: Array.isArray(state.bluff_roles) ? state.bluff_roles : []
+    });
+  }
+  if (Array.isArray(state.bluff_roles) && state.bluff_roles.length > 0) {
+    store.commit('players/setBluffs', state.bluff_roles);
+  }
+}
+
+function syncPlayers(playersMap, store) {
+  const playersList = [];
+  const entries = typeof playersMap === 'object' && !Array.isArray(playersMap)
+    ? Object.entries(playersMap) : [];
+
+  let mySeatIndex = -1;
+  entries.forEach(([userId, p]) => {
+    const seatIndex = p.seat_number || 0;
+    const isMe = userId === apiService.userId;
+    playersList.push({
+      id: userId,
+      name: p.name || '',
+      seatIndex,
+      isAlive: p.alive !== undefined ? p.alive : true,
+      hasGhostVote: p.has_ghost_vote !== undefined ? p.has_ghost_vote : true,
+      isNominatedToday: p.was_nominated || false,
+      hasNominatedToday: p.has_nominated || false,
+      isPoisoned: isMe ? !!p.is_poisoned : false,
+      reminders: isMe && Array.isArray(p.reminders) ? p.reminders : [],
+      isMe
+    });
+    if (isMe && seatIndex > 0) mySeatIndex = seatIndex;
+  });
+
+  playersList.sort((a, b) => a.seatIndex - b.seatIndex);
+
+  if (playersList.length > 0) store.commit('players/setPlayers', playersList);
+  if (mySeatIndex > 0) store.commit('setSeatIndex', mySeatIndex);
+}
+
+function syncOwnRole(playersMap, store) {
+  if (!playersMap) return;
+  const meData = playersMap[apiService.userId];
+  if (meData && meData.role) {
+    const roleData = store.getters.rolesByKey.get(meData.role);
+    store.commit('players/setMyRole', {
+      roleId: meData.role,
+      roleName: roleData ? roleData.name : meData.role,
+      team: meData.team || '',
+      ability: roleData ? roleData.ability : '',
+      isPoisoned: !!meData.is_poisoned,
+      reminders: Array.isArray(meData.reminders) ? meData.reminders : []
+    });
+  }
+}
+
+function syncVoteState(roomState, store) {
+  const nomination = roomState.nomination;
+  const playersMap = roomState.players || {};
+  if (!nomination || nomination.resolved || roomState.phase !== 'nomination') {
+    store.commit('vote/endVote');
+    return;
+  }
+
+  const alivePlayers = Object.values(playersMap).filter(player => player && player.alive).length;
+  const rawVoteOrder = Array.isArray(nomination.vote_order) ? nomination.vote_order : [];
+  const voteOrder = rawVoteOrder
+    .map(userId => playersMap[userId] && playersMap[userId].seat_number ? playersMap[userId].seat_number : 0)
+    .filter(seat => seat > 0);
+  const currentVoterIdx = Number.isInteger(nomination.current_voter_idx) ? nomination.current_voter_idx : -1;
+  const currentVoterUserId = currentVoterIdx >= 0 && currentVoterIdx < rawVoteOrder.length
+    ? rawVoteOrder[currentVoterIdx]
+    : '';
+  const currentVoterSeatIndex = currentVoterUserId && playersMap[currentVoterUserId]
+    ? playersMap[currentVoterUserId].seat_number
+    : -1;
+  const votes = Object.entries(nomination.votes || {})
+    .map(([userId, vote]) => {
+      const player = playersMap[userId];
+      if (!player || !player.seat_number) return null;
+      return { seatIndex: player.seat_number, vote: !!vote };
+    })
+    .filter(Boolean);
+
+  let myVote = null;
+  if (nomination.votes && Object.prototype.hasOwnProperty.call(nomination.votes, apiService.userId)) {
+    myVote = !!nomination.votes[apiService.userId];
+  }
+
+  const subPhase = roomState.sub_phase === 'voting' ? 'voting' : 'defense';
+
+  store.commit('vote/startNomination', {
+    nominatorSeat: nomination.nominator_seat || 0,
+    nomineeSeat: nomination.nominee_seat || 0,
+    nominatorId: nomination.nominator || '',
+    nomineeId: nomination.nominee || '',
+    requiredMajority: Math.ceil(alivePlayers / 2),
+    voteOrder,
+    subPhase,
+    currentVoterSeatIndex,
+    votes,
+    myVote,
+    nominatorEnded: !!nomination.nominator_ended,
+    nomineeEnded: !!nomination.nominee_ended
+  });
+}

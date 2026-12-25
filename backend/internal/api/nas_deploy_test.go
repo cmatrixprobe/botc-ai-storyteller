@@ -1,0 +1,99 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"go.uber.org/zap"
+
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/auth"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/observability"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/realtime"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/room"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/store"
+)
+
+func TestPasscodeGateAndStaticSPAHosting(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "index.html"), []byte("<html><body>BOTC_SPA</body></html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "js"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "js", "app.js"), []byte("console.log('ok')"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := store.NewMemory()
+	logger := zap.NewNop()
+	jwtMgr := auth.NewJWTManager("nas-test-secret", time.Hour)
+	metrics := observability.NewMetrics(prometheus.NewRegistry())
+	roomMgr := room.NewRoomManager(context.Background(), room.RoomDeps{
+		Store:   st,
+		Logger:  logger,
+		Metrics: metrics,
+	})
+	defer roomMgr.Close()
+
+	wsServer := realtime.NewWSServer(jwtMgr, st, roomMgr, logger, metrics)
+	srv := NewServer(st, jwtMgr, roomMgr, wsServer, logger,
+		WithAccessPasscode("secret2026"),
+		WithStaticDir(tmpDir),
+	)
+
+	// 1. Access status reports passcode_required=true
+	rec := httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/access/status", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"passcode_required":true`) {
+		t.Fatalf("unexpected access status: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Quick login without passcode rejected with 403
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/auth/quick", bytes.NewBufferString(`{"name":"Stranger"}`)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without passcode, got %d", rec.Code)
+	}
+
+	// 3. Quick login with valid header passcode succeeds
+	req := httptest.NewRequest(http.MethodPost, "/v1/auth/quick", bytes.NewBufferString(`{"name":"Friend"}`))
+	req.Header.Set("X-Access-Passcode", "secret2026")
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid passcode, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var authResp QuickLoginResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &authResp); err != nil || authResp.Token == "" {
+		t.Fatalf("expected valid JWT token, got %q", rec.Body.String())
+	}
+
+	// 4. Static SPA serves index.html at / and assets at /js/app.js, while unknown /v1/* stays 404
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "BOTC_SPA") {
+		t.Fatalf("expected SPA index.html, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/js/app.js", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "console.log") {
+		t.Fatalf("expected static js asset, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/nonexistent", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown /v1/ route, got %d", rec.Code)
+	}
+}

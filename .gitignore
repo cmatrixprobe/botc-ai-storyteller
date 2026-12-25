@@ -1,0 +1,59 @@
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Code coverage profiles and other test artifacts
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Dependency directories (remove the comment below to include it)
+# vendor/
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+.env.nas
+
+# Editor/IDE
+
+# Frontend
+node_modules/
+front/node_modules/
+front/dist/
+front/.vite/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+# .idea/
+# .vscode/
+
+bin/
+
+# Dev artifacts
+backend/*.py
+backend/*.json
+backend/tools/
+backend/server
+townsquare/
+loadtest_*.json
+tmp/e2e-room-flow/
+tmp/e2e-room-flow-client/
+.playwright-cli/
+
+# Local Codex hook artifacts. Keep tracked project plans under `.Codex/plans/`.
+.codex/hooks.json
+.codex/hooks/

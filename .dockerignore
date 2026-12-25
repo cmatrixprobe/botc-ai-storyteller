@@ -1,0 +1,14 @@
+.git
+.github
+.claude
+.Codex
+.playwright-mcp
+tmp
+**/*.log
+frontend/node_modules
+frontend/dist
+frontend/.env.local
+backend/bin
+backend/.env
+.env.nas
+.DS_Store
