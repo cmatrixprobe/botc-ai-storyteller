@@ -1,12 +1,12 @@
 # ==============================================================================
-# Stage 1: Build Vue 2 Frontend (same-origin single-port production bundle)
+# Stage 1: Build Vue 2 Frontend (native BUILDPLATFORM; output is static HTML/JS/CSS)
 # ==============================================================================
-FROM node:20-alpine AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-builder
 
 WORKDIR /app/frontend
 
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --registry=https://registry.npmjs.org --no-audit --no-fund
 
 COPY frontend/ ./
 # Ensure local dev overrides never leak into the NAS production image
@@ -16,9 +16,9 @@ ENV VUE_APP_SAME_ORIGIN="true"
 RUN npm run build
 
 # ==============================================================================
-# Stage 2: Build Go Backend (static binary, supports amd64 & arm64 NAS)
+# Stage 2: Build Go Backend (native cross-compile to linux/amd64 & linux/arm64)
 # ==============================================================================
-FROM golang:1.25-alpine AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS backend-builder
 
 WORKDIR /app/backend
 

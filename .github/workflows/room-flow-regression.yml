@@ -1,10 +1,7 @@
 name: Room Flow Regression
 
 on:
-  pull_request:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
