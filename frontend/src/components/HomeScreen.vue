@@ -99,6 +99,14 @@
         <font-awesome-icon icon="mobile-alt" />
         安装手机 App（自动更新）
       </button>
+
+      <button
+        class="button home-screen__btn"
+        @click="openFeedback"
+      >
+        <font-awesome-icon icon="comment-dots" />
+        意见反馈 / 报 Bug
+      </button>
     </div>
 
     <!-- Active Rooms Browser (Quick Join / Mid-Game Spectate) -->
@@ -321,6 +329,9 @@ export default {
     onQrScanned(parsed) {
       this.showQrScanner = false;
       this.joinRoom(parsed);
+    },
+    openFeedback() {
+      this.$store.commit("ui/openModal", { modal: "feedback" });
     },
     joinInvitedRoom() {
       this.joinRoom({

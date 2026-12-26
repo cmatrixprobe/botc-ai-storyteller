@@ -212,6 +212,9 @@ func handleKickPlayer(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 	if targetID == "" || targetID == cmd.ActorUserID {
 		return nil, nil, fmt.Errorf("invalid kick target")
 	}
+	if targetID == state.OwnerID && !isOwner {
+		return nil, nil, fmt.Errorf("cannot kick room owner")
+	}
 	if _, exists := state.Players[targetID]; !exists {
 		return nil, nil, fmt.Errorf("target player not in room")
 	}

@@ -13,9 +13,11 @@ const state = () => ({
     reference: false,
     nightOrder: false,
     settings: false,
+    feedback: false,
     joinRoom: false,
     confirm: { open: false, message: '', onConfirm: null }
   },
+  toast: null,
   settings: {
     soundEnabled: true,
     ttsEnabled: true,
@@ -58,6 +60,18 @@ const mutations = {
   },
   setNotes(state, notes) {
     state.notes = notes;
+  },
+  showToast(state, payload) {
+    const msg = typeof payload === 'string' ? payload : (payload && payload.message) || '';
+    if (!msg) return;
+    state.toast = {
+      id: Date.now() + Math.random(),
+      message: msg,
+      type: (payload && payload.type) || 'info'
+    };
+  },
+  clearToast(state) {
+    state.toast = null;
   },
   reset(state) {
     state.activeTab = 'square';

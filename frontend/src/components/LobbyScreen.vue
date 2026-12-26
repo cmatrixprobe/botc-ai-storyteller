@@ -193,6 +193,15 @@
       <button class="button lobby-footer-btn" @click="confirmLeaveRoom">
         {{ $t('lobby.leaveRoom') }}
       </button>
+      <button
+        v-if="canManageRoom"
+        class="button demon lobby-footer-btn"
+        :class="{ disabled: destroying }"
+        :disabled="destroying"
+        @click="confirmDestroyRoom"
+      >
+        {{ destroying ? '销毁中...' : '销毁房间' }}
+      </button>
     </div>
   </div>
 </template>
@@ -214,6 +223,7 @@ export default {
       copyLabel: "复制链接",
       copyTimer: null,
       starting: false,
+      destroying: false,
       addingBots: false,
       showQR: false,
       showCustomRoles: false,
@@ -330,9 +340,47 @@ export default {
     },
     kickPlayer(userId) {
       if (!this.canManageRoom || !userId) return;
-      this.$store.commit("sendCommand", {
-        type: "kick_player",
-        data: { user_id: userId }
+      const sendKick = () => {
+        this.$store.commit("sendCommand", {
+          type: "kick_player",
+          data: { user_id: userId }
+        });
+      };
+      // Bots kick immediately; real players prompt to avoid accidental touch taps
+      if (String(userId).startsWith("bot-")) {
+        sendKick();
+        return;
+      }
+      const pl = (this.$store.state.players.players || []).find(p => p.id === userId);
+      const label = (pl && pl.name) ? pl.name : (pl ? `${pl.seatIndex}号玩家` : "该玩家");
+      this.$store.commit("ui/openModal", {
+        modal: "confirm",
+        data: {
+          message: `确定要将「${label}」移出当前房间吗？`,
+          onConfirm: sendKick
+        }
+      });
+    },
+    confirmDestroyRoom() {
+      if (!this.canManageRoom || this.destroying) return;
+      this.$store.commit("ui/openModal", {
+        modal: "confirm",
+        data: {
+          message: "确定要销毁当前房间吗？房间内所有玩家将被移出，未完成的对局将无法恢复。",
+          onConfirm: async () => {
+            this.destroying = true;
+            try {
+              await this.$store.dispatch("destroyRoom");
+            } catch (e) {
+              this.$store.commit("ui/showToast", {
+                message: (e && e.message) || "销毁房间失败",
+                type: "error"
+              });
+            } finally {
+              this.destroying = false;
+            }
+          }
+        }
       });
     },
     claimDM() {

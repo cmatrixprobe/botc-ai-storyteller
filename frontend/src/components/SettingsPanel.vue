@@ -74,6 +74,14 @@
           </div>
         </div>
 
+        <!-- User Feedback / Bug Report (captures live room + device diagnostics) -->
+        <div class="settings-panel__row">
+          <span>问题反馈 / 优化建议</span>
+          <button type="button" class="settings-panel__test-btn" @click="openFeedback">
+            <font-awesome-icon icon="comment-dots" /> 去反馈
+          </button>
+        </div>
+
         <!-- Mid-game Reconnect / Invite QR & Link (for friends who accidentally closed WeChat tab!) -->
         <div class="settings-panel__invite" v-if="roomId">
           <div class="settings-panel__invite-head">
@@ -88,6 +96,23 @@
           <div class="settings-panel__qr-wrap" v-if="qrDataUrl">
             <img :src="qrDataUrl" alt="房间重连二维码" class="settings-panel__qr" />
           </div>
+        </div>
+
+        <!-- Room Owner / DM Danger Zone: Destroy Room (works in Lobby, Mid-game, or Ended) -->
+        <div class="settings-panel__danger" v-if="roomId && canManageRoom">
+          <div class="settings-panel__danger-title">房主管理</div>
+          <p class="settings-panel__invite-tip">
+            销毁房间会立即解散全员并清理当前房间（已完局的历史战绩仍会保留）。
+          </p>
+          <button
+            type="button"
+            class="settings-panel__danger-btn"
+            :class="{ armed: destroyArmed }"
+            :disabled="destroying"
+            @click="onDestroyClick"
+          >
+            {{ destroying ? '正在销毁...' : (destroyArmed ? '再次点击确认销毁房间（不可恢复）' : '销毁当前房间') }}
+          </button>
         </div>
       </div>
     </div>
@@ -105,12 +130,18 @@ export default {
     return {
       qrDataUrl: "",
       copyDone: false,
-      copyTimer: null
+      copyTimer: null,
+      destroyArmed: false,
+      destroyTimer: null,
+      destroying: false
     };
   },
   computed: {
-    ...mapState(["roomId", "inviteToken"]),
+    ...mapState(["roomId", "inviteToken", "isRoomOwner", "isDM"]),
     ...mapState("ui", ["settings"]),
+    canManageRoom() {
+      return !!(this.isRoomOwner || this.isDM);
+    },
     hasAndroidBridge() {
       return typeof window !== "undefined" && !!window.BotcAndroid;
     },
@@ -135,6 +166,7 @@ export default {
   },
   beforeDestroy() {
     clearTimeout(this.copyTimer);
+    clearTimeout(this.destroyTimer);
   },
   methods: {
     async buildQR() {
@@ -196,6 +228,33 @@ export default {
     checkAndroidUpdate() {
       if (window.BotcAndroid && window.BotcAndroid.checkUpdate) {
         window.BotcAndroid.checkUpdate();
+      }
+    },
+    openFeedback() {
+      this.$emit("close");
+      this.$store.commit("ui/openModal", { modal: "feedback" });
+    },
+    async onDestroyClick() {
+      if (this.destroying) return;
+      if (!this.destroyArmed) {
+        this.destroyArmed = true;
+        clearTimeout(this.destroyTimer);
+        this.destroyTimer = setTimeout(() => { this.destroyArmed = false; }, 5000);
+        return;
+      }
+      this.destroying = true;
+      clearTimeout(this.destroyTimer);
+      try {
+        await this.$store.dispatch("destroyRoom");
+        this.$emit("close");
+      } catch (e) {
+        this.destroyArmed = false;
+        this.$store.commit("ui/showToast", {
+          message: (e && e.message) || "销毁房间失败",
+          type: "error"
+        });
+      } finally {
+        this.destroying = false;
       }
     }
   }
@@ -303,6 +362,43 @@ export default {
     width: 140px;
     height: 140px;
     display: block;
+  }
+
+  &__danger {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    text-align: left;
+  }
+
+  &__danger-title {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #ff8e8e;
+    margin-bottom: 4px;
+  }
+
+  &__danger-btn {
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(206, 1, 0, 0.55);
+    background: rgba(206, 1, 0, 0.18);
+    color: #ffb3b3;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+
+    &.armed {
+      background: rgba(206, 1, 0, 0.85);
+      border-color: #ff6b6b;
+      color: #fff;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
   }
 
   &__row {

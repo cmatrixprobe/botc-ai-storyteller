@@ -56,6 +56,7 @@ type Server struct {
 	llmInfo        *LLMInfo
 	botMgr         *bot.Manager
 	history        *stats.HistoryStore
+	feedback       *stats.FeedbackStore
 	voiceMemos     *voiceMemoStore
 	turnConfig     TurnConfig
 	accessPasscode string
@@ -100,6 +101,10 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	r.Get("/v1/voice/ice", s.voiceIceConfig)
 	r.Get("/v1/stats/history", s.fetchStatsHistory)
 	r.Get("/v1/stats/review/{room_id}", s.fetchStatsReview)
+	r.Post("/v1/feedback", s.submitFeedback)
+	r.Get("/v1/feedback", s.listFeedback)
+	r.Patch("/v1/feedback/{id}", s.updateFeedback)
+	r.Delete("/v1/feedback/{id}", s.deleteFeedback)
 	r.Get("/v1/rooms/active", s.listActiveRooms)
 	r.Get("/v1/rooms/{room_id}/voice-memo/{memo_id}", s.serveVoiceMemo)
 
@@ -117,6 +122,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	r.Route("/v1/rooms", func(r chi.Router) {
 		r.Use(s.authMiddleware)
 		r.Post("/", s.createRoom)
+		r.Delete("/{room_id}", s.destroyRoom)
 		r.Post("/{room_id}/join", s.joinRoom)
 		r.Get("/{room_id}/events", s.fetchEvents)
 		r.Get("/{room_id}/state", s.fetchState)
@@ -141,7 +147,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-Request-ID, X-Access-Passcode, X-Invite-Room, X-Invite-Token")
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(http.StatusOK)
@@ -432,6 +438,46 @@ func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 		Status:      "joined",
 		RoomID:      rm.ID,
 		InviteToken: s.inviteTokenForRoom(rm.ID),
+	})
+}
+
+// destroyRoom deletes an existing room and kicks out all connected clients (room owner or human DM only).
+func (s *Server) destroyRoom(w http.ResponseWriter, r *http.Request) {
+	userID := r.Context().Value(userIDKey).(string)
+	rawCode := strings.TrimSpace(chi.URLParam(r, "room_id"))
+	rm, err := s.store.FindRoomByCode(r.Context(), rawCode)
+	if err != nil {
+		http.Error(w, "房间不存在", http.StatusNotFound)
+		return
+	}
+
+	authorized := rm.CreatedBy == userID
+	if !authorized {
+		if ra, err := s.roomMgr.GetOrCreate(r.Context(), rm.ID); err == nil {
+			st := ra.GetState()
+			if st.OwnerID == userID || (st.Players[userID].UserID != "" && st.Players[userID].IsDM) {
+				authorized = true
+			}
+		}
+	}
+	if !authorized {
+		http.Error(w, "只有房主或说书人可以销毁房间", http.StatusForbidden)
+		return
+	}
+
+	if s.botMgr != nil {
+		s.botMgr.RemoveBots(rm.ID)
+	}
+	s.roomMgr.DestroyRoom(rm.ID, "房主已销毁房间")
+	if err := s.store.DeleteRoom(r.Context(), rm.ID); err != nil {
+		http.Error(w, "销毁房间失败", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"status":  "destroyed",
+		"room_id": rm.ID,
 	})
 }
 

@@ -109,6 +109,24 @@ func (m *memBackend) listRooms() []Room {
 	return out
 }
 
+func (m *memBackend) deleteRoom(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.rooms, id)
+	delete(m.members, id)
+	delete(m.sequences, id)
+	delete(m.events, id)
+	delete(m.snapshots, id)
+	for k := range m.dedup {
+		if k.roomID == id {
+			delete(m.dedup, k)
+		}
+	}
+	m.persistMetaLocked()
+	m.deleteRoomFilesLocked(id)
+	return nil
+}
+
 func (m *memBackend) findRoomByCode(code string) (*Room, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {

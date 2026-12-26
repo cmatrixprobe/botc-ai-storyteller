@@ -60,6 +60,19 @@
     <ConfirmDialog />
     <SettingsPanel v-if="showSettings" @close="showSettings = false" />
     <ReferenceModal v-if="showReference" @close="showReference = false" />
+    <FeedbackModal v-if="feedbackOpen" @close="closeFeedback" />
+
+    <!-- Global toast notification -->
+    <transition name="screen-fade">
+      <div
+        v-if="toast && toast.message"
+        class="app-toast"
+        :class="'is-' + (toast.type || 'info')"
+        @click="clearToast"
+      >
+        {{ toast.message }}
+      </div>
+    </transition>
 
     <!-- Version -->
     <span id="version" v-if="screen === 'home'">v{{ version }}</span>
@@ -87,6 +100,7 @@ const GameScreen = () => import("./components/GameScreen");
 const GameEndScreen = () => import("./components/GameEndScreen");
 const SettingsPanel = () => import("./components/SettingsPanel");
 const ReferenceModal = () => import("./components/ReferenceModal");
+const FeedbackModal = () => import("./components/FeedbackModal");
 
 export default {
   components: {
@@ -103,7 +117,8 @@ export default {
     VoteOverlay,
     PhaseTransition,
     SettingsPanel,
-    ReferenceModal
+    ReferenceModal,
+    FeedbackModal
   },
   data() {
     return {
@@ -111,14 +126,17 @@ export default {
       showSettings: false,
       showReference: false,
       keyboardOpen: false,
-      viewportHeightPx: 0
+      viewportHeightPx: 0,
+      toastTimer: null
     };
   },
   computed: {
     ...mapState("ui", {
       screen: "screen",
       settings: "settings",
-      isMobile: "isMobile"
+      isMobile: "isMobile",
+      toast: "toast",
+      feedbackOpen: state => !!(state.modals && state.modals.feedback)
     }),
     ...mapGetters("game", ["isNight"]),
     appDynamicStyle() {
@@ -128,9 +146,26 @@ export default {
       return {};
     }
   },
+  watch: {
+    toast(val) {
+      clearTimeout(this.toastTimer);
+      if (val && val.message) {
+        this.toastTimer = setTimeout(() => {
+          this.$store.commit("ui/clearToast");
+        }, 3200);
+      }
+    }
+  },
   methods: {
     toggleSettings() {
       this.showSettings = !this.showSettings;
+    },
+    closeFeedback() {
+      this.$store.commit("ui/closeModal", "feedback");
+    },
+    clearToast() {
+      clearTimeout(this.toastTimer);
+      this.$store.commit("ui/clearToast");
     },
     detectMobile() {
       this.$store.commit("ui/setIsMobile", window.innerWidth <= 768);
@@ -214,6 +249,7 @@ export default {
     }
   },
   beforeDestroy() {
+    clearTimeout(this.toastTimer);
     window.removeEventListener("resize", this.detectMobile);
     document.removeEventListener("focusin", this.onFocusIn);
     document.removeEventListener("focusout", this.onFocusOut);
@@ -413,6 +449,28 @@ ul {
 .screen-fade-leave-to {
   opacity: 0;
   transform: translateY(-10px);
+}
+
+.app-toast {
+  position: fixed;
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 220;
+  max-width: 88vw;
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: rgba(20, 20, 30, 0.94);
+  border: 1px solid rgba($townsfolk, 0.6);
+  color: #fff;
+  font-size: 0.82rem;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+
+  &.is-error {
+    border-color: rgba($demon, 0.75);
+    color: #ffb8b8;
+  }
 }
 
 // Buttons (global)

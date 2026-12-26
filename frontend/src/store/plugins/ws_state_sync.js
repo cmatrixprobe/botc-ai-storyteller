@@ -13,7 +13,7 @@ import apiService from "../../services/ApiService";
 export function syncRoomState(state, store) {
   if (!state) return;
 
-  if (typeof state.owner_id === 'string') {
+  if (typeof state.owner_id === 'string' && state.owner_id) {
     store.commit('setIsRoomOwner', state.owner_id === apiService.userId);
   }
 

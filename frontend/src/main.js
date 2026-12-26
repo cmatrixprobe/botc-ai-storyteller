@@ -22,6 +22,7 @@ const faIcons = [
   "Clock",
   "Bolt",
   "Cog",
+  "CommentDots",
   "Copy",
   "Dice",
   "DoorOpen",

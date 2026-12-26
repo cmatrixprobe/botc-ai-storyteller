@@ -27,6 +27,15 @@
           >
             {{ resetting ? '正在重置大厅...' : '再来一局（全员回大厅）' }}
           </button>
+          <button
+            v-if="canRematch"
+            class="button demon"
+            :class="{ disabled: destroying }"
+            :disabled="destroying"
+            @click="confirmDestroyRoom"
+          >
+            {{ destroying ? '销毁中...' : '销毁房间' }}
+          </button>
           <button class="button" @click="backToHome">
             {{ $t('game.newGame') }}
           </button>
@@ -80,7 +89,8 @@ export default {
       reviewError: "",
       reviewReport: null,
       showStats: false,
-      resetting: false
+      resetting: false,
+      destroying: false
     };
   },
   computed: {
@@ -121,6 +131,28 @@ export default {
       this.resetting = true;
       this.$store.dispatch("resetRoomForRematch");
       setTimeout(() => { this.resetting = false; }, 5000);
+    },
+    confirmDestroyRoom() {
+      if (!this.canRematch || this.destroying) return;
+      this.$store.commit("ui/openModal", {
+        modal: "confirm",
+        data: {
+          message: "确定要销毁该房间吗？（本局历史战绩已保存，不受影响）",
+          onConfirm: async () => {
+            this.destroying = true;
+            try {
+              await this.$store.dispatch("destroyRoom");
+            } catch (e) {
+              this.$store.commit("ui/showToast", {
+                message: (e && e.message) || "销毁房间失败",
+                type: "error"
+              });
+            } finally {
+              this.destroying = false;
+            }
+          }
+        }
+      });
     },
     backToHome() {
       if (this.roomId) {

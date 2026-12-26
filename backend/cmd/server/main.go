@@ -216,6 +216,14 @@ func main() {
 		logger.Info("server-side match history ready", zap.String("data_dir", cfg.DataDir))
 	}
 
+	feedbackStore, fbErr := stats.NewFeedbackStore(cfg.DataDir)
+	if fbErr != nil {
+		logger.Warn("failed to load persisted user feedback, starting empty",
+			zap.String("data_dir", cfg.DataDir), zap.Error(fbErr))
+	} else {
+		logger.Info("server-side feedback store ready", zap.String("data_dir", cfg.DataDir))
+	}
+
 	roomMgr := room.NewRoomManager(ctx, room.RoomDeps{
 		Store:            st,
 		Logger:           logger,
@@ -315,6 +323,7 @@ func main() {
 		}),
 		api.WithBotManager(botMgr),
 		api.WithHistoryStore(historyStore),
+		api.WithFeedbackStore(feedbackStore),
 		api.WithTurnConfig(api.TurnConfig{
 			URL:        cfg.TurnURL,
 			Username:   cfg.TurnUsername,

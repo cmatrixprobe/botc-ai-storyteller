@@ -57,6 +57,18 @@ func (s *Store) ListRooms(ctx context.Context) ([]Room, error) {
 	return res, rows.Err()
 }
 
+func (s *Store) DeleteRoom(ctx context.Context, roomID string) error {
+	if s.mem != nil {
+		return s.mem.deleteRoom(roomID)
+	}
+	_, _ = s.DB.ExecContext(ctx, `DELETE FROM room_members WHERE room_id=?`, roomID)
+	_, _ = s.DB.ExecContext(ctx, `DELETE FROM room_snapshots WHERE room_id=?`, roomID)
+	_, _ = s.DB.ExecContext(ctx, `DELETE FROM room_events WHERE room_id=?`, roomID)
+	_, _ = s.DB.ExecContext(ctx, `DELETE FROM room_sequences WHERE room_id=?`, roomID)
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM rooms WHERE id=?`, roomID)
+	return err
+}
+
 // FindRoomByCode resolves a room by exact ID or unique prefix (>=4 chars).
 func (s *Store) FindRoomByCode(ctx context.Context, code string) (*Room, error) {
 	if s.mem != nil {

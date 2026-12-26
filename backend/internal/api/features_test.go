@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,7 +18,9 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/observability"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/realtime"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/room"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/stats"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/store"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
 
 func TestStatsReviewActiveRoomsVoiceMemoAndICE(t *testing.T) {
@@ -119,5 +123,165 @@ func TestStatsReviewActiveRoomsVoiceMemoAndICE(t *testing.T) {
 	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/voice/ice", nil))
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("turn:nas.example.com:3478")) {
 		t.Fatalf("expected TURN config in /v1/voice/ice, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDestroyRoomAuthBroadcastAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.NewMemoryWithDisk(dir)
+	if err != nil {
+		t.Fatalf("NewMemoryWithDisk failed: %v", err)
+	}
+	logger := zap.NewNop()
+	jwtMgr := auth.NewJWTManager("destroy-secret", time.Hour)
+	metrics := observability.NewMetrics(prometheus.NewRegistry())
+	roomMgr := room.NewRoomManager(context.Background(), room.RoomDeps{
+		Store:   st,
+		Logger:  logger,
+		Metrics: metrics,
+	})
+	defer roomMgr.Close()
+
+	wsServer := realtime.NewWSServer(jwtMgr, st, roomMgr, logger, metrics)
+	srv := NewServer(st, jwtMgr, roomMgr, wsServer, logger)
+
+	ownerTok, _ := jwtMgr.Generate("owner-1")
+	guestTok, _ := jwtMgr.Generate("guest-2")
+
+	_ = st.CreateRoom(context.Background(), store.Room{ID: "888999", CreatedBy: "owner-1", Status: "lobby", CreatedAt: time.Now().UTC()})
+	_ = st.AddRoomMember(context.Background(), store.RoomMember{RoomID: "888999", UserID: "owner-1", Role: "player", Joined: time.Now().UTC()})
+	_ = st.AddRoomMember(context.Background(), store.RoomMember{RoomID: "888999", UserID: "guest-2", Role: "player", Joined: time.Now().UTC()})
+	_ = st.AppendEvents(context.Background(), "888999", []store.StoredEvent{
+		{RoomID: "888999", Seq: 1, EventID: "e1", EventType: "player.joined", ActorUserID: "owner-1", PayloadJSON: `{"name":"房主","seat_number":"1"}`, ServerTime: time.Now().UTC()},
+	}, nil, nil)
+
+	ra, err := roomMgr.GetOrCreate(context.Background(), "888999")
+	if err != nil {
+		t.Fatalf("GetOrCreate failed: %v", err)
+	}
+	destroyedCh := make(chan types.ProjectedEvent, 1)
+	ra.Subscribe("sub-guest", &room.Subscriber{
+		UserID: "guest-2",
+		Send: func(pe types.ProjectedEvent) {
+			if pe.EventType == "room.destroyed" {
+				destroyedCh <- pe
+			}
+		},
+	})
+
+	// Non-owner cannot destroy room
+	req := httptest.NewRequest(http.MethodDelete, "/v1/rooms/888999", nil)
+	req.Header.Set("Authorization", "Bearer "+guestTok)
+	rec := httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when guest destroys room, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Owner can destroy room
+	req = httptest.NewRequest(http.MethodDelete, "/v1/rooms/888999", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when owner destroys room, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Connected subscriber should receive room.destroyed
+	select {
+	case ev := <-destroyedCh:
+		if ev.EventType != "room.destroyed" {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected subscriber to receive room.destroyed event")
+	}
+
+	// Room should be deleted from store and disk event log
+	if _, err := st.GetRoom(context.Background(), "888999"); err == nil {
+		t.Fatal("expected GetRoom to fail after destroy")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "events", "888999.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("expected disk event log to be removed, got err=%v", err)
+	}
+}
+
+func TestFeedbackEndpointsCRUDAndAuth(t *testing.T) {
+	st := store.NewMemory()
+	logger := zap.NewNop()
+	jwtMgr := auth.NewJWTManager("fb-secret", time.Hour)
+	metrics := observability.NewMetrics(prometheus.NewRegistry())
+	roomMgr := room.NewRoomManager(context.Background(), room.RoomDeps{
+		Store:   st,
+		Logger:  logger,
+		Metrics: metrics,
+	})
+	defer roomMgr.Close()
+
+	fbStore, err := stats.NewFeedbackStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFeedbackStore failed: %v", err)
+	}
+	wsServer := realtime.NewWSServer(jwtMgr, st, roomMgr, logger, metrics)
+	srv := NewServer(st, jwtMgr, roomMgr, wsServer, logger,
+		WithAccessPasscode("fb2026"),
+		WithFeedbackStore(fbStore),
+	)
+
+	// 1. Unauthenticated submit rejected with 403
+	req := httptest.NewRequest(http.MethodPost, "/v1/feedback", bytes.NewBufferString(`{"category":"bug","message":"test"}`))
+	rec := httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without passcode, got %d", rec.Code)
+	}
+
+	// 2. Submit feedback with passcode -> 201
+	body := `{"category":"ui","message":"iOS 按钮遮挡","nickname":"小染","context":{"room_id":"123456","phase":"day","client":"iOS PWA"}}`
+	req = httptest.NewRequest(http.MethodPost, "/v1/feedback", bytes.NewBufferString(body))
+	req.Header.Set("X-Access-Passcode", "fb2026")
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 submitting feedback, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created stats.FeedbackEntry
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("unexpected created entry: %s", rec.Body.String())
+	}
+
+	// 3. List feedback -> 1 open item
+	req = httptest.NewRequest(http.MethodGet, "/v1/feedback?status=open", nil)
+	req.Header.Set("X-Access-Passcode", "fb2026")
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing feedback, got %d", rec.Code)
+	}
+	var listResp struct {
+		Items     []stats.FeedbackEntry `json:"items"`
+		OpenCount int                   `json:"open_count"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Items) != 1 || listResp.OpenCount != 1 || listResp.Items[0].Context.Client != "iOS PWA" {
+		t.Fatalf("unexpected list response: %+v", listResp)
+	}
+
+	// 4. PATCH feedback status -> resolved
+	req = httptest.NewRequest(http.MethodPatch, "/v1/feedback/"+created.ID, bytes.NewBufferString(`{"status":"resolved"}`))
+	req.Header.Set("X-Access-Passcode", "fb2026")
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"resolved"`)) {
+		t.Fatalf("expected 200 resolved, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. DELETE feedback
+	req = httptest.NewRequest(http.MethodDelete, "/v1/feedback/"+created.ID, nil)
+	req.Header.Set("X-Access-Passcode", "fb2026")
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting feedback, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

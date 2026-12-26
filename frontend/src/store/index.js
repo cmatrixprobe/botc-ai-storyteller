@@ -326,6 +326,17 @@ export default new Vuex.Store({
     },
 
     /**
+     * Permanently destroy the current room and kick all clients back to Home (owner or DM).
+     */
+    async destroyRoom({ dispatch, state }) {
+      const targetId = state.roomId;
+      if (!targetId) return;
+      await apiService.destroyRoom(targetId);
+      apiService.clearRoomSession(targetId);
+      dispatch('resetAll');
+    },
+
+    /**
      * Reset an ended room back to lobby for a rematch (owner or DM).
      */
     resetRoomForRematch({ commit }) {

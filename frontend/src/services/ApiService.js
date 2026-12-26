@@ -377,6 +377,16 @@ class ApiService {
   }
 
   /**
+   * Permanently destroy a room (room owner or DM only).
+   * Backend: DELETE /v1/rooms/{room_id} (auth required)
+   */
+  async destroyRoom(roomId) {
+    return this._fetch(`/v1/rooms/${roomId}`, {
+      method: 'DELETE'
+    });
+  }
+
+  /**
    * Add bot players to a room (for solo / quick testing).
    * Backend: POST /v1/rooms/{room_id}/bots (auth required)
    */
@@ -474,6 +484,82 @@ class ApiService {
     if (this._token) headers['Authorization'] = `Bearer ${this._token}`;
     const response = await fetch(`${API_BASE}/v1/rooms/active`, { headers });
     if (!response.ok) return { rooms: [] };
+    return response.json();
+  }
+
+  _authOrPasscodeHeaders(extra = {}) {
+    const headers = { ...extra };
+    if (this._passcode) headers['X-Access-Passcode'] = this._passcode;
+    if (this._token) headers['Authorization'] = `Bearer ${this._token}`;
+    return headers;
+  }
+
+  /**
+   * Submit a user bug report or feature suggestion.
+   * Backend: POST /v1/feedback
+   */
+  async submitFeedback(payload) {
+    const response = await fetch(`${API_BASE}/v1/feedback`, {
+      method: 'POST',
+      headers: this._authOrPasscodeHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text.trim() || `提交反馈失败 (${response.status})`);
+    }
+    return response.json();
+  }
+
+  /**
+   * List persisted user feedback entries newest-first.
+   * Backend: GET /v1/feedback
+   */
+  async listFeedback({ status = 'all', category = 'all', limit = 100 } = {}) {
+    const params = new URLSearchParams();
+    if (status) params.set('status', status);
+    if (category) params.set('category', category);
+    if (limit) params.set('limit', String(limit));
+    const response = await fetch(`${API_BASE}/v1/feedback?${params.toString()}`, {
+      headers: this._authOrPasscodeHeaders()
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text.trim() || `加载反馈列表失败 (${response.status})`);
+    }
+    return response.json();
+  }
+
+  /**
+   * Toggle a feedback entry status between "open" and "resolved".
+   * Backend: PATCH /v1/feedback/{id}
+   */
+  async updateFeedbackStatus(id, status) {
+    const response = await fetch(`${API_BASE}/v1/feedback/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: this._authOrPasscodeHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ status })
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text.trim() || `更新反馈状态失败 (${response.status})`);
+    }
+    return response.json();
+  }
+
+  /**
+   * Delete a feedback entry.
+   * Backend: DELETE /v1/feedback/{id}
+   */
+  async deleteFeedback(id) {
+    const response = await fetch(`${API_BASE}/v1/feedback/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: this._authOrPasscodeHeaders()
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text.trim() || `删除反馈失败 (${response.status})`);
+    }
     return response.json();
   }
 

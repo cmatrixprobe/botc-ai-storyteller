@@ -159,9 +159,31 @@ func (m *Manager) AddBots(ctx context.Context, req AddBotsRequest, dispatcher Co
 }
 
 // OnEvent broadcasts an event to all bots in a room.
+// If a bot is kicked or leaves via player.left, also removes it from the room's bot slice.
 func (m *Manager) OnEvent(ctx context.Context, roomID string, ev types.Event) {
+	if ev.EventType == "player.left" {
+		var pl map[string]string
+		_ = json.Unmarshal(ev.Payload, &pl)
+		leftUID := pl["user_id"]
+		if leftUID == "" {
+			leftUID = ev.ActorUserID
+		}
+		if strings.HasPrefix(leftUID, "bot-") {
+			m.mu.Lock()
+			list := m.bots[roomID]
+			kept := list[:0]
+			for _, b := range list {
+				if b.UserID() != leftUID {
+					kept = append(kept, b)
+				}
+			}
+			m.bots[roomID] = kept
+			m.mu.Unlock()
+		}
+	}
+
 	m.mu.RLock()
-	bots := m.bots[roomID]
+	bots := append([]*Bot(nil), m.bots[roomID]...)
 	m.mu.RUnlock()
 
 	for _, b := range bots {

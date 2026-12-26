@@ -60,6 +60,18 @@ export function processGameEvent(pe, store) {
     case 'player.left':
       handlePlayerLeft(pe, eventData, store);
       break;
+    case 'room.destroyed': {
+      const destroyedId = eventData.room_id || store.state.roomId;
+      if (destroyedId) {
+        apiService.clearRoomSession(destroyedId);
+      }
+      store.dispatch('resetAll');
+      store.commit('ui/showToast', {
+        message: eventData.reason || '房主已销毁房间',
+        type: 'info'
+      });
+      break;
+    }
     case 'player.renamed':
       store.commit('players/renamePlayer', {
         id: eventData.user_id || pe.actor_user_id || '',
@@ -340,7 +352,19 @@ function handlePlayerLeft(pe, d, store) {
   if (leftActorId) {
     const leftPlayer = store.state.players.players.find(p => p.id === leftActorId);
     if (leftPlayer) store.commit('players/removePlayer', leftPlayer.seatIndex);
-    if (leftActorId === apiService.userId) store.commit('setSeatIndex', -1);
+    if (leftActorId === apiService.userId) {
+      store.commit('setSeatIndex', -1);
+      if (d.kicked === 'true') {
+        if (store.state.roomId) {
+          apiService.clearRoomSession(store.state.roomId);
+        }
+        store.dispatch('resetAll');
+        store.commit('ui/showToast', {
+          message: '你已被房主移出房间',
+          type: 'error'
+        });
+      }
+    }
   } else {
     store.commit('players/removePlayer', parseInt(d.seat_number, 10) || 0);
   }

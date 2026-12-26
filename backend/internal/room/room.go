@@ -49,6 +49,7 @@ type Subscriber struct {
 type RoomActor struct {
 	RoomID      string
 	ctx         context.Context
+	cancel      context.CancelFunc
 	onCrash     func(roomID string)
 	subsMu      sync.RWMutex
 	stateMu     sync.RWMutex
@@ -74,9 +75,11 @@ func NewRoomActor(loadCtx context.Context, loopCtx context.Context, roomID strin
 	if loadCtx == nil {
 		loadCtx = context.Background()
 	}
+	actorCtx, actorCancel := context.WithCancel(loopCtx)
 	ra := &RoomActor{
 		RoomID:      roomID,
-		ctx:         loopCtx,
+		ctx:         actorCtx,
+		cancel:      actorCancel,
 		onCrash:     onCrash,
 		store:       deps.Store,
 		logger:      deps.Logger,
@@ -96,13 +99,14 @@ func NewRoomActor(loadCtx context.Context, loopCtx context.Context, roomID strin
 	}, deps.Logger)
 
 	if err := ra.loadState(loadCtx); err != nil {
+		actorCancel()
 		return nil, err
 	}
 	ra.recoverTimeoutFromState()
 
-	go ra.loop(loopCtx)
+	go ra.loop(actorCtx)
 	if deps.OnStateLoaded != nil {
-		deps.OnStateLoaded(loopCtx, roomID, ra.GetState(), ra)
+		deps.OnStateLoaded(actorCtx, roomID, ra.GetState(), ra)
 	}
 	return ra, nil
 }
@@ -505,6 +509,38 @@ func (ra *RoomActor) OnlineCount() int {
 	return len(users)
 }
 
+// BroadcastSystemEvent pushes a synthetic non-persisted event (e.g. room.destroyed) to all subscribers.
+func (ra *RoomActor) BroadcastSystemEvent(eventType string, data map[string]string) {
+	raw, _ := json.Marshal(data)
+	pe := types.ProjectedEvent{
+		RoomID:    ra.RoomID,
+		EventType: eventType,
+		Data:      raw,
+		ServerTS:  time.Now().UnixMilli(),
+	}
+	ra.subsMu.RLock()
+	subs := make([]*Subscriber, 0, len(ra.subs))
+	for _, sub := range ra.subs {
+		if sub != nil {
+			subs = append(subs, sub)
+		}
+	}
+	ra.subsMu.RUnlock()
+	for _, sub := range subs {
+		sub.Send(pe)
+	}
+}
+
+// Stop cancels this room actor's loop and phase timer.
+func (ra *RoomActor) Stop() {
+	if ra.phaseTimer != nil {
+		ra.phaseTimer.Cancel()
+	}
+	if ra.cancel != nil {
+		ra.cancel()
+	}
+}
+
 type RoomManager struct {
 	mu     sync.Mutex
 	ctx    context.Context
@@ -554,6 +590,24 @@ func (m *RoomManager) OnlineCount(roomID string) int {
 		return 0
 	}
 	return ra.OnlineCount()
+}
+
+// DestroyRoom broadcasts room.destroyed to connected subscribers, stops the actor, and removes it from the manager.
+func (m *RoomManager) DestroyRoom(roomID, reason string) {
+	m.mu.Lock()
+	ra, ok := m.actors[roomID]
+	if ok {
+		delete(m.actors, roomID)
+	}
+	m.mu.Unlock()
+	if !ok || ra == nil {
+		return
+	}
+	ra.BroadcastSystemEvent("room.destroyed", map[string]string{
+		"room_id": roomID,
+		"reason":  reason,
+	})
+	ra.Stop()
 }
 
 func (m *RoomManager) GetOrCreate(ctx context.Context, roomID string) (*RoomActor, error) {

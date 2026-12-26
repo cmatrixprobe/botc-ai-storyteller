@@ -279,3 +279,13 @@ func (m *memBackend) persistEventsLocked(roomID string, events []StoredEvent, sn
 		}
 	}
 }
+
+// deleteRoomFilesLocked removes per-room event and snapshot files on disk.
+// Caller must hold m.mu for writing.
+func (m *memBackend) deleteRoomFilesLocked(roomID string) {
+	if m.persistDir == "" || roomID == "" {
+		return
+	}
+	_ = os.Remove(filepath.Join(m.persistDir, "events", roomID+".jsonl"))
+	_ = os.Remove(filepath.Join(m.persistDir, "snapshots", roomID+".jsonl"))
+}

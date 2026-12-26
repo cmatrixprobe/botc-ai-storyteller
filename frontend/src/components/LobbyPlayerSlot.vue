@@ -60,6 +60,7 @@ export default {
 @import "../vars";
 
 .player-slot {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -121,21 +122,24 @@ export default {
 
   &__kick {
     position: absolute;
-    top: -6px;
-    right: -6px;
-    width: 20px;
-    height: 20px;
+    top: -7px;
+    right: -7px;
+    width: 22px;
+    height: 22px;
+    z-index: 2;
     border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.3);
-    background: rgba($demon, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    background: rgba($demon, 0.95);
     color: #fff;
-    font-size: 0.75rem;
+    font-size: 0.85rem;
+    font-weight: 700;
     line-height: 1;
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
     padding: 0;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   }
 
   &__label {
