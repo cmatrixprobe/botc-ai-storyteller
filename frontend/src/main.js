@@ -24,6 +24,7 @@ const faIcons = [
   "Copy",
   "Dice",
   "DoorOpen",
+  "Download",
   "ExclamationTriangle",
   "Eye",
   "Globe",
@@ -32,6 +33,7 @@ const faIcons = [
   "Microphone",
   "MicrophoneSlash",
   "MinusCircle",
+  "MobileAlt",
   "Moon",
   "Play",
   "PlusCircle",
@@ -60,3 +62,23 @@ new Vue({
   store,
   i18n
 }).$mount("#app");
+
+// Capture PWA install prompt globally so HomeScreen / InstallAppModal can trigger it on demand
+window.__botcInstallPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  window.__botcInstallPrompt = e;
+  window.dispatchEvent(new CustomEvent("botc-install-ready"));
+});
+
+// Register Network-First Service Worker for PWA installability & instant NAS auto-updates
+if (
+  "serviceWorker" in navigator &&
+  (window.location.protocol === "https:" ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1")
+) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => { /* ignore */ });
+  });
+}

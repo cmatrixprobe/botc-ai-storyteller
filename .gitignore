@@ -46,6 +46,10 @@ bin/
 # Dev artifacts
 data/
 backend/data/
+android/.gradle/
+android/build/
+android/app/build/
+dist-apk/
 backend/*.py
 backend/*.json
 backend/tools/

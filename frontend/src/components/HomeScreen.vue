@@ -82,6 +82,15 @@
         <font-awesome-icon icon="book-open" />
         {{ statsButtonLabel }}
       </button>
+
+      <button
+        v-if="!isStandaloneApp"
+        class="button home-screen__btn"
+        @click="showInstallModal = true"
+      >
+        <font-awesome-icon icon="mobile-alt" />
+        安装手机 App（自动更新）
+      </button>
     </div>
 
     <!-- Active Rooms Browser (Quick Join / Mid-Game Spectate) -->
@@ -119,6 +128,12 @@
       @close="closeStatsModal"
     />
 
+    <!-- Install App (PWA + Android APK) Modal -->
+    <InstallAppModal
+      v-if="showInstallModal"
+      @close="showInstallModal = false"
+    />
+
     <!-- Join Room Bottom Sheet -->
     <JoinRoomSheet
       v-if="showJoinSheet"
@@ -138,13 +153,18 @@
 <script>
 import JoinRoomSheet from "./JoinRoomSheet";
 import StatsModal from "./StatsModal";
+import InstallAppModal from "./InstallAppModal";
 import apiService, { parseRoomHash } from "../services/ApiService";
 import { fetchServerStats, findPlayerInLeaderboard } from "../services/StatsService";
 
 export default {
   name: "HomeScreen",
-  components: { JoinRoomSheet, StatsModal },
+  components: { JoinRoomSheet, StatsModal, InstallAppModal },
   data() {
+    const standalone =
+      (typeof window !== "undefined" && window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+      (typeof window !== "undefined" && window.navigator && window.navigator.standalone === true) ||
+      (typeof navigator !== "undefined" && /BotcAndroidApp/i.test(navigator.userAgent || ""));
     return {
       nickname: apiService.displayName || "",
       passcode: apiService.passcode || "",
@@ -154,6 +174,8 @@ export default {
       recoverableRoom: null,
       showJoinSheet: false,
       showStatsModal: false,
+      showInstallModal: false,
+      isStandaloneApp: !!standalone,
       statsData: null,
       activeRooms: [],
       passcodeTimer: null,

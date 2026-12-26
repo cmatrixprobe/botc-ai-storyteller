@@ -15,7 +15,7 @@
       <TimelineView v-show="activeTab === 'timeline'" />
       <SkillsView v-show="activeTab === 'skills'" />
       <div v-show="activeTab === 'me'" class="game-screen__me-pane">
-        <MeView @open-settings="$emit('open-settings')" />
+        <MeView />
         <NightInfoLog />
       </div>
     </template>
@@ -24,7 +24,7 @@
     <template v-else>
       <!-- Left sidebar (desktop only, via CSS) -->
       <div class="game-screen__sidebar" v-if="!isDM">
-        <MeView @open-settings="$emit('open-settings')" />
+        <MeView />
         <NightInfoLog />
       </div>
 

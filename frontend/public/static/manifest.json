@@ -1,40 +1,38 @@
 {
-  "name": "Blood on the Clocktower - AI Storyteller",
-  "short_name": "BOTC",
+  "name": "血染钟楼 · AI 说书人",
+  "short_name": "血染钟楼",
+  "description": "血染钟楼在线与局域网服务：支持暗流涌动、黯月初升、梦殒春宵、AI/真人双说书人与实时语音小黑屋",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#1a0a2e",
-  "theme_color": "#ff0000",
+  "background_color": "#14141e",
+  "theme_color": "#14141e",
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "android-icon-36x36.png",
-      "sizes": "36x36",
-      "type": "image/png"
-    },
-    {
-      "src": "android-icon-48x48.png",
-      "sizes": "48x48",
-      "type": "image/png"
-    },
-    {
-      "src": "android-icon-72x72.png",
+      "src": "/static/android-icon-72x72.png",
       "sizes": "72x72",
       "type": "image/png"
     },
     {
-      "src": "android-icon-96x96.png",
+      "src": "/static/android-icon-96x96.png",
       "sizes": "96x96",
       "type": "image/png"
     },
     {
-      "src": "android-icon-144x144.png",
+      "src": "/static/android-icon-144x144.png",
       "sizes": "144x144",
       "type": "image/png"
     },
     {
-      "src": "android-icon-192x192.png",
+      "src": "/static/android-icon-192x192.png",
       "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/android-icon-512x512.png",
+      "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
     }

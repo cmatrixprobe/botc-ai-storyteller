@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.BotcApp" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#14141e</item>
+        <item name="android:statusBarColor">#14141e</item>
+        <item name="android:navigationBarColor">#14141e</item>
+        <item name="colorPrimary">#1f65ff</item>
+        <item name="colorAccent">#ffe91f</item>
+    </style>
+</resources>

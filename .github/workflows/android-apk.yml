@@ -1,0 +1,113 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-apk.yml'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'APK Version Name (e.g. 1.0.1; leave empty to auto-generate 1.0.<run_number>)'
+        required: false
+        default: ''
+      server_url:
+        description: 'Default NAS Server URL embedded in APK'
+        required: false
+        default: 'https://nas.liushenghan.com:8443'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Prepare Release Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          K_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          K_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/botc-release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/botc-release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${K_ALIAS:-botc}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${K_PASS:-$KS_PASS}" >> "$GITHUB_ENV"
+            echo "Using persistent release keystore from GitHub Secrets"
+          else
+            keytool -genkeypair -v \
+              -keystore "$RUNNER_TEMP/botc-release.jks" \
+              -alias botc \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass botc-release -keypass botc-release \
+              -dname "CN=BOTC AI Storyteller, O=BOTC, C=CN"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/botc-release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=botc-release" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=botc" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=botc-release" >> "$GITHUB_ENV"
+            echo "Generated ephemeral release keystore (add ANDROID_KEYSTORE_BASE64 secret for seamless overwrite upgrades)"
+          fi
+
+      - name: Compute APK Version
+        run: |
+          VER_NAME="${{ inputs.version_name }}"
+          if [ -z "$VER_NAME" ]; then
+            VER_NAME="1.0.${{ github.run_number }}"
+          fi
+          SERVER_URL="${{ inputs.server_url }}"
+          if [ -z "$SERVER_URL" ]; then
+            SERVER_URL="https://nas.liushenghan.com:8443"
+          fi
+          echo "APP_VERSION_CODE=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${VER_NAME}" >> "$GITHUB_ENV"
+          echo "DEFAULT_SERVER_URL=${SERVER_URL}" >> "$GITHUB_ENV"
+          echo "Building APK version ${VER_NAME} (code ${{ github.run_number }}) -> ${SERVER_URL}"
+
+      - name: Build Signed Release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Stage APK Artifact
+        run: |
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/botc-ai-storyteller.apk
+          ls -lh dist-apk/botc-ai-storyteller.apk
+
+      - name: Upload APK Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: botc-ai-storyteller-apk
+          path: dist-apk/botc-ai-storyteller.apk
+
+      - name: Publish APK to GitHub Releases (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ env.APP_VERSION_NAME }}
+          name: 血染钟楼 Android App v${{ env.APP_VERSION_NAME }}
+          make_latest: true
+          body: |
+            ### 血染钟楼 · AI 说书人 Android 原生壳 v${{ env.APP_VERSION_NAME }}
+            - 默认连接服务器：`${{ env.DEFAULT_SERVER_URL }}`（App 内点设置可随时切换服务器地址）
+            - 游戏画面与所有剧本/功能随 NAS 服务端自动实时热更新，无需重装 APK
+            - 支持原生 WebRTC 实时语音房、小黑屋私聊、语音条、屏幕常亮防熄屏与新版 APK 自动检测更新
+          files: |
+            dist-apk/botc-ai-storyteller.apk

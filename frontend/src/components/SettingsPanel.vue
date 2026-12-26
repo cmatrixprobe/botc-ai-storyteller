@@ -65,6 +65,15 @@
           </select>
         </label>
 
+        <!-- Android App Native Settings & Update Check (only visible inside BotcAndroidApp) -->
+        <div class="settings-panel__row" v-if="hasAndroidBridge">
+          <span>Android App (v{{ androidVersion }})</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="settings-panel__test-btn" @click="openAndroidServerSettings">切换服务器</button>
+            <button type="button" class="settings-panel__test-btn" @click="checkAndroidUpdate">检查更新</button>
+          </div>
+        </div>
+
         <!-- Mid-game Reconnect / Invite QR & Link (for friends who accidentally closed WeChat tab!) -->
         <div class="settings-panel__invite" v-if="roomId">
           <div class="settings-panel__invite-head">
@@ -102,6 +111,16 @@ export default {
   computed: {
     ...mapState(["roomId", "inviteToken"]),
     ...mapState("ui", ["settings"]),
+    hasAndroidBridge() {
+      return typeof window !== "undefined" && !!window.BotcAndroid;
+    },
+    androidVersion() {
+      try {
+        return (window.BotcAndroid && window.BotcAndroid.getVersion && window.BotcAndroid.getVersion()) || "1.0";
+      } catch (_e) {
+        return "1.0";
+      }
+    },
     inviteUrl() {
       if (!this.roomId) return "";
       const proto = window.location.protocol;
@@ -168,6 +187,16 @@ export default {
     setLocale(locale) {
       this.$store.commit("ui/updateSetting", { key: "locale", value: locale });
       this.$i18n.locale = locale;
+    },
+    openAndroidServerSettings() {
+      if (window.BotcAndroid && window.BotcAndroid.openServerSettings) {
+        window.BotcAndroid.openServerSettings();
+      }
+    },
+    checkAndroidUpdate() {
+      if (window.BotcAndroid && window.BotcAndroid.checkUpdate) {
+        window.BotcAndroid.checkUpdate();
+      }
     }
   }
 };

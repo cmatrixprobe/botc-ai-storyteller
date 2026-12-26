@@ -1,0 +1,61 @@
+plugins {
+    id 'com.android.application'
+}
+
+def appVersionCode = (project.findProperty("versionCode") ?: System.getenv("APP_VERSION_CODE") ?: "1").toInteger()
+def appVersionName = (project.findProperty("versionName") ?: System.getenv("APP_VERSION_NAME") ?: "1.0.0").toString()
+def defaultServerUrl = (project.findProperty("serverUrl") ?: System.getenv("DEFAULT_SERVER_URL") ?: "https://nas.liushenghan.com:8443").toString()
+
+android {
+    namespace 'com.botc.aistoryteller'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.botc.aistoryteller"
+        minSdk 24
+        targetSdk 34
+        versionCode appVersionCode
+        versionName appVersionName
+
+        buildConfigField "String", "DEFAULT_SERVER_URL", "\"${defaultServerUrl}\""
+        buildConfigField "String", "GITHUB_REPO", "\"cmatrixprobe/botc-ai-storyteller\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("KEYSTORE_FILE")
+            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("KEYSTORE_PASSWORD") ?: "botc-release"
+                keyAlias System.getenv("KEY_ALIAS") ?: "botc"
+                keyPassword System.getenv("KEY_PASSWORD") ?: "botc-release"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core:1.13.1'
+}

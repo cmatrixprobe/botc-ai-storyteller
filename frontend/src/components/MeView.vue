@@ -67,14 +67,6 @@
         @input="saveNotes"
       ></textarea>
     </div>
-
-    <!-- Quick links -->
-    <div class="me-view__links">
-      <button class="me-view__link" @click="openSettings">
-        <font-awesome-icon icon="cog" />
-        {{ $t('me.settings') }}
-      </button>
-    </div>
   </div>
 </template>
 
@@ -161,9 +153,6 @@ export default {
       if (!bluff) return '—';
       const key = 'roles.' + bluff;
       return this.$te(key) ? this.$t(key) : bluff;
-    },
-    openSettings() {
-      this.$emit("open-settings");
     }
   },
   beforeDestroy() {
@@ -330,34 +319,6 @@ export default {
 
     &::placeholder {
       color: rgba(255, 255, 255, 0.15);
-    }
-  }
-
-  &__links {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  &__link {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 12px 16px;
-    border: none;
-    border-radius: 8px;
-    background: rgba(255, 255, 255, 0.06);
-    color: rgba(255, 255, 255, 0.7);
-    font-size: 0.85rem;
-    cursor: pointer;
-    transition: all 200ms;
-
-    &:hover {
-      background: rgba(255, 255, 255, 0.1);
-    }
-
-    svg {
-      opacity: 0.5;
     }
   }
 }
