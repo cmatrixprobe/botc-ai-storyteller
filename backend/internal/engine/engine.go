@@ -1384,7 +1384,7 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 // Mastermind extra night with no waking roles), immediately resolves the empty night and dawns to Day
 // so the room never stalls in PhaseNight.
 func emitQueuedNightOrAutoDawn(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge, queued []NightAction) []types.Event {
-	events := make([]types.Event, 0, len(queued)+4)
+	events := make([]types.Event, 0, len(queued)*2+4)
 	for _, action := range queued {
 		events = append(events, newEvent(cmd, "night.action.queued", map[string]string{
 			"user_id":     action.UserID,
@@ -1392,6 +1392,15 @@ func emitQueuedNightOrAutoDawn(state State, cmd types.CommandEnvelope, judge gam
 			"order":       fmt.Sprintf("%d", action.Order),
 			"action_type": action.ActionType,
 		}))
+		// Persist auto-completed info actions (e.g. Mezepheles/Balloonist/Cannibal/Amnesiac/Oracle)
+		// so state.NightActions.Completed stays in sync with buildFirstPrompt and never stalls allDone!
+		if action.Completed {
+			events = append(events, newEvent(cmd, "night.action.completed", map[string]string{
+				"user_id": action.UserID,
+				"role_id": action.RoleID,
+				"targets": "[]",
+			}))
+		}
 	}
 	prompts := buildFirstPrompt(cmd, queued)
 	if len(prompts) > 0 {

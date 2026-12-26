@@ -244,3 +244,60 @@ func TestExp_WidowAndCannibal(t *testing.T) {
 		t.Fatal("expected Cannibal u2 to receive absorbed night.info on Night 2")
 	}
 }
+
+func TestExp_MixedNight2WithActionInfoRolesCompletesCleanly(t *testing.T) {
+	// Regression for live bc Night 2 stall: ActionInfo roles (mezepheles/balloonist/oracle)
+	// queued with Completed=true MUST also emit night.action.completed so allDone reaches true!
+	st := NewState("bc-n2-regression")
+	st.Edition = "bc"
+	st.Phase = PhaseDay
+	st.DayCount = 1
+	st.NightCount = 1
+	st.OwnerID = "u1"
+	st.Players["u1"] = Player{UserID: "u1", Name: "Preacher", SeatNumber: 1, Role: "preacher", TrueRole: "preacher", Team: "good", Alive: true}
+	st.Players["u2"] = Player{UserID: "u2", Name: "Monk", SeatNumber: 2, Role: "monk", TrueRole: "monk", Team: "good", Alive: true}
+	st.Players["u3"] = Player{UserID: "u3", Name: "Mez", SeatNumber: 3, Role: "mezepheles", TrueRole: "mezepheles", Team: "evil", Alive: true}
+	st.Players["u4"] = Player{UserID: "u4", Name: "Pukka", SeatNumber: 4, Role: "pukka", TrueRole: "pukka", Team: "evil", Alive: true}
+	st.Players["u5"] = Player{UserID: "u5", Name: "Farmer", SeatNumber: 5, Role: "farmer", TrueRole: "farmer", Team: "good", Alive: true}
+	st.SeatOrder = []string{"u1", "u2", "u3", "u4", "u5"}
+	st.DemonID = "u4"
+	st.BMR = &BMRState{}
+	st.Exp = &ExpState{MezephelesWord: "星辰", MezephelesWordSent: true, PreachedMinions: map[string]bool{}}
+
+	evs, _, err := HandleCommand(st, makeCmd(st.RoomID, "u1", "advance_phase", map[string]string{"phase": "night"}))
+	if err != nil {
+		t.Fatalf("advance_phase failed: %v", err)
+	}
+	applyEventsToState(&st, evs)
+	if st.Phase != PhaseNight {
+		t.Fatalf("expected PhaseNight, got %s", st.Phase)
+	}
+
+	// Execute every remaining uncompleted night action in exact sequential order -> MUST reach Day 2!
+	for step := 0; step < 10 && st.Phase == PhaseNight; step++ {
+		var nextAct *NightAction
+		for i := range st.NightActions {
+			if !st.NightActions[i].Completed {
+				nextAct = &st.NightActions[i]
+				break
+			}
+		}
+		if nextAct == nil {
+			t.Fatal("all NightActions marked completed but phase is still PhaseNight")
+		}
+		target := "u5"
+		if nextAct.UserID == "u5" {
+			target = "u1"
+		}
+		aEvs, _, aErr := HandleCommand(st, makeCmd(st.RoomID, nextAct.UserID, "ability.use", map[string]string{
+			"targets": `["` + target + `"]`,
+		}))
+		if aErr != nil {
+			t.Fatalf("ability.use for %s (%s) failed: %v", nextAct.UserID, nextAct.RoleID, aErr)
+		}
+		applyEventsToState(&st, aEvs)
+	}
+	if st.Phase != PhaseDay || st.DayCount != 2 {
+		t.Fatalf("expected Night 2 to resolve cleanly into Day 2, got phase=%s day=%d actions=%+v", st.Phase, st.DayCount, st.NightActions)
+	}
+}
