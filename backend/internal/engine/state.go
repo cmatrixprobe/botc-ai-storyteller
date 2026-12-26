@@ -230,8 +230,9 @@ type SnVState struct {
 	JugglerScored          bool              `json:"juggler_scored,omitempty"`
 	BarberDied             bool              `json:"barber_died,omitempty"`
 	SageKilledTonight      bool              `json:"sage_killed_tonight,omitempty"`
-	AbnormalCount          int               `json:"abnormal_count,omitempty"`
-	SnakeCharmedOldDemonID string            `json:"snake_charmed_old_demon_id,omitempty"`
+	AbnormalCount          int                  `json:"abnormal_count,omitempty"`
+	SnakeCharmedOldDemonID string               `json:"snake_charmed_old_demon_id,omitempty"`
+	DreamerHistory         map[string][2]string `json:"dreamer_history,omitempty"` // key "targetID:trueRole" or "targetID:false" -> [goodRole, evilRole]
 }
 
 func (sn *SnVState) Copy() *SnVState {
@@ -253,6 +254,12 @@ func (sn *SnVState) Copy() *SnVState {
 	}
 	if sn.JugglerGuesses != nil {
 		cp.JugglerGuesses = append([]JugglerGuess(nil), sn.JugglerGuesses...)
+	}
+	if sn.DreamerHistory != nil {
+		cp.DreamerHistory = make(map[string][2]string, len(sn.DreamerHistory))
+		for k, v := range sn.DreamerHistory {
+			cp.DreamerHistory[k] = v
+		}
 	}
 	return &cp
 }

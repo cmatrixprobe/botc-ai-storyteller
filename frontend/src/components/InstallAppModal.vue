@@ -41,8 +41,8 @@
         <div v-else-if="isIOS" class="inst-card is-primary">
           <div class="inst-card__title">iPhone / iPad 安装步骤（Safari）</div>
           <p class="inst-card__text">
-            1. 点击 Safari 底部工具栏的 <strong>「分享」图标（方框带向上箭头）</strong><br />
-            2. 向上滑动菜单，点击 <strong>「添加到主屏幕」</strong> → 点右上角「添加」<br />
+            1. 点击 Safari 底部工具栏的 <strong>「☰ / ···」菜单 →「共享」</strong>（老版 iOS 可直接点底部「共享」图标 ⎋）<br />
+            2. 在共享菜单中下滑找到并点击 <strong>「添加到主屏幕」</strong> → 点右上角「添加」<br />
             3. 以后直接点桌面「血染钟楼」图标启动，全屏运行且永远自动更新！
           </p>
         </div>
@@ -139,13 +139,13 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: calc(52px + env(safe-area-inset-top, 0px)) 14px calc(16px + env(safe-area-inset-bottom, 0px));
 }
 
 .inst-modal {
   width: 100%;
   max-width: 440px;
-  max-height: 84dvh;
+  max-height: 100%;
   background: rgba(20, 20, 30, 0.96);
   border: 2px solid rgba(255, 255, 255, 0.16);
   border-radius: 12px;

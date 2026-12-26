@@ -239,13 +239,13 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: calc(52px + env(safe-area-inset-top, 0px)) 14px calc(16px + env(safe-area-inset-bottom, 0px));
 }
 
 .cr-modal {
   width: 100%;
   max-width: 680px;
-  max-height: 86dvh;
+  max-height: 100%;
   background: rgba(20, 20, 30, 0.96);
   border: 2px solid rgba(255, 255, 255, 0.16);
   border-radius: 12px;

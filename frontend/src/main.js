@@ -17,6 +17,7 @@ import { FontAwesomeIcon } from "@fortawesome/vue-fontawesome";
 const faIcons = [
   "ArrowLeft",
   "BookOpen",
+  "Camera",
   "Clipboard",
   "Clock",
   "Bolt",
@@ -37,6 +38,7 @@ const faIcons = [
   "Moon",
   "Play",
   "PlusCircle",
+  "Qrcode",
   "Question",
   "Redo",
   "Skull",

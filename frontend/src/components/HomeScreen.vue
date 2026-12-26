@@ -77,6 +77,14 @@
 
       <button
         class="button home-screen__btn"
+        @click="showQrScanner = true"
+      >
+        <font-awesome-icon icon="qrcode" />
+        扫码加入房间
+      </button>
+
+      <button
+        class="button home-screen__btn"
         @click="showStatsModal = true"
       >
         <font-awesome-icon icon="book-open" />
@@ -141,6 +149,13 @@
       @join="joinRoom"
     />
 
+    <!-- In-App Camera / Gallery QR Scanner -->
+    <QrScannerModal
+      v-if="showQrScanner"
+      @close="showQrScanner = false"
+      @scanned="onQrScanned"
+    />
+
     <!-- Error toast -->
     <transition name="fade">
       <div class="home-screen__error" v-if="error">
@@ -154,12 +169,13 @@
 import JoinRoomSheet from "./JoinRoomSheet";
 import StatsModal from "./StatsModal";
 import InstallAppModal from "./InstallAppModal";
+import QrScannerModal from "./QrScannerModal";
 import apiService, { parseRoomHash } from "../services/ApiService";
 import { fetchServerStats, findPlayerInLeaderboard } from "../services/StatsService";
 
 export default {
   name: "HomeScreen",
-  components: { JoinRoomSheet, StatsModal, InstallAppModal },
+  components: { JoinRoomSheet, StatsModal, InstallAppModal, QrScannerModal },
   data() {
     const standalone =
       (typeof window !== "undefined" && window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
@@ -173,6 +189,7 @@ export default {
       pendingInviteToken: "",
       recoverableRoom: null,
       showJoinSheet: false,
+      showQrScanner: false,
       showStatsModal: false,
       showInstallModal: false,
       isStandaloneApp: !!standalone,
@@ -300,6 +317,10 @@ export default {
       } finally {
         this.loading = false;
       }
+    },
+    onQrScanned(parsed) {
+      this.showQrScanner = false;
+      this.joinRoom(parsed);
     },
     joinInvitedRoom() {
       this.joinRoom({

@@ -269,7 +269,6 @@ ul {
   overflow-y: auto;
   overflow-x: hidden;
   padding-top: calc(44px + env(safe-area-inset-top, 0px)); // TopBar + iOS status bar safe area
-  -webkit-overflow-scrolling: touch;
 }
 
 // Show bottom nav padding when in game

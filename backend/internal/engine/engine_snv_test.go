@@ -169,3 +169,50 @@ func TestSnVArtistSavantWitchCurseAndKlutzEvilLoss(t *testing.T) {
 		t.Fatalf("expected Klutz picking Evil player to end game for Evil, got err=%v evs=%+v", err, evs)
 	}
 }
+
+func TestSnVDreamerConsistentPairAcrossRepeatedChecks(t *testing.T) {
+	state := NewState("snv-dreamer-consistency")
+	state.Edition = "snv"
+	state.Phase = PhaseFirstNight
+	state.NightCount = 1
+	state.BluffRoles = []string{"artist", "chef", "savant"}
+	state.DemonID = "p2"
+	state.SnV = &SnVState{}
+	state.Players["p1"] = Player{UserID: "p1", Name: "筑梦师", SeatNumber: 1, Role: "dreamer", TrueRole: "dreamer", Team: "good", Alive: true}
+	state.Players["p2"] = Player{UserID: "p2", Name: "方古", SeatNumber: 2, Role: "fanggu", TrueRole: "fanggu", Team: "evil", Alive: true}
+	state.Players["p3"] = Player{UserID: "p3", Name: "好人", SeatNumber: 3, Role: "clockmaker", TrueRole: "clockmaker", Team: "good", Alive: true}
+	state.SeatOrder = []string{"p1", "p2", "p3"}
+	state.NightActions = []NightAction{
+		{UserID: "p1", RoleID: "dreamer", Completed: true, TargetIDs: []string{"p2"}},
+	}
+
+	cmd := types.CommandEnvelope{RoomID: state.RoomID, CommandID: "d1"}
+	evs1 := distributeNightInfoSnV(state, cmd, nil)
+	applyEventsToState(&state, evs1)
+	msg1 := state.Players["p1"].NightInfo["message"]
+	if msg1 == "" {
+		t.Fatal("expected Night 1 Dreamer message")
+	}
+
+	// Night 2: Dreamer checks the exact same target p2 (still fanggu) -> MUST get identical pair, never A+C!
+	state.Phase = PhaseNight
+	state.NightCount = 2
+	evs2 := distributeNightInfoSnV(state, cmd, nil)
+	applyEventsToState(&state, evs2)
+	msg2 := state.Players["p1"].NightInfo["message"]
+	if msg2 != msg1 {
+		t.Fatalf("expected consistent Dreamer pair on repeated check, Night1=%q Night2=%q", msg1, msg2)
+	}
+
+	// If p2 changes role (e.g. Pit-Hag transformation), Dreamer should see the new true role!
+	p2 := state.Players["p2"]
+	p2.TrueRole = "witch"
+	p2.Role = "witch"
+	state.Players["p2"] = p2
+	evs3 := distributeNightInfoSnV(state, cmd, nil)
+	applyEventsToState(&state, evs3)
+	msg3 := state.Players["p1"].NightInfo["message"]
+	if msg3 == msg1 {
+		t.Fatalf("expected Dreamer info to update after target changed role, still got %q", msg3)
+	}
+}

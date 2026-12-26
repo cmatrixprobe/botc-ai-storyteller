@@ -16,6 +16,7 @@ import android.text.InputType;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -44,6 +45,8 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -51,10 +54,12 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String PREFS_NAME = "botc_android_prefs";
     private static final String KEY_SERVER_URL = "server_url";
-    private static final int REQ_RECORD_AUDIO = 1001;
+    private static final int REQ_WEB_MEDIA = 1001;
+    private static final int REQ_FILE_CHOOSER = 1002;
 
     private WebView webView;
     private PermissionRequest pendingWebPermission;
+    private ValueCallback<Uri[]> filePathCallback;
     private long lastBackPressMs = 0L;
     private final ExecutorService ioPool = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -115,6 +120,25 @@ public class MainActivity extends AppCompatActivity {
             public void onPermissionRequest(final PermissionRequest request) {
                 mainHandler.post(() -> handleWebPermissionRequest(request));
             }
+
+            @Override
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams fileChooserParams) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+                try {
+                    Intent intent = fileChooserParams != null ? fileChooserParams.createIntent() : new Intent(Intent.ACTION_GET_CONTENT);
+                    if (intent.getType() == null) {
+                        intent.setType("image/*");
+                    }
+                    startActivityForResult(intent, REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    return false;
+                }
+            }
         });
 
         loadInitialUrl(getIntent());
@@ -169,45 +193,60 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handleWebPermissionRequest(PermissionRequest request) {
-        boolean needsAudio = false;
+        List<String> needed = new ArrayList<>();
         for (String res : request.getResources()) {
-            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
-                needsAudio = true;
-                break;
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                    && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.RECORD_AUDIO);
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                    && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.CAMERA);
             }
         }
-        if (!needsAudio) {
+        if (needed.isEmpty()) {
             request.grant(request.getResources());
             return;
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED) {
-            request.grant(request.getResources());
-        } else {
-            if (pendingWebPermission != null) {
-                try { pendingWebPermission.deny(); } catch (Exception ignored) {}
-            }
-            pendingWebPermission = request;
-            ActivityCompat.requestPermissions(
-                    this,
-                    new String[]{Manifest.permission.RECORD_AUDIO},
-                    REQ_RECORD_AUDIO
-            );
+        if (pendingWebPermission != null) {
+            try { pendingWebPermission.deny(); } catch (Exception ignored) {}
         }
+        pendingWebPermission = request;
+        ActivityCompat.requestPermissions(
+                this,
+                needed.toArray(new String[0]),
+                REQ_WEB_MEDIA
+        );
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_RECORD_AUDIO && pendingWebPermission != null) {
+        if (requestCode == REQ_WEB_MEDIA && pendingWebPermission != null) {
             PermissionRequest req = pendingWebPermission;
             pendingWebPermission = null;
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            boolean allGranted = grantResults.length > 0;
+            for (int r : grantResults) {
+                if (r != PackageManager.PERMISSION_GRANTED) {
+                    allGranted = false;
+                    break;
+                }
+            }
+            if (allGranted) {
                 req.grant(req.getResources());
             } else {
                 req.deny();
-                Toast.makeText(this, "需要麦克风权限才能使用实时语音房与语音条", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "需要允许相机/麦克风权限才能扫码进房或语音连麦", Toast.LENGTH_LONG).show();
             }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER && filePathCallback != null) {
+            Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            filePathCallback.onReceiveValue(results);
+            filePathCallback = null;
         }
     }
 

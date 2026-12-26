@@ -826,26 +826,58 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 		}
 	}
 
-	// 3. Dreamer: 1 good role + 1 evil role, 1 is target's true role (both wrong if Vortox/malfunctioning)
+	// 3. Dreamer: 1 good role + 1 evil role, 1 is target's true role (both wrong if Vortox/malfunctioning).
+	// Storyteller best practice: keep the fake counterpart consistent across repeated checks of the same target
+	// (so Dreamer cannot trivially triangulate via {A,B} ∩ {A,C} = A), and prefer Demon bluffs for Evil targets.
 	if act, ok := actionByRole["dreamer"]; ok && len(act.TargetIDs) == 1 {
 		if p, exists := state.Players[act.UserID]; exists && p.Alive {
 			tid := act.TargetIDs[0]
 			tp := state.Players[tid]
 			mal := isSnVMalfunctioning(state, act.UserID)
 			isFalse := vortox || mal
+			if snv.DreamerHistory == nil {
+				snv.DreamerHistory = make(map[string][2]string)
+			}
 			var goodRole, evilRole string
 			if !isFalse {
-				if tp.Team == "good" {
-					goodRole = tp.TrueRole
-					evilRole = pickRandomSnVRoleByTeam(game.TeamEvil, "")
+				cacheKey := tid + ":" + tp.TrueRole
+				if prev, hasPrev := snv.DreamerHistory[cacheKey]; hasPrev && prev[0] != "" && prev[1] != "" {
+					goodRole, evilRole = prev[0], prev[1]
 				} else {
-					evilRole = tp.TrueRole
-					goodRole = pickRandomSnVRoleByTeam(game.TeamGood, "")
+					if tp.Team == "good" {
+						goodRole = tp.TrueRole
+						evilRole = pickRandomSnVRoleByTeam(game.TeamEvil, "")
+					} else {
+						evilRole = tp.TrueRole
+						// Prefer one of the Demon's bluff roles so Evil players aren't outed by an unused role
+						if len(state.BluffRoles) > 0 {
+							var validBluffs []string
+							for _, br := range state.BluffRoles {
+								if r := game.GetRoleByID(br); r != nil && r.Team == game.TeamGood {
+									validBluffs = append(validBluffs, br)
+								}
+							}
+							if len(validBluffs) > 0 {
+								idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(validBluffs))))
+								goodRole = validBluffs[idx.Int64()]
+							}
+						}
+						if goodRole == "" {
+							goodRole = pickRandomSnVRoleByTeam(game.TeamGood, "")
+						}
+					}
+					snv.DreamerHistory[cacheKey] = [2]string{goodRole, evilRole}
 				}
 			} else {
 				snv.AbnormalCount++
-				goodRole = pickRandomSnVRoleByTeam(game.TeamGood, tp.TrueRole)
-				evilRole = pickRandomSnVRoleByTeam(game.TeamEvil, tp.TrueRole)
+				cacheKey := tid + ":false"
+				if prev, hasPrev := snv.DreamerHistory[cacheKey]; hasPrev && prev[0] != "" && prev[1] != "" && prev[0] != tp.TrueRole && prev[1] != tp.TrueRole {
+					goodRole, evilRole = prev[0], prev[1]
+				} else {
+					goodRole = pickRandomSnVRoleByTeam(game.TeamGood, tp.TrueRole)
+					evilRole = pickRandomSnVRoleByTeam(game.TeamEvil, tp.TrueRole)
+					snv.DreamerHistory[cacheKey] = [2]string{goodRole, evilRole}
+				}
 			}
 			payload := map[string]string{
 				"user_id": act.UserID, "role_id": "dreamer", "info_type": "dreamer",
