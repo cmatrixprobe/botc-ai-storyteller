@@ -77,6 +77,9 @@ const mutations = {
     }
   },
   pushNightInfo(state, entry) {
+    if (entry && entry.seq && state.nightInfoHistory.some(x => x && x.seq === entry.seq)) {
+      return;
+    }
     state.nightInfoHistory.push(entry);
   },
   setGrimoireEntry(state, entry) {

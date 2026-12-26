@@ -6,13 +6,14 @@
   <div class="night-log" v-if="hasContent">
     <span class="night-log__title">
       <font-awesome-icon icon="moon" />
-      {{ $t('nightLog.title') }}
+      夜晚行动与信息记录
     </span>
     <div v-if="visibleNightInfoHistory.length" class="night-log__list">
       <div
         v-for="(entry, idx) in visibleNightInfoHistory"
         :key="idx"
         class="night-log__entry"
+        :class="{ 'is-action': entry.infoType === 'action_log' }"
       >
         <div class="night-log__entry-header">
           <img
@@ -22,6 +23,7 @@
             :alt="roleName(entry.roleId)"
           />
           <span class="night-log__role">{{ roleName(entry.roleId) }}</span>
+          <span class="night-log__kind" v-if="entry.infoType === 'action_log'">技能</span>
           <span class="night-log__night">{{ $t('game.nightN', { n: entry.nightNumber }) }}</span>
         </div>
         <p class="night-log__message">{{ entry.message }}</p>
@@ -178,6 +180,11 @@ export default {
     border-radius: 8px;
     padding: 10px 12px;
 
+    &.is-action {
+      border-color: rgba($fabled, 0.28);
+      background: rgba($fabled, 0.06);
+    }
+
     &:hover {
       background: rgba(255, 255, 255, 0.09);
     }
@@ -203,6 +210,15 @@ export default {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__kind {
+    font-size: 0.62rem;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba($fabled, 0.2);
+    color: $fabled;
     white-space: nowrap;
   }
 

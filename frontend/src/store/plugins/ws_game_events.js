@@ -248,7 +248,7 @@ export function processGameEvent(pe, store) {
       handleNightActionPrompt(eventData, store);
       break;
     case 'night.action.completed':
-      handleNightActionCompleted(eventData, store);
+      handleNightActionCompleted(pe, eventData, store);
       scheduleDMRefresh(store);
       break;
     case 'night.info':
@@ -579,8 +579,83 @@ function isNightActionTargetAllowed(roleId, player) {
   return !player.isMe && player.isAlive;
 }
 
-function handleNightActionCompleted(d, store) {
+const ACTION_VERB_CN = {
+  imp: '攻击', fanggu: '攻击', vigormortis: '攻击', nodashii: '攻击', vortox: '攻击',
+  pukka: '毒杀', shabaloth: '吞噬', po: '攻击', zombuul: '攻击',
+  poisoner: '下毒', monk: '保护', butler: '指定主人',
+  witch: '诅咒', cerenovus: '洗脑', pithag: '变身',
+  devilsadvocate: '庇护', assassin: '刺杀', godfather: '杀害',
+  exorcist: '驱魔', innkeeper: '庇护', sailor: '邀饮',
+  gambler: '赌博猜身份', courtier: '令醉酒', professor: '复活',
+  philosopher: '获得能力', snakecharmer: '魅惑',
+  fortuneteller: '查验', dreamer: '梦见', seamstress: '查验',
+  chambermaid: '查验', ravenkeeper: '查验'
+};
+
+function formatSeatWithName(uid, store) {
+  const players = (store && store.state && store.state.players && store.state.players.players) || [];
+  const p = players.find(pl => pl && pl.id === uid);
+  if (!p) return uid;
+  const n = (p.name || '').trim();
+  const hasNick = n && n !== 'Player' && n !== `玩家${p.seatIndex}`;
+  return hasNick ? `${p.seatIndex}号 (${n})` : `${p.seatIndex}号`;
+}
+
+function recordOwnNightAction(pe, d, store) {
+  const rawResult = d.result || '';
+  if (rawResult === '首夜无行动') return;
+
+  let targetIds = [];
+  if (d.targets) {
+    try {
+      const parsed = typeof d.targets === 'string' ? JSON.parse(d.targets) : d.targets;
+      if (Array.isArray(parsed)) targetIds = parsed.filter(Boolean);
+    } catch (_e) { /* ignore */ }
+  }
+  const targetRole = String(d.target_role || '').trim();
+  const roleId = d.role_id || (store.state.players.myRole && store.state.players.myRole.roleId) || '';
+
+  const isSkipEligible = ['po', 'assassin', 'professor', 'courtier', 'philosopher', 'seamstress'].includes(roleId);
+  const hasActionDetail = targetIds.length > 0 || targetRole !== '' || rawResult === 'timed_out' || rawResult === 'skipped_by_host' || isSkipEligible;
+  if (!hasActionDetail) return;
+
+  const verb = ACTION_VERB_CN[roleId] || '选择';
+  let msg = '';
+  if (rawResult === 'timed_out') {
+    msg = '今晚行动超时，未选择目标';
+  } else if (rawResult === 'skipped_by_host') {
+    msg = '今晚行动已由房主/说书人跳过';
+  } else if (targetIds.length === 0 && !targetRole) {
+    msg = '发动技能：今晚选择跳过（未指定目标）';
+  } else {
+    const parts = [];
+    if (targetIds.length > 0) {
+      const labels = targetIds.map(id => formatSeatWithName(id, store));
+      parts.push(`${verb} ${labels.join('、')}`);
+    }
+    if (targetRole) {
+      const rKey = 'roles.' + targetRole;
+      const roleCN = i18n.te(rKey) ? i18n.t(rKey) : targetRole;
+      parts.push(`指定角色【${roleCN}】`);
+    }
+    msg = `发动技能：${parts.join(' · ')}`;
+  }
+
+  store.commit('night/pushNightInfo', {
+    seq: (pe && pe.seq) || 0,
+    roleId,
+    infoType: 'action_log',
+    content: { targets: targetIds, target_role: targetRole },
+    message: msg,
+    nightNumber: store.state.game.dayCount + 1
+  });
+}
+
+function handleNightActionCompleted(pe, d, store) {
   if (d.user_id !== apiService.userId) return;
+  // Always record player's own active night skill usage into NightInfoLog (even during WS reconnect replay)
+  recordOwnNightAction(pe, d, store);
+
   // Skip auto-complete results during game start (e.g. imp first night no_action)
   // to avoid overriding role_reveal or idle state
   const step = store.state.night.step;

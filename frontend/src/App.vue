@@ -8,8 +8,10 @@
     id="app"
     :class="{
       night: isNight,
-      'no-animations': !settings.animationsEnabled
+      'no-animations': !settings.animationsEnabled,
+      'keyboard-open': keyboardOpen
     }"
+    :style="appDynamicStyle"
   >
     <!-- Night backdrop -->
     <div class="backdrop" :class="{ visible: isNight }"></div>
@@ -107,15 +109,24 @@ export default {
     return {
       version,
       showSettings: false,
-      showReference: false
+      showReference: false,
+      keyboardOpen: false,
+      viewportHeightPx: 0
     };
   },
   computed: {
     ...mapState("ui", {
       screen: "screen",
-      settings: "settings"
+      settings: "settings",
+      isMobile: "isMobile"
     }),
-    ...mapGetters("game", ["isNight"])
+    ...mapGetters("game", ["isNight"]),
+    appDynamicStyle() {
+      if (this.keyboardOpen && this.viewportHeightPx > 0) {
+        return { height: `${this.viewportHeightPx}px`, bottom: "auto" };
+      }
+      return {};
+    }
   },
   methods: {
     toggleSettings() {
@@ -123,6 +134,48 @@ export default {
     },
     detectMobile() {
       this.$store.commit("ui/setIsMobile", window.innerWidth <= 768);
+    },
+    isTextInput(el) {
+      if (!el || !el.tagName) return false;
+      const tag = el.tagName.toUpperCase();
+      if (tag === "TEXTAREA") return true;
+      if (tag !== "INPUT") return false;
+      const t = String(el.type || "text").toLowerCase();
+      return !["checkbox", "radio", "button", "submit", "file", "range"].includes(t);
+    },
+    onFocusIn(ev) {
+      if (!this.isMobile || !this.isTextInput(ev.target)) return;
+      this.keyboardOpen = true;
+      this.syncVisualViewport();
+      const target = ev.target;
+      setTimeout(() => {
+        if (target && typeof target.scrollIntoView === "function") {
+          try {
+            target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          } catch (_e) { /* ignore */ }
+        }
+      }, 280);
+    },
+    onFocusOut() {
+      setTimeout(() => {
+        if (!this.isTextInput(document.activeElement)) {
+          this.keyboardOpen = false;
+          this.viewportHeightPx = 0;
+        }
+      }, 120);
+    },
+    syncVisualViewport() {
+      if (!window.visualViewport) return;
+      const vv = window.visualViewport;
+      if (this.isMobile && (this.isTextInput(document.activeElement) || vv.height < window.innerHeight - 120)) {
+        this.viewportHeightPx = Math.round(vv.height);
+        this.keyboardOpen = true;
+      } else {
+        this.viewportHeightPx = 0;
+        if (!this.isTextInput(document.activeElement)) {
+          this.keyboardOpen = false;
+        }
+      }
     },
     handleHash() {
       const parsed = parseRoomHash(window.location.hash);
@@ -152,9 +205,19 @@ export default {
     soundService.setMuted(!this.settings.soundEnabled);
     soundService.setTtsEnabled(this.settings.ttsEnabled !== false);
     if (this.settings.ttsRate) soundService.setTtsRate(this.settings.ttsRate);
+    document.addEventListener("focusin", this.onFocusIn);
+    document.addEventListener("focusout", this.onFocusOut);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", this.syncVisualViewport);
+    }
   },
   beforeDestroy() {
     window.removeEventListener("resize", this.detectMobile);
+    document.removeEventListener("focusin", this.onFocusIn);
+    document.removeEventListener("focusout", this.onFocusOut);
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener("resize", this.syncVisualViewport);
+    }
   }
 };
 </script>
@@ -271,9 +334,18 @@ ul {
   padding-top: calc(44px + env(safe-area-inset-top, 0px)); // TopBar + iOS status bar safe area
 }
 
-// Show bottom nav padding when in game
+// Show bottom nav padding when in game (removed while soft keyboard is open so input bar sits flush above keyboard)
 .app-content:has(+ .bottom-nav) {
   padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+}
+
+#app.keyboard-open {
+  .bottom-nav {
+    display: none !important;
+  }
+  .app-content {
+    padding-bottom: 0 !important;
+  }
 }
 
 #version {

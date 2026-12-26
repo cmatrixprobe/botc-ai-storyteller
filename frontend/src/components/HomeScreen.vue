@@ -351,43 +351,47 @@ export default {
 @import "../vars";
 
 .home-screen {
-  height: 100%;
+  min-height: 100%;
+  height: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 20px;
+  justify-content: flex-start;
+  padding: 20px 16px calc(28px + env(safe-area-inset-bottom, 0px));
   text-align: center;
 
   &__hero {
-    margin-bottom: 48px;
+    margin-top: auto;
+    margin-bottom: 22px;
   }
 
   &__logo {
-    width: 120px;
-    height: 120px;
-    border-radius: 24px;
-    margin-bottom: 20px;
+    width: 88px;
+    height: 88px;
+    border-radius: 20px;
+    margin-bottom: 12px;
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
   }
 
   &__title {
-    font-size: 1.6rem;
-    margin-bottom: 8px;
+    font-size: 1.45rem;
+    margin-bottom: 4px;
   }
 
   &__subtitle {
-    font-size: 0.9rem;
+    font-size: 0.86rem;
     opacity: 0.6;
     font-family: Papyrus, serif;
+    margin: 0;
   }
 
   &__actions {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     width: 100%;
     max-width: 280px;
+    margin-bottom: auto;
   }
 
   &__nickname-input {
