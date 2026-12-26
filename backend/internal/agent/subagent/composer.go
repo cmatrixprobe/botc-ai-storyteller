@@ -35,7 +35,9 @@ DESIGN GOALS:
 4. Fun: include at least one unusual or underused role for surprise
 
 Respond with ONLY a JSON object, no explanation:
-{"roles": ["role_id_1", "role_id_2", ...], "reasoning": "brief explanation"}`
+{"roles": ["role_id_1", "role_id_2", ...], "reasoning": "brief explanation"}
+
+【语言要求】reasoning 等说明性文字必须使用简体中文；roles 里的 role_id 与 JSON 字段名必须保持英文原文，禁止翻译。`
 
 // AIComposer uses LLM to compose game roles.
 type AIComposer struct {

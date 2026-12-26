@@ -14,7 +14,9 @@ import (
 )
 
 const summarizerPrompt = `You are the Summarizer for Blood on the Clocktower.
-Create clear, concise summaries of game events and status.`
+Create clear, concise summaries of game events and status. 用简体中文。
+
+【强制语言要求】所有面向玩家的输出必须使用简体中文（角色名用中文译名）。即使指令是英文，输出也必须是简体中文。`
 
 // Summarizer creates summaries of game state and events.
 type Summarizer struct {
