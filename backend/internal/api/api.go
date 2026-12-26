@@ -60,6 +60,7 @@ type Server struct {
 	turnConfig     TurnConfig
 	accessPasscode string
 	staticDir      string
+	assistant      AssistantAnswerer
 }
 
 // LLMInfo holds LLM provider information for the health endpoint.
@@ -123,6 +124,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 		r.Get("/{room_id}/review", s.fetchReview)
 		r.Post("/{room_id}/bots", s.addBots)
 		r.Post("/{room_id}/voice-memo", s.uploadVoiceMemo)
+		r.Post("/{room_id}/assistant", s.askAssistant)
 	})
 
 	// WebSocket endpoint
