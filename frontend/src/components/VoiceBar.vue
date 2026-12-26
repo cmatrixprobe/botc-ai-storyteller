@@ -245,7 +245,7 @@ export default {
 
 .voice-bar {
   position: fixed;
-  top: 48px;
+  top: calc(48px + env(safe-area-inset-top, 0px));
   left: 0;
   right: 0;
   z-index: 120;

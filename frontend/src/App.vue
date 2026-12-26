@@ -182,11 +182,13 @@ html,
 body {
   font-size: 1.2em;
   line-height: 1.4;
-  background: url("assets/background.jpg") center center;
+  background-color: #14141e;
+  background-image: url("assets/background.jpg");
+  background-position: center center;
   background-size: cover;
   color: white;
+  width: 100%;
   height: 100%;
-  height: 100dvh;
   font-family: "Roboto Condensed", sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -245,9 +247,13 @@ ul {
 }
 
 #app {
+  position: fixed;
+  inset: 0;
+  width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 
   &.no-animations *,
   &.no-animations *:after,
@@ -259,9 +265,10 @@ ul {
 
 .app-content {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-top: 44px; // TopBar height
+  padding-top: calc(44px + env(safe-area-inset-top, 0px)); // TopBar + iOS status bar safe area
   -webkit-overflow-scrolling: touch;
 }
 

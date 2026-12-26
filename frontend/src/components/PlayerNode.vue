@@ -72,7 +72,7 @@
 
     <!-- Nomination pulse -->
     <div
-      v-if="isNominated"
+      v-if="isNominated(player.seatIndex)"
       class="player-node__nomination-pulse"
     ></div>
   </div>

@@ -88,10 +88,14 @@ jobs:
       - name: Build Signed Release APK & Version Manifest
         working-directory: android
         env:
-          APP_VERSION_CODE: ${{ github.run_number }}
-          APP_VERSION_NAME: 1.0.${{ github.run_number }}
           DEFAULT_SERVER_URL: https://nas.liushenghan.com:8443
         run: |
+          APP_VERSION_NAME=$(sed -n '1p' version.txt | tr -d '[:space:]')
+          APP_VERSION_CODE=$(sed -n '2p' version.txt | tr -d '[:space:]')
+          [ -z "$APP_VERSION_NAME" ] && APP_VERSION_NAME="1.0.1"
+          [ -z "$APP_VERSION_CODE" ] && APP_VERSION_CODE="1"
+          export APP_VERSION_NAME APP_VERSION_CODE
+          echo "Building Android shell v${APP_VERSION_NAME} (code ${APP_VERSION_CODE})"
           gradle assembleRelease --no-daemon --stacktrace
           mkdir -p ../dist-download
           cp app/build/outputs/apk/release/app-release.apk ../dist-download/botc-ai-storyteller.apk

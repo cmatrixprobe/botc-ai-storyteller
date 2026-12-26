@@ -213,7 +213,7 @@ export default {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 60px;
+  padding-top: calc(60px + env(safe-area-inset-top, 0px));
   z-index: 150;
 }
 
