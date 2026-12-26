@@ -194,6 +194,7 @@ func main() {
 			HTTPSProxy: cfg.HTTPSProxy,
 		},
 	}
+	assistantRules := agent.NewRulesAnswerer(llmRoutingCfg)
 	composer := agent.NewComposer(llmRoutingCfg)
 	judge := agent.NewStorytellerJudge(llmRoutingCfg)
 	if judge != nil {
@@ -294,6 +295,7 @@ func main() {
 		api.WithHistoryStore(historyStore),
 		api.WithAccessPasscode(cfg.AccessPasscode),
 		api.WithStaticDir(cfg.StaticDir),
+		api.WithAssistantRules(assistantRules),
 	)
 	if cfg.StaticDir != "" {
 		logger.Info("built-in frontend SPA hosting enabled", zap.String("static_dir", cfg.StaticDir))
