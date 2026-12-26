@@ -101,6 +101,9 @@ func NewRoomActor(loadCtx context.Context, loopCtx context.Context, roomID strin
 	ra.recoverTimeoutFromState()
 
 	go ra.loop(loopCtx)
+	if deps.OnStateLoaded != nil {
+		deps.OnStateLoaded(loopCtx, roomID, ra.GetState(), ra)
+	}
 	return ra, nil
 }
 
@@ -533,6 +536,13 @@ func (m *RoomManager) SetBotNotifier(notifier BotEventNotifier) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.deps.BotNotifier = notifier
+}
+
+// SetOnStateLoaded sets a callback invoked whenever a RoomActor finishes loading persisted state.
+func (m *RoomManager) SetOnStateLoaded(hook StateLoadedHook) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deps.OnStateLoaded = hook
 }
 
 // OnlineCount returns the live connected user count for a loaded room (0 if not loaded).

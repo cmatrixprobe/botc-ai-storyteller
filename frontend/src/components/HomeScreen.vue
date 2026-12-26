@@ -361,15 +361,14 @@ export default {
   text-align: center;
 
   &__hero {
-    margin-top: auto;
-    margin-bottom: 22px;
+    margin-bottom: 20px;
   }
 
   &__logo {
-    width: 88px;
-    height: 88px;
+    width: 84px;
+    height: 84px;
     border-radius: 20px;
-    margin-bottom: 12px;
+    margin-bottom: 10px;
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
   }
 
@@ -391,7 +390,6 @@ export default {
     gap: 10px;
     width: 100%;
     max-width: 280px;
-    margin-bottom: auto;
   }
 
   &__nickname-input {

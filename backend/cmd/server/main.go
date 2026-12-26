@@ -284,6 +284,26 @@ func main() {
 
 	botMgr := bot.NewManager(observability.ZapToSlog(logger))
 	roomMgr.SetBotNotifier(botMgr)
+	roomMgr.SetOnStateLoaded(func(actorCtx context.Context, roomID string, loadedState engine.State, ra *room.RoomActor) {
+		if restored := botMgr.RestoreFromState(actorCtx, roomID, loadedState, ra); restored > 0 {
+			logger.Info("restored in-room bots after restart",
+				zap.String("room_id", roomID),
+				zap.Int("bots", restored),
+				zap.String("phase", string(loadedState.Phase)))
+		}
+	})
+
+	// Proactively warm up persisted active rooms on startup so restored bots immediately resume pending turns
+	if persistedRooms, err := st.ListRooms(ctx); err == nil {
+		for _, rm := range persistedRooms {
+			if rm.Status == "ended" {
+				continue
+			}
+			if _, loadErr := roomMgr.GetOrCreate(ctx, rm.ID); loadErr != nil {
+				logger.Warn("failed to warm persisted room on startup", zap.String("room_id", rm.ID), zap.Error(loadErr))
+			}
+		}
+	}
 
 	wsServer := realtime.NewWSServer(jwtMgr, st, roomMgr, logger, metrics)
 	server := api.NewServer(st, jwtMgr, roomMgr, wsServer, logger,

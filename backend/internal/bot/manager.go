@@ -11,11 +11,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
 
@@ -166,4 +168,145 @@ func (m *Manager) BotCount(roomID string) int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.bots[roomID])
+}
+
+// RestoreFromState rehydrates any bot-* players present in a persisted room state after a
+// server/container restart and resumes any in-flight night action, defense, or voting turn.
+func (m *Manager) RestoreFromState(ctx context.Context, roomID string, state engine.State, dispatcher CommandDispatcher) int {
+	if state.Phase == engine.PhaseEnded || len(state.Players) == 0 || dispatcher == nil {
+		return 0
+	}
+
+	m.mu.Lock()
+	existingSet := make(map[string]bool, len(m.bots[roomID]))
+	for _, b := range m.bots[roomID] {
+		existingSet[b.UserID()] = true
+	}
+
+	var restored []*Bot
+	for uid, p := range state.Players {
+		if !strings.HasPrefix(uid, "bot-") || existingSet[uid] {
+			continue
+		}
+		name := p.Name
+		if name == "" {
+			name = uid
+		}
+		b := NewBot(BotConfig{
+			UserID:      uid,
+			Name:        name,
+			Personality: PersonalityRandom,
+			Logger:      m.logger,
+		})
+		b.SetDispatcher(dispatcher, roomID)
+
+		b.mu.Lock()
+		b.role = p.Role
+		b.trueRole = p.TrueRole
+		if b.trueRole == "" {
+			b.trueRole = p.Role
+		}
+		b.team = p.Team
+		b.alive = p.Alive
+		b.hasGhostVote = p.HasGhostVote
+		b.phase = string(state.Phase)
+		b.dayCount = state.DayCount
+		if p.Team == "evil" {
+			b.demonID = state.DemonID
+			b.teammates = append([]string(nil), state.MinionIDs...)
+			b.bluffs = append([]string(nil), state.BluffRoles...)
+		}
+		for otherID, op := range state.Players {
+			if op.IsDM {
+				continue
+			}
+			b.knownPlayers[otherID] = knownPlayer{Alive: op.Alive}
+		}
+		if state.Nomination != nil && !state.Nomination.Resolved {
+			b.lastNominator = state.Nomination.Nominator
+			b.lastNominee = state.Nomination.Nominee
+			b.lastVoteOrder = append([]string(nil), state.Nomination.VoteOrder...)
+			if _, voted := state.Nomination.Votes[uid]; voted {
+				b.hasVoted = true
+			}
+		}
+		b.mu.Unlock()
+
+		restored = append(restored, b)
+		m.bots[roomID] = append(m.bots[roomID], b)
+	}
+	m.mu.Unlock()
+
+	if len(restored) == 0 {
+		return 0
+	}
+
+	restoredMap := make(map[string]*Bot, len(restored))
+	for _, b := range restored {
+		restoredMap[b.UserID()] = b
+	}
+
+	// Resume any pending sequential night action waiting on a restored bot
+	if (state.Phase == engine.PhaseFirstNight || state.Phase == engine.PhaseNight) &&
+		state.SubPhase != engine.SubPhaseNightRuling {
+		for _, act := range state.NightActions {
+			if act.Completed {
+				continue
+			}
+			if b, ok := restoredMap[act.UserID]; ok {
+				actionType := act.ActionType
+				if actionType == "" {
+					if r := game.GetRoleByID(act.RoleID); r != nil {
+						if state.Phase == engine.PhaseFirstNight {
+							actionType = string(r.FirstNightActionType)
+						} else {
+							actionType = string(r.NightActionType)
+						}
+					}
+				}
+				payload := map[string]string{
+					"user_id":     act.UserID,
+					"role_id":     act.RoleID,
+					"action_type": actionType,
+				}
+				go b.handleNightActionPrompt(ctx, payload)
+			}
+			break // Sequential night order: only wake the first pending action
+		}
+	}
+
+	// Resume any pending defense or voting turn waiting on restored bots
+	if state.Nomination != nil && !state.Nomination.Resolved {
+		nom := state.Nomination
+		switch state.SubPhase {
+		case engine.SubPhaseDefense:
+			if !nom.NominatorEnded {
+				if b, ok := restoredMap[nom.Nominator]; ok {
+					go b.maybeEndDefenseAfterDelay(ctx)
+				}
+			} else if !nom.NomineeEnded && nom.Nominee != nom.Nominator {
+				if b, ok := restoredMap[nom.Nominee]; ok {
+					go b.maybeEndDefenseAfterDelay(ctx)
+				}
+			}
+		case engine.SubPhaseVoting:
+			for _, b := range restored {
+				b.mu.Lock()
+				alreadyVoted := b.hasVoted
+				eligible := b.alive || b.hasGhostVote
+				if !alreadyVoted && eligible {
+					b.voteActive = true
+					b.voteRound++
+					round := b.voteRound
+					b.mu.Unlock()
+					go b.maybeVoteAfterDelay(ctx, nom.Nominee, round)
+				} else {
+					b.mu.Unlock()
+				}
+			}
+		}
+	}
+
+	m.logger.Info("restored bots from persisted room state", "room", roomID, "count", len(restored), "phase", string(state.Phase))
+	return len(restored)
 }

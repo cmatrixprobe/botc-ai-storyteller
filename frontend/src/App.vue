@@ -167,7 +167,8 @@ export default {
     syncVisualViewport() {
       if (!window.visualViewport) return;
       const vv = window.visualViewport;
-      if (this.isMobile && (this.isTextInput(document.activeElement) || vv.height < window.innerHeight - 120)) {
+      const shrunk = vv.height > 0 && vv.height < window.innerHeight - 100;
+      if (this.isMobile && shrunk) {
         this.viewportHeightPx = Math.round(vv.height);
         this.keyboardOpen = true;
       } else {
@@ -331,20 +332,12 @@ ul {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-top: calc(44px + env(safe-area-inset-top, 0px)); // TopBar + iOS status bar safe area
-}
-
-// Show bottom nav padding when in game (removed while soft keyboard is open so input bar sits flush above keyboard)
-.app-content:has(+ .bottom-nav) {
-  padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  padding: 0;
 }
 
 #app.keyboard-open {
   .bottom-nav {
     display: none !important;
-  }
-  .app-content {
-    padding-bottom: 0 !important;
   }
 }
 

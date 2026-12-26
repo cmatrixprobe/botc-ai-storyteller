@@ -27,6 +27,9 @@ type BotEventNotifier interface {
 // GameEndedHook is invoked synchronously when a game.ended event is persisted.
 type GameEndedHook func(roomID string, endSeq int64, st engine.State, finishedAt time.Time)
 
+// StateLoadedHook is invoked when a RoomActor finishes loading persisted state from store.
+type StateLoadedHook func(ctx context.Context, roomID string, st engine.State, ra *RoomActor)
+
 // RoomDeps holds shared dependencies for creating RoomActors.
 type RoomDeps struct {
 	Store            *store.Store
@@ -38,4 +41,5 @@ type RoomDeps struct {
 	Judge            game.StorytellerJudge
 	BotNotifier      BotEventNotifier
 	OnGameEnded      GameEndedHook
+	OnStateLoaded    StateLoadedHook
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
 
@@ -226,5 +227,38 @@ func TestDeadBotWithGhostVoteStillParticipatesInSequentialVoting(t *testing.T) {
 	cmd := waitForBotCommand(t, dispatcher.ch)
 	if cmd.Type != "vote" || cmd.ActorUserID != "bot-dead" {
 		t.Fatalf("expected dead bot with ghost vote to cast vote, got %+v", cmd)
+	}
+}
+
+func TestManagerRestoreFromStateResumesPendingNightAction(t *testing.T) {
+	mgr := NewManager(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	dispatcher := &testDispatcher{ch: make(chan types.CommandEnvelope, 4)}
+
+	st := engine.NewState("room-restart-1")
+	st.Edition = "snv"
+	st.Phase = engine.PhaseNight
+	st.NightCount = 2
+	st.DayCount = 1
+	st.DemonID = "bot-a37c4d12"
+	st.Players["human-1"] = engine.Player{UserID: "human-1", Name: "玩家1", SeatNumber: 1, Role: "dreamer", TrueRole: "dreamer", Team: "good", Alive: true}
+	st.Players["bot-a37c4d12"] = engine.Player{UserID: "bot-a37c4d12", Name: "Alice", SeatNumber: 2, Role: "fanggu", TrueRole: "fanggu", Team: "evil", Alive: true}
+	st.NightActions = []engine.NightAction{
+		{UserID: "human-1", RoleID: "dreamer", Order: 1, Completed: true},
+		{UserID: "bot-a37c4d12", RoleID: "fanggu", Order: 2, ActionType: "select_one", Completed: false},
+	}
+
+	restored := mgr.RestoreFromState(context.Background(), st.RoomID, st, dispatcher)
+	if restored != 1 || mgr.BotCount(st.RoomID) != 1 {
+		t.Fatalf("expected 1 restored bot, got restored=%d count=%d", restored, mgr.BotCount(st.RoomID))
+	}
+
+	// Restored Fang Gu bot must automatically wake and submit ability.use without stalling!
+	select {
+	case cmd := <-dispatcher.ch:
+		if cmd.Type != "ability.use" || cmd.ActorUserID != "bot-a37c4d12" {
+			t.Fatalf("expected bot-a37c4d12 ability.use, got %+v", cmd)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for restored bot to resume pending night action")
 	}
 }

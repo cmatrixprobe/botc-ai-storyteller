@@ -201,18 +201,17 @@ export default {
 @import "../vars";
 
 .top-bar {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: calc(44px + env(safe-area-inset-top, 0px));
+  position: relative;
+  flex-shrink: 0;
+  width: 100%;
+  min-height: calc(44px + env(safe-area-inset-top, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: env(safe-area-inset-top, 0px) 12px 0;
-  background: rgba(0, 0, 0, 0.85);
+  background: rgba(0, 0, 0, 0.88);
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  z-index: 100;
+  z-index: 50;
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 

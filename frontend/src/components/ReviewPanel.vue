@@ -882,8 +882,11 @@ export default {
   &.role-type--demon &__token { border-color: $demon; }
 
   &__icon {
-    width: 84%;
-    height: 84%;
+    width: 40px;
+    height: 40px;
+    max-width: 40px;
+    max-height: 40px;
+    display: block;
     object-fit: contain;
   }
 

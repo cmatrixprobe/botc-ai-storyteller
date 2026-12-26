@@ -48,7 +48,7 @@
         </div>
       </div>
 
-      <div class="stats-modal__body">
+      <div class="stats-modal__body" ref="modalBody">
         <div v-if="loadingReview" class="stats-empty">
           <font-awesome-icon icon="spinner" spin /> 正在加载完整上帝视角魔典复盘...
         </div>
@@ -288,6 +288,12 @@
             </div>
           </div>
         </template>
+
+        <!-- Fallback if selectedNick has no matching record yet -->
+        <div v-else class="stats-empty">
+          <p>暂无「{{ selectedNick }}」的已完赛记录。</p>
+          <button class="button stats-retry-btn" @click="selectedNick = '__all__'">查看全服战绩</button>
+        </div>
       </div>
     </div>
   </div>
@@ -372,10 +378,25 @@ export default {
       return rows;
     }
   },
+  watch: {
+    selectedNick() {
+      this.scrollBodyTop();
+    },
+    activeReview() {
+      this.scrollBodyTop();
+    }
+  },
   created() {
     this.loadStats(true);
   },
   methods: {
+    scrollBodyTop() {
+      this.$nextTick(() => {
+        if (this.$refs.modalBody) {
+          this.$refs.modalBody.scrollTop = 0;
+        }
+      });
+    },
     async loadStats(applyDefaultNick = false) {
       this.loading = true;
       this.error = "";
@@ -766,18 +787,28 @@ export default {
   padding: 9px 11px;
 
   &__icon-wrap {
+    position: relative;
     width: 36px;
     height: 36px;
     border-radius: 50%;
     background: #f5efe0;
+    border: 2px solid rgba(255, 255, 255, 0.25);
     display: flex;
     align-items: center;
     justify-content: center;
+    overflow: hidden;
     flex-shrink: 0;
   }
 
-  &__icon { width: 84%; height: 84%; object-fit: contain; }
-  &__dm-icon { font-size: 1.1rem; }
+  &__icon {
+    width: 28px;
+    height: 28px;
+    max-width: 28px;
+    max-height: 28px;
+    display: block;
+    object-fit: contain;
+  }
+  &__dm-icon { font-size: 1.05rem; line-height: 1; }
 
   &__main { flex: 1; min-width: 0; }
   &__top {
