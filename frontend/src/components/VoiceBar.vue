@@ -4,8 +4,24 @@
   [OUT] App.vue（通过 TopBar 语音按钮展开/收起）
   [POS] 大厅与游戏中通用的语音连麦、小黑屋私聊、按住说话与说书人全员闭麦面板 -->
 <template>
-  <transition name="voice-slide">
-    <div class="voice-bar" v-if="panelOpen && roomId">
+  <div class="voice-root">
+    <!-- Floating 1-click Small Dark Room invite banner (visible even when VoiceBar is collapsed) -->
+    <transition name="voice-slide">
+      <div class="voice-invite-banner" v-if="incomingInvite && roomId">
+        <div class="voice-invite-banner__shell">
+          <span class="voice-invite-banner__text">
+            🚪 <strong>{{ inviteSenderLabel }}</strong> 邀请你进入「{{ channelLabel(incomingInvite.channel) }}」私聊
+          </span>
+          <div class="voice-invite-banner__actions">
+            <button type="button" class="voice-ctrl is-primary" @click="acceptInvite">同意进入</button>
+            <button type="button" class="voice-ctrl" @click="dismissInvite">婉拒</button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <transition name="voice-slide">
+      <div class="voice-bar" v-if="panelOpen && roomId">
       <div class="voice-bar__shell">
         <!-- Header row -->
         <div class="voice-bar__head">
@@ -135,7 +151,8 @@
         <p class="voice-bar__error" v-if="error">{{ error }}</p>
       </div>
     </div>
-  </transition>
+    </transition>
+  </div>
 </template>
 
 <script>
@@ -166,9 +183,16 @@ export default {
       "pttMode",
       "pttHolding",
       "peers",
+      "incomingInvite",
       "error"
     ]),
     ...mapState("ui", ["settings"]),
+    inviteSenderLabel() {
+      if (!this.incomingInvite) return "";
+      const seat = this.incomingInvite.fromSeat > 0 ? `${this.incomingInvite.fromSeat}号` : "";
+      const name = this.incomingInvite.fromName ? ` ${this.incomingInvite.fromName}` : "";
+      return `${seat}${name}`.trim() || "队友";
+    },
     canManageRoom() {
       return !!(this.isRoomOwner || this.isDM);
     },
@@ -235,6 +259,20 @@ export default {
     },
     toggleForceMuteAll() {
       voiceService.sendForceMuteAll(this.roomId, !this.forceMuted);
+    },
+    dismissInvite() {
+      this.$store.commit("voice/clearIncomingInvite");
+    },
+    async acceptInvite() {
+      const inv = this.incomingInvite;
+      if (!inv || !this.roomId) return;
+      this.$store.commit("voice/clearIncomingInvite");
+      await this.selectChannel(inv.channel);
+      if (inv.fromSeat > 0) {
+        this.$store.commit("chat/setActiveChannel", "whisper");
+        this.$store.commit("chat/setActiveWhisperTarget", inv.fromSeat);
+      }
+      this.$store.commit("voice/togglePanel", true);
     }
   }
 };
@@ -242,6 +280,42 @@ export default {
 
 <style lang="scss" scoped>
 @import "../vars";
+
+.voice-invite-banner {
+  position: fixed;
+  top: calc(50px + env(safe-area-inset-top, 0px));
+  left: 0;
+  right: 0;
+  z-index: 135;
+  padding: 6px 12px 0;
+  pointer-events: none;
+
+  &__shell {
+    pointer-events: auto;
+    max-width: 520px;
+    margin: 0 auto;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: rgba(20, 20, 30, 0.96);
+    border: 2px solid rgba($townsfolk, 0.65);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  &__text {
+    font-size: 0.78rem;
+    color: #dbeafe;
+  }
+
+  &__actions {
+    display: flex;
+    gap: 6px;
+  }
+}
 
 .voice-bar {
   position: fixed;

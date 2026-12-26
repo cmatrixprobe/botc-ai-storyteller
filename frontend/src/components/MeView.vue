@@ -3,67 +3,112 @@
   [POS] 玩家个人信息面板，查看自己的角色与能力 -->
 <template>
   <div class="me-view">
-    <!-- Role card -->
-    <div class="me-view__role-card" v-if="myRole">
-      <div class="me-view__role-header" :class="'team-' + myRole.team">
-        <img
-          v-if="roleIcon"
-          class="me-view__role-icon"
-          :src="roleIcon"
-          :alt="myRole.roleName"
-        />
-        <div class="me-view__role-info">
-          <h3 class="me-view__role-name">{{ roleDisplayName }}</h3>
-          <span class="me-view__role-team">{{ $t('teams.' + myRole.team) }}</span>
+    <!-- Privacy veil toggle bar (prevents shoulder-surfing during in-person/LAN games) -->
+    <div class="me-view__privacy-bar" v-if="myRole">
+      <span class="me-view__privacy-hint">{{ identityHidden ? '底牌已遮盖（防偷窥）' : '我的身份底牌' }}</span>
+      <button
+        type="button"
+        class="me-view__privacy-btn"
+        :class="{ active: identityHidden }"
+        @click="identityHidden = !identityHidden"
+      >
+        <font-awesome-icon icon="eye" />
+        <span>{{ identityHidden ? '显示底牌' : '一键遮盖' }}</span>
+      </button>
+    </div>
+
+    <!-- Role card (covered when privacy veil is on) -->
+    <div
+      v-if="myRole && identityHidden"
+      class="me-view__veil"
+      @click="identityHidden = false"
+    >
+      <div class="me-view__veil-title">身份信息已隐藏</div>
+      <div class="me-view__veil-sub">轻点此处临时查看底牌、邪恶队友与伪装身份</div>
+    </div>
+
+    <template v-else>
+      <!-- Role card -->
+      <div class="me-view__role-card" v-if="myRole">
+        <div class="me-view__role-header" :class="'team-' + myRole.team">
+          <img
+            v-if="roleIcon"
+            class="me-view__role-icon"
+            :src="roleIcon"
+            :alt="myRole.roleName"
+          />
+          <div class="me-view__role-info">
+            <h3 class="me-view__role-name">{{ roleDisplayName }}</h3>
+            <span class="me-view__role-team">{{ $t('teams.' + myRole.team) }}</span>
+          </div>
+        </div>
+        <div class="me-view__ability">
+          <span class="me-view__label">{{ $t('me.ability') }}</span>
+          <p class="me-view__ability-text">{{ abilityText }}</p>
         </div>
       </div>
-      <div class="me-view__ability">
-        <span class="me-view__label">{{ $t('me.ability') }}</span>
-        <p class="me-view__ability-text">{{ abilityText }}</p>
+
+      <!-- No role yet -->
+      <div class="me-view__no-role" v-else>
+        <p>{{ $t('me.noRole') }}</p>
       </div>
-    </div>
 
-    <!-- No role yet -->
-    <div class="me-view__no-role" v-else>
-      <p>{{ $t('me.noRole') }}</p>
-    </div>
-
-    <!-- Evil Teammates (visible throughout the game for Demon & Minions) -->
-    <div class="me-view__teammates" v-if="isEvil && evilTeammateRows.length">
-      <span class="me-view__section-title">邪恶阵营队友</span>
-      <div class="me-view__teammate-list">
-        <div
-          v-for="(item, idx) in evilTeammateRows"
-          :key="idx"
-          class="me-view__teammate"
-          :class="'is-' + item.kind"
-        >
-          <span class="me-view__teammate-role">{{ item.label }}</span>
-          <span class="me-view__teammate-seat">{{ item.seatText }}</span>
+      <!-- Evil Teammates (visible throughout the game for Demon & Minions) -->
+      <div class="me-view__teammates" v-if="isEvil && evilTeammateRows.length">
+        <span class="me-view__section-title">邪恶阵营队友</span>
+        <div class="me-view__teammate-list">
+          <div
+            v-for="(item, idx) in evilTeammateRows"
+            :key="idx"
+            class="me-view__teammate"
+            :class="'is-' + item.kind"
+          >
+            <span class="me-view__teammate-role">{{ item.label }}</span>
+            <span class="me-view__teammate-seat">{{ item.seatText }}</span>
+          </div>
         </div>
       </div>
-    </div>
 
-    <!-- Demon bluffs -->
-    <div class="me-view__bluffs" v-if="bluffs.some(b => b)">
-      <span class="me-view__section-title">{{ $t('me.bluffs') }}</span>
-      <div class="me-view__bluff-list">
-        <span
-          v-for="(bluff, i) in bluffs"
-          :key="i"
-          class="me-view__bluff"
-        >{{ bluffName(bluff) }}</span>
+      <!-- Demon bluffs -->
+      <div class="me-view__bluffs" v-if="bluffs.some(b => b)">
+        <span class="me-view__section-title">{{ $t('me.bluffs') }}</span>
+        <div class="me-view__bluff-list">
+          <span
+            v-for="(bluff, i) in bluffs"
+            :key="i"
+            class="me-view__bluff"
+          >{{ bluffName(bluff) }}</span>
+        </div>
       </div>
-    </div>
+    </template>
 
-    <!-- Notes -->
+    <!-- Notes with quick-insert phase/seat chips (auto-persisted per room) -->
     <div class="me-view__notes">
-      <span class="me-view__section-title">{{ $t('me.notes') }}</span>
+      <div class="me-view__notes-head">
+        <span class="me-view__section-title">{{ $t('me.notes') }}（自动保存）</span>
+      </div>
+      <div class="me-view__quick-chips">
+        <button
+          v-for="chip in quickPhaseChips"
+          :key="chip"
+          type="button"
+          class="me-view__chip"
+          @click="insertChip(chip)"
+        >{{ chip }}</button>
+        <button
+          v-for="pl in sortedSeatedPlayers"
+          :key="pl.seatIndex"
+          type="button"
+          class="me-view__chip is-seat"
+          @click="insertChip(`${pl.seatIndex}号`)"
+        >{{ pl.seatIndex }}号</button>
+      </div>
       <textarea
+        ref="notesInput"
         class="me-view__notes-input"
         v-model="notesText"
         :placeholder="$t('me.notesPlaceholder')"
-        rows="4"
+        rows="5"
         @input="saveNotes"
       ></textarea>
     </div>
@@ -78,13 +123,24 @@ export default {
   data() {
     return {
       notesText: '',
-      saveDebounce: null
+      saveDebounce: null,
+      identityHidden: false
     };
   },
   computed: {
     ...mapState("players", ["myRole", "bluffs", "players"]),
     ...mapState("night", ["teamRecognition"]),
+    ...mapState("game", ["dayCount"]),
     ...mapState("ui", ["notes"]),
+    quickPhaseChips() {
+      const d = Math.max(1, this.dayCount || 1);
+      return [`N${d}`, `D${d}`, '双跳', '已查好', '疑毒/醉'];
+    },
+    sortedSeatedPlayers() {
+      return [...(this.players || [])]
+        .filter(p => p && p.seatIndex > 0)
+        .sort((a, b) => a.seatIndex - b.seatIndex);
+    },
     isEvil() {
       return this.myRole && this.myRole.team === 'evil';
     },
@@ -147,7 +203,15 @@ export default {
       clearTimeout(this.saveDebounce);
       this.saveDebounce = setTimeout(() => {
         this.$store.commit("ui/setNotes", this.notesText);
-      }, 500);
+      }, 300);
+    },
+    insertChip(token) {
+      const prefix = this.notesText && !this.notesText.endsWith(' ') && !this.notesText.endsWith('\n') ? ' ' : '';
+      this.notesText = `${this.notesText}${prefix}${token} `;
+      this.$store.commit("ui/setNotes", this.notesText);
+      this.$nextTick(() => {
+        if (this.$refs.notesInput) this.$refs.notesInput.focus();
+      });
     },
     bluffName(bluff) {
       if (!bluff) return '—';
@@ -298,6 +362,93 @@ export default {
 
   &__notes {
     margin-bottom: 16px;
+  }
+
+  &__privacy-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+
+  &__privacy-hint {
+    font-size: 0.72rem;
+    opacity: 0.55;
+    letter-spacing: 0.06em;
+  }
+
+  &__privacy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 0.72rem;
+    cursor: pointer;
+
+    &.active {
+      border-color: $fabled;
+      background: rgba($fabled, 0.18);
+      color: $fabled;
+    }
+  }
+
+  &__veil {
+    background: rgba(14, 14, 24, 0.88);
+    border: 2px dashed rgba(255, 255, 255, 0.22);
+    border-radius: 12px;
+    padding: 30px 16px;
+    text-align: center;
+    margin-bottom: 16px;
+    cursor: pointer;
+  }
+
+  &__veil-title {
+    font-size: 0.96rem;
+    font-weight: 600;
+    margin-bottom: 6px;
+    color: rgba(255, 255, 255, 0.9);
+  }
+
+  &__veil-sub {
+    font-size: 0.75rem;
+    opacity: 0.55;
+  }
+
+  &__notes-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  &__quick-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+
+  &__chip {
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba($townsfolk, 0.35);
+    background: rgba($townsfolk, 0.12);
+    color: #b7d7ff;
+    font-size: 0.7rem;
+    cursor: pointer;
+
+    &.is-seat {
+      border-color: rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.06);
+      color: rgba(255, 255, 255, 0.86);
+    }
+
+    &:active {
+      transform: scale(0.95);
+    }
   }
 
   &__notes-input {

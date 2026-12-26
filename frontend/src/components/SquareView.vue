@@ -11,9 +11,33 @@
       <div class="square-view__spectator-text">
         <font-awesome-icon icon="eye" />
         <span v-if="isNightPhase">观战模式 · 🌙 当前为夜晚阶段，等待玩家们完成夜晚行动后天亮</span>
-        <span v-else>观战模式 · 对局进行中，可围观广场与公屏，本局「再来一局」后即可落座</span>
+        <span v-else>观战模式 · 对局进行中，可围观广场与公屏（房主可将空缺 Bot 座位直接转让给你）</span>
       </div>
       <button class="square-view__spectator-exit" @click="exitSpectate">退出观战</button>
+    </div>
+
+    <!-- Self AI Proxy Banner (if player was temporarily proxied by owner/DM) -->
+    <div v-if="isMeProxied" class="square-view__proxy-banner">
+      <span>🤖 你当前处于 AI 临时托管中（自动代劳投票与夜晚行动）</span>
+      <button class="square-view__spectator-exit" @click="cancelMyProxy">我回来了 · 解除托管</button>
+    </div>
+
+    <!-- Daytime Execution Threshold & On-the-Block Status Bar (Feature #2) -->
+    <div v-if="showExecutionBar" class="square-view__exec-bar" :class="{ 'has-block': !!onTheBlock }">
+      <template v-if="onTheBlock">
+        <span class="square-view__exec-main">
+          ⚖️ 当前待处决：<strong>{{ onTheBlockLabel }}</strong>（{{ onTheBlock.votesFor }} 票）
+        </span>
+        <span class="square-view__exec-sub">
+          反超需 ≥ {{ onTheBlock.votesFor + 1 }} 票 · 存活 {{ aliveCount }} 人
+        </span>
+      </template>
+      <template v-else>
+        <span class="square-view__exec-main">
+          ⚖️ 处决门槛：过半需 <strong>{{ majorityNeeded }}</strong> 票（存活 {{ aliveCount }} 人）
+        </span>
+        <span class="square-view__exec-sub">当前暂无待处决玩家</span>
+      </template>
     </div>
 
     <!-- Player circle -->
@@ -85,6 +109,7 @@
 import { mapState } from "vuex";
 import PlayerCircle from "./PlayerCircle";
 import AliveCounter from "./AliveCounter";
+import apiService from "../services/ApiService";
 
 export default {
   name: "SquareView",
@@ -95,16 +120,34 @@ export default {
     };
   },
   computed: {
-    ...mapState(["edition", "isDM", "seatIndex"]),
+    ...mapState(["roomId", "playerId", "edition", "isDM", "seatIndex", "proxyUserIds"]),
     ...mapState("game", ["phase"]),
+    ...mapState("vote", { voteSubPhase: "subPhase", onTheBlock: "onTheBlock" }),
+    ...mapState("players", ["myRole", "players"]),
     isSpectating() {
       return !this.isDM && this.seatIndex < 1;
+    },
+    isMeProxied() {
+      return !!(this.playerId && Array.isArray(this.proxyUserIds) && this.proxyUserIds.includes(this.playerId));
     },
     isNightPhase() {
       return this.phase === "first_night" || this.phase === "night";
     },
-    ...mapState("vote", { voteSubPhase: "subPhase" }),
-    ...mapState("players", ["myRole"]),
+    showExecutionBar() {
+      return this.phase === "day" || this.phase === "nomination" || this.phase === "voting";
+    },
+    aliveCount() {
+      return (this.players || []).filter(p => p && p.isAlive).length;
+    },
+    majorityNeeded() {
+      return Math.max(1, Math.ceil(this.aliveCount / 2));
+    },
+    onTheBlockLabel() {
+      if (!this.onTheBlock) return "";
+      const pl = (this.players || []).find(p => p && p.seatIndex === this.onTheBlock.seatNumber);
+      const name = pl && pl.name && pl.name !== "Player" && pl.name !== `玩家${pl.seatIndex}` ? ` ${pl.name}` : "";
+      return `${this.onTheBlock.seatNumber}号${name}`;
+    },
     ...mapState("night", ["step", "targets", "selectedTargets", "roleId", "actionType"]),
     isNightSelecting() {
       return this.step === 'selecting';
@@ -204,6 +247,17 @@ export default {
     exitSpectate() {
       this.$store.dispatch("resetAll");
     },
+    async cancelMyProxy() {
+      if (!this.roomId || !this.playerId) return;
+      try {
+        const res = await apiService.togglePlayerProxy(this.roomId, this.playerId, false);
+        if (res && Array.isArray(res.proxy_user_ids)) {
+          this.$store.commit("setProxyUserIds", res.proxy_user_ids);
+        }
+      } catch (e) {
+        this.$store.commit("ui/showToast", { message: (e && e.message) || "解除托管失败", type: "error" });
+      }
+    },
     isNightTargetSelectable(player) {
       if (!this.isNightSelecting || !Array.isArray(this.targets)) return false;
       return this.targets.some(target => target && target.seatIndex === player.seatIndex);
@@ -299,6 +353,50 @@ export default {
     cursor: pointer;
     white-space: nowrap;
     &:hover { background: rgba($demon, 0.35); border-color: $demon; }
+  }
+
+  &__proxy-banner {
+    margin: 0 12px 6px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: rgba($outsider, 0.16);
+    border: 1px solid rgba($outsider, 0.45);
+    color: #b7ebff;
+    font-size: 0.74rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  &__exec-bar {
+    margin: 0 12px 4px;
+    padding: 5px 12px;
+    border-radius: 8px;
+    background: rgba(20, 20, 30, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    font-size: 0.73rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+
+    &.has-block {
+      background: rgba($demon, 0.18);
+      border-color: rgba($demon, 0.55);
+      color: #ffd5d5;
+    }
+  }
+
+  &__exec-main {
+    font-weight: 600;
+  }
+
+  &__exec-sub {
+    opacity: 0.72;
+    font-size: 0.7rem;
   }
 
   &__circle-container {

@@ -266,6 +266,26 @@ class VoiceService {
     this._sendRaw("voice_mute_all", { room_id: roomId, muted: !!muted });
   }
 
+  sendCabinInvite(roomId, toUserId, channel) {
+    if (!this._sendRaw || !roomId || !toUserId || !channel) return;
+    this._sendRaw("voice_invite", {
+      room_id: roomId,
+      to_user_id: toUserId,
+      channel
+    });
+  }
+
+  handleVoiceInvite(payload) {
+    if (!payload || !payload.from_user_id || !payload.channel || !this._store) return;
+    this._store.commit("voice/setIncomingInvite", {
+      fromUserId: payload.from_user_id,
+      fromName: payload.from_name || "",
+      fromSeat: payload.from_seat || 0,
+      channel: payload.channel,
+      receivedAt: Date.now()
+    });
+  }
+
   handleForceMuteAll(payload) {
     const isDM = !!(this._store && this._store.state.isDM);
     this._forceMuted = !!(payload && payload.muted) && !isDM;

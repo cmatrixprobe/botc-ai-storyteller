@@ -159,21 +159,26 @@ func (m *Manager) AddBots(ctx context.Context, req AddBotsRequest, dispatcher Co
 }
 
 // OnEvent broadcasts an event to all bots in a room.
-// If a bot is kicked or leaves via player.left, also removes it from the room's bot slice.
+// If a bot is kicked/leaves via player.left or replaced via bot.taken_over, also removes it from memory.
 func (m *Manager) OnEvent(ctx context.Context, roomID string, ev types.Event) {
-	if ev.EventType == "player.left" {
+	if ev.EventType == "player.left" || ev.EventType == "bot.taken_over" {
 		var pl map[string]string
 		_ = json.Unmarshal(ev.Payload, &pl)
-		leftUID := pl["user_id"]
-		if leftUID == "" {
-			leftUID = ev.ActorUserID
+		removeUID := ""
+		if ev.EventType == "bot.taken_over" {
+			removeUID = pl["bot_user_id"]
+		} else {
+			removeUID = pl["user_id"]
+			if removeUID == "" {
+				removeUID = ev.ActorUserID
+			}
 		}
-		if strings.HasPrefix(leftUID, "bot-") {
+		if removeUID != "" {
 			m.mu.Lock()
 			list := m.bots[roomID]
 			kept := list[:0]
 			for _, b := range list {
-				if b.UserID() != leftUID {
+				if b.UserID() != removeUID {
 					kept = append(kept, b)
 				}
 			}
@@ -351,4 +356,152 @@ func (m *Manager) RestoreFromState(ctx context.Context, roomID string, state eng
 
 	m.logger.Info("restored bots from persisted room state", "room", roomID, "count", len(restored), "phase", string(state.Phase))
 	return len(restored)
+}
+
+// SetProxyBot enables or disables a temporary AI proxy Bot controlling a seated human player
+// (e.g., when a friend steps away mid-game so the whole table doesn't stall).
+func (m *Manager) SetProxyBot(ctx context.Context, roomID, userID string, state engine.State, dispatcher CommandDispatcher, enabled bool) bool {
+	if roomID == "" || userID == "" || strings.HasPrefix(userID, "bot-") {
+		return false
+	}
+	if !enabled {
+		m.mu.Lock()
+		list := m.bots[roomID]
+		kept := list[:0]
+		removed := false
+		for _, b := range list {
+			if b.UserID() == userID {
+				removed = true
+				continue
+			}
+			kept = append(kept, b)
+		}
+		m.bots[roomID] = kept
+		m.mu.Unlock()
+		return removed
+	}
+
+	p, ok := state.Players[userID]
+	if !ok || p.IsDM || dispatcher == nil || state.Phase == engine.PhaseEnded {
+		return false
+	}
+
+	m.mu.Lock()
+	for _, b := range m.bots[roomID] {
+		if b.UserID() == userID {
+			m.mu.Unlock()
+			return true
+		}
+	}
+	name := p.Name
+	if name == "" {
+		name = userID
+	}
+	b := NewBot(BotConfig{
+		UserID:      userID,
+		Name:        name,
+		Personality: PersonalityRandom,
+		Logger:      m.logger,
+	})
+	b.SetDispatcher(dispatcher, roomID)
+
+	b.mu.Lock()
+	b.role = p.Role
+	b.trueRole = p.TrueRole
+	if b.trueRole == "" {
+		b.trueRole = p.Role
+	}
+	b.team = p.Team
+	b.alive = p.Alive
+	b.hasGhostVote = p.HasGhostVote
+	b.phase = string(state.Phase)
+	b.dayCount = state.DayCount
+	if p.Team == "evil" {
+		b.demonID = state.DemonID
+		b.teammates = append([]string(nil), state.MinionIDs...)
+		b.bluffs = append([]string(nil), state.BluffRoles...)
+	}
+	for otherID, op := range state.Players {
+		if op.IsDM {
+			continue
+		}
+		b.knownPlayers[otherID] = knownPlayer{Alive: op.Alive}
+	}
+	if state.Nomination != nil && !state.Nomination.Resolved {
+		b.lastNominator = state.Nomination.Nominator
+		b.lastNominee = state.Nomination.Nominee
+		b.lastVoteOrder = append([]string(nil), state.Nomination.VoteOrder...)
+		if _, voted := state.Nomination.Votes[userID]; voted {
+			b.hasVoted = true
+		}
+	}
+	b.mu.Unlock()
+
+	m.bots[roomID] = append(m.bots[roomID], b)
+	m.mu.Unlock()
+
+	// Immediately resume any pending turn currently waiting on this proxied player
+	if (state.Phase == engine.PhaseFirstNight || state.Phase == engine.PhaseNight) &&
+		state.SubPhase != engine.SubPhaseNightRuling {
+		for _, act := range state.NightActions {
+			if act.Completed {
+				continue
+			}
+			if act.UserID == userID {
+				actionType := act.ActionType
+				if actionType == "" {
+					if r := game.GetRoleByID(act.RoleID); r != nil {
+						if state.Phase == engine.PhaseFirstNight {
+							actionType = string(r.FirstNightActionType)
+						} else {
+							actionType = string(r.NightActionType)
+						}
+					}
+				}
+				go b.handleNightActionPrompt(ctx, map[string]string{
+					"user_id":     act.UserID,
+					"role_id":     act.RoleID,
+					"action_type": actionType,
+				})
+			}
+			break
+		}
+	}
+	if state.Nomination != nil && !state.Nomination.Resolved {
+		nom := state.Nomination
+		switch state.SubPhase {
+		case engine.SubPhaseDefense:
+			if (!nom.NominatorEnded && nom.Nominator == userID) || (nom.NominatorEnded && !nom.NomineeEnded && nom.Nominee == userID) {
+				go b.maybeEndDefenseAfterDelay(ctx)
+			}
+		case engine.SubPhaseVoting:
+			b.mu.Lock()
+			alreadyVoted := b.hasVoted
+			eligible := b.alive || b.hasGhostVote
+			if !alreadyVoted && eligible {
+				b.voteActive = true
+				b.voteRound++
+				round := b.voteRound
+				b.mu.Unlock()
+				go b.maybeVoteAfterDelay(ctx, nom.Nominee, round)
+			} else {
+				b.mu.Unlock()
+			}
+		}
+	}
+	m.logger.Info("enabled temporary AI proxy for human player", "room", roomID, "user_id", userID)
+	return true
+}
+
+// ProxyUserIDs returns the user IDs of seated human players currently controlled by a temporary AI proxy.
+func (m *Manager) ProxyUserIDs(roomID string) []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, 0)
+	for _, b := range m.bots[roomID] {
+		if !strings.HasPrefix(b.UserID(), "bot-") {
+			out = append(out, b.UserID())
+		}
+	}
+	return out
 }

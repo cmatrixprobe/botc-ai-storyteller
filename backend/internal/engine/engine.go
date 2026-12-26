@@ -64,6 +64,8 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		return handleSetName(state, cmd)
 	case "kick_player":
 		return handleKickPlayer(state, cmd)
+	case "takeover_bot":
+		return handleTakeoverBot(state, cmd)
 	case "shuffle_seats":
 		return handleShuffleSeats(state, cmd)
 	case "claim_seat":
@@ -1041,29 +1043,13 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 		return events, acceptedResult(cmd.CommandID), nil
 	}
 
-	var resolveEvents []types.Event
-	switch workingState.Edition {
-	case string(game.EditionBadMoonRising):
-		resolveEvents = resolveNightBMR(workingState, cmd, judge)
-	case string(game.EditionSectsAndViolet):
-		resolveEvents = resolveNightSnV(workingState, cmd, judge)
-	default:
-		resolveEvents = resolveNightWithJudge(workingState, cmd, judge)
-	}
+	resolveEvents := resolveNightAuto(workingState, cmd, judge)
 	events = append(events, resolveEvents...)
 
 	stateCopy := workingState.Copy()
 	applyResolveEffects(&stateCopy, resolveEvents)
 
-	var infoEvents []types.Event
-	switch stateCopy.Edition {
-	case string(game.EditionBadMoonRising):
-		infoEvents = distributeNightInfoBMR(stateCopy, cmd, judge)
-	case string(game.EditionSectsAndViolet):
-		infoEvents = distributeNightInfoSnV(stateCopy, cmd, judge)
-	default:
-		infoEvents = distributeNightInfoWithJudge(stateCopy, cmd, judge)
-	}
+	infoEvents := distributeNightInfoAuto(stateCopy, cmd, judge)
 	events = append(events, infoEvents...)
 
 	events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, resolveEvents)))
@@ -1156,30 +1142,14 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		}
 
 		// AI 自动说书人模式：所有行动收集完毕 → 统一结算 → 信息分发 → 天亮
-		var resolveEvents []types.Event
-		switch workingState.Edition {
-		case string(game.EditionBadMoonRising):
-			resolveEvents = resolveNightBMR(workingState, cmd, judge)
-		case string(game.EditionSectsAndViolet):
-			resolveEvents = resolveNightSnV(workingState, cmd, judge)
-		default:
-			resolveEvents = resolveNightWithJudge(workingState, cmd, judge)
-		}
+		resolveEvents := resolveNightAuto(workingState, cmd, judge)
 		events = append(events, resolveEvents...)
 
 		// 应用结算效果到 state 副本，用于信息分发
 		stateCopy := workingState.Copy()
 		applyResolveEffects(&stateCopy, resolveEvents)
 
-		var infoEvents []types.Event
-		switch stateCopy.Edition {
-		case string(game.EditionBadMoonRising):
-			infoEvents = distributeNightInfoBMR(stateCopy, cmd, judge)
-		case string(game.EditionSectsAndViolet):
-			infoEvents = distributeNightInfoSnV(stateCopy, cmd, judge)
-		default:
-			infoEvents = distributeNightInfoWithJudge(stateCopy, cmd, judge)
-		}
+		infoEvents := distributeNightInfoAuto(stateCopy, cmd, judge)
 		events = append(events, infoEvents...)
 
 		events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, resolveEvents)))

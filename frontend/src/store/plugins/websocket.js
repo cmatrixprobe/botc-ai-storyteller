@@ -186,6 +186,11 @@ class WebSocketManager {
           typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
         );
         break;
+      case 'voice_invite':
+        voiceService.handleVoiceInvite(
+          typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
+        );
+        break;
       case 'event': {
         let pe;
         if (typeof parsed.payload === 'string') {
@@ -219,6 +224,11 @@ class WebSocketManager {
     if (!this._roomId) return;
     apiService.getRoomState(this._roomId).then(state => {
       syncRoomState(state, this._store);
+    }).catch(() => {});
+    apiService.getRoomManageInfo(this._roomId).then(info => {
+      if (info && Array.isArray(info.proxy_user_ids)) {
+        this._store.commit('setProxyUserIds', info.proxy_user_ids);
+      }
     }).catch(() => {});
   }
 

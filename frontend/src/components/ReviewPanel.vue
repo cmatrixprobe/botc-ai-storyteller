@@ -23,12 +23,12 @@
 
     <!-- TAB 1: Grimoire Circle (limpy01/townsquare review perspective + phase stepper) -->
     <div v-if="activeTab === 'grimoire'" class="review-panel__section">
-      <!-- Phase timeline stepper -->
+      <!-- Phase timeline stepper + scrubber + autoplay -->
       <div class="review-panel__stepper" v-if="snapshots.length > 0">
         <button
           class="review-panel__step-arrow"
           :disabled="snapshotIdx <= 0"
-          @click="snapshotIdx = Math.max(0, snapshotIdx - 1)"
+          @click="stepSnapshot(-1)"
         >‹ 上一阶段</button>
         <div class="review-panel__step-pills">
           <button
@@ -36,23 +36,78 @@
             :key="snap.id"
             class="review-panel__step-pill"
             :class="{ active: idx === snapshotIdx }"
-            @click="snapshotIdx = idx"
+            @click="selectSnapshot(idx)"
           >{{ snap.label }}</button>
         </div>
         <button
           class="review-panel__step-arrow"
           :disabled="snapshotIdx >= snapshots.length - 1"
-          @click="snapshotIdx = Math.min(snapshots.length - 1, snapshotIdx + 1)"
+          @click="stepSnapshot(1)"
         >下一阶段 ›</button>
       </div>
 
-      <!-- Current phase summary + realive toggle (like limpy01/townsquare realivePlayers) -->
+      <div class="review-panel__scrubber" v-if="snapshots.length > 1">
+        <button
+          type="button"
+          class="review-panel__play-btn"
+          @click="toggleAutoplay"
+        >
+          <font-awesome-icon :icon="isAutoplaying ? 'stop' : 'play'" />
+          <span>{{ isAutoplaying ? '停止回放' : '自动回放' }}</span>
+        </button>
+        <input
+          type="range"
+          class="review-panel__range"
+          :min="0"
+          :max="snapshots.length - 1"
+          :value="snapshotIdx"
+          @input="selectSnapshot(parseInt($event.target.value, 10))"
+        />
+        <span class="review-panel__range-num">{{ snapshotIdx + 1 }}/{{ snapshots.length }}</span>
+      </div>
+
+      <!-- Current phase summary + realive toggle + Battle Report Poster Export -->
       <div class="review-panel__meta-bar" v-if="currentSnapshot">
         <span class="review-panel__summary">{{ currentSnapshot.summary }}</span>
-        <label class="review-panel__realive-toggle">
-          <input type="checkbox" v-model="showAllAlive" />
-          <span>隐藏死亡遮罩（清晰查看全部角色）</span>
-        </label>
+        <div class="review-panel__meta-actions">
+          <label class="review-panel__realive-toggle">
+            <input type="checkbox" v-model="showAllAlive" />
+            <span>隐藏死亡遮罩</span>
+          </label>
+          <button
+            type="button"
+            class="review-panel__poster-btn"
+            :disabled="generatingPoster"
+            @click="generateBattlePoster"
+          >
+            <font-awesome-icon icon="download" />
+            <span>{{ generatingPoster ? '生成中...' : '保存战报长图' }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Generated Battle Report Poster Preview Modal (long-press to save on iOS/WeChat, click to download on Desktop) -->
+      <div v-if="posterDataUrl" class="review-poster-overlay" @click.self="posterDataUrl = ''">
+        <div class="review-poster-modal">
+          <div class="review-poster-modal__head">
+            <span>战报长图已生成（手机可长按图片保存）</span>
+            <button type="button" class="review-poster-modal__close" @click="posterDataUrl = ''">
+              <font-awesome-icon icon="times" />
+            </button>
+          </div>
+          <div class="review-poster-modal__body">
+            <img :src="posterDataUrl" alt="血染钟楼复盘战报" class="review-poster-modal__img" />
+          </div>
+          <div class="review-poster-modal__foot">
+            <a
+              :href="posterDataUrl"
+              :download="`botc-report-${(report && report.room_id) || 'match'}.png`"
+              class="button townsfolk review-poster-modal__dl"
+            >
+              <font-awesome-icon icon="download" /> 下载图片 PNG
+            </a>
+          </div>
+        </div>
       </div>
 
       <!-- Circular Grimoire -->
@@ -357,6 +412,10 @@ export default {
       snapshotIdx: 0,
       showAllAlive: false,
       selectedUserId: "",
+      isAutoplaying: false,
+      autoplayTimer: null,
+      generatingPoster: false,
+      posterDataUrl: "",
       viewportWidth: typeof window !== "undefined" ? window.innerWidth : 900
     };
   },
@@ -437,6 +496,7 @@ export default {
     window.addEventListener("resize", this._onResize);
   },
   beforeDestroy() {
+    this.stopAutoplay();
     if (this._onResize) window.removeEventListener("resize", this._onResize);
   },
   methods: {
@@ -592,6 +652,174 @@ export default {
     slayerResultLabel(res) {
       if (res === "killed" || res === "killed_night") return "命中恶魔！";
       return "无事发生";
+    },
+    stopAutoplay() {
+      this.isAutoplaying = false;
+      clearInterval(this.autoplayTimer);
+      this.autoplayTimer = null;
+    },
+    selectSnapshot(idx) {
+      this.stopAutoplay();
+      this.snapshotIdx = Math.max(0, Math.min(this.snapshots.length - 1, idx));
+    },
+    stepSnapshot(delta) {
+      this.selectSnapshot(this.snapshotIdx + delta);
+    },
+    toggleAutoplay() {
+      if (this.isAutoplaying) {
+        this.stopAutoplay();
+        return;
+      }
+      if (this.snapshots.length <= 1) return;
+      if (this.snapshotIdx >= this.snapshots.length - 1) {
+        this.snapshotIdx = 0;
+      }
+      this.isAutoplaying = true;
+      this.autoplayTimer = setInterval(() => {
+        if (this.snapshotIdx >= this.snapshots.length - 1) {
+          this.stopAutoplay();
+          return;
+        }
+        this.snapshotIdx += 1;
+      }, 1700);
+    },
+    generateBattlePoster() {
+      if (this.generatingPoster || !this.report) return;
+      this.generatingPoster = true;
+      try {
+        const finalSnap = this.snapshots[this.snapshots.length - 1] || this.currentSnapshot;
+        const players = (finalSnap && Array.isArray(finalSnap.players)) ? finalSnap.players : [];
+        const executedVotes = this.voteHistory.filter(v => v && v.executed);
+        const editionMap = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵" };
+        const edName = editionMap[this.report.edition] || this.report.edition || "血染钟楼";
+        const isGoodWin = this.report.winner === "good";
+
+        const width = 760;
+        const rowH = 44;
+        const headerH = 165;
+        const bluffsH = this.bluffRoles.length ? 68 : 0;
+        const highlightsH = executedVotes.length ? (56 + Math.min(5, executedVotes.length) * 30) : 0;
+        const footerH = 54;
+        const height = headerH + 46 + players.length * rowH + bluffsH + highlightsH + footerH;
+
+        const dpr = 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = width * dpr;
+        canvas.height = height * dpr;
+        const ctx = canvas.getContext("2d");
+        ctx.scale(dpr, dpr);
+
+        // Gothic dark background
+        const bg = ctx.createLinearGradient(0, 0, 0, height);
+        bg.addColorStop(0, "#151524");
+        bg.addColorStop(1, "#0d0d17");
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, width, height);
+
+        // Outer gothic double border
+        ctx.strokeStyle = isGoodWin ? "rgba(62, 134, 245, 0.7)" : "rgba(206, 1, 0, 0.75)";
+        ctx.lineWidth = 3;
+        ctx.strokeRect(14, 14, width - 28, height - 28);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(20, 20, width - 40, height - 40);
+
+        // Header banner
+        ctx.fillStyle = isGoodWin ? "rgba(31, 101, 255, 0.18)" : "rgba(206, 1, 0, 0.18)";
+        ctx.fillRect(28, 28, width - 56, 122);
+
+        ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+        ctx.font = "600 14px sans-serif";
+        ctx.fillText(`血染钟楼 · ${edName} · 房间 #${this.report.room_id || ""}`, 46, 56);
+
+        ctx.fillStyle = isGoodWin ? "#7ec4ff" : "#ff7e7e";
+        ctx.font = "700 32px sans-serif";
+        ctx.fillText(isGoodWin ? "善良阵营获胜" : "邪恶阵营获胜", 46, 100);
+
+        ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+        ctx.font = "400 15px sans-serif";
+        const reasonText = String(this.report.win_reason || "对局已圆满结束").slice(0, 44);
+        ctx.fillText(reasonText, 46, 132);
+
+        // Roster header
+        let y = headerH + 22;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
+        ctx.font = "600 14px sans-serif";
+        ctx.fillText("全员真实身份魔典", 36, y);
+        y += 18;
+
+        const teamColor = {
+          townsfolk: "#7ec4ff",
+          outsider: "#9ee2ff",
+          minion: "#ff9c9c",
+          demon: "#ff5c5c"
+        };
+
+        players.forEach((p, i) => {
+          ctx.fillStyle = i % 2 === 0 ? "rgba(255, 255, 255, 0.04)" : "rgba(255, 255, 255, 0.015)";
+          ctx.fillRect(32, y, width - 64, rowH - 4);
+
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "700 15px sans-serif";
+          ctx.fillText(`${p.seat_number}号`, 46, y + 25);
+
+          ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+          ctx.font = "500 15px sans-serif";
+          ctx.fillText(String(p.name || "玩家").slice(0, 12), 102, y + 25);
+
+          const trueRoleName = this.roleName(p.true_role);
+          const roleDisplay = p.perceived_role && p.perceived_role !== p.true_role
+            ? `${trueRoleName}（以为是${this.roleName(p.perceived_role)}）`
+            : trueRoleName;
+          ctx.fillStyle = teamColor[p.role_type] || (p.team === "evil" ? "#ff7e7e" : "#7ec4ff");
+          ctx.font = "700 15px sans-serif";
+          ctx.fillText(roleDisplay, 270, y + 25);
+
+          ctx.fillStyle = p.alive ? "#95f2bc" : "rgba(255, 255, 255, 0.5)";
+          ctx.font = "500 14px sans-serif";
+          const statusStr = p.alive ? "存活" : `死亡 (${this.deathCauseLabel(p.death_cause)})`;
+          ctx.fillText(statusStr.slice(0, 16), width - 210, y + 25);
+
+          y += rowH;
+        });
+
+        // Bluffs
+        if (this.bluffRoles.length) {
+          y += 14;
+          ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
+          ctx.font = "600 13px sans-serif";
+          const bluffStr = this.bluffRoles.map(id => this.roleName(id)).join(" / ");
+          ctx.fillText(`恶魔伪装身份：${bluffStr}`, 36, y + 18);
+          y += 44;
+        }
+
+        // Execution highlights
+        if (executedVotes.length) {
+          y += 10;
+          ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
+          ctx.font = "600 14px sans-serif";
+          ctx.fillText("关键白天处决记录", 36, y + 14);
+          y += 32;
+          executedVotes.slice(0, 5).forEach(v => {
+            ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+            ctx.font = "400 14px sans-serif";
+            const line = `第${v.day}天：${v.nominator.seat_number}号 提名 ${v.nominee.seat_number}号(${v.nominee.name}) · ${v.votes_for}/${v.threshold}票 处决`;
+            ctx.fillText(line, 44, y + 12);
+            y += 28;
+          });
+        }
+
+        // Footer
+        ctx.fillStyle = "rgba(255, 255, 255, 0.38)";
+        ctx.font = "400 12px sans-serif";
+        ctx.fillText(`血染钟楼 · AI 说书人自托管平台 · ${new Date().toLocaleDateString()}`, 36, height - 28);
+
+        this.posterDataUrl = canvas.toDataURL("image/png");
+      } catch (_e) {
+        this.$store.commit("ui/showToast", { message: "战报图生成失败", type: "error" });
+      } finally {
+        this.generatingPoster = false;
+      }
     }
   }
 };
@@ -612,6 +840,131 @@ export default {
     flex-wrap: wrap;
     justify-content: center;
     margin-bottom: 16px;
+  }
+
+  &__scrubber {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 12px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  &__play-btn,
+  &__poster-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba($townsfolk, 0.55);
+    background: rgba($townsfolk, 0.18);
+    color: #cde3ff;
+    font-size: 0.74rem;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+  }
+
+  &__range {
+    flex: 1;
+    accent-color: $townsfolk;
+    cursor: pointer;
+  }
+
+  &__range-num {
+    font-size: 0.74rem;
+    opacity: 0.7;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__meta-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+}
+
+.review-poster-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  background: rgba(0, 0, 0, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(44px + env(safe-area-inset-top, 0px)) 12px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+.review-poster-modal {
+  width: 100%;
+  max-width: 520px;
+  max-height: 100%;
+  background: rgba(20, 20, 30, 0.96);
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 0.84rem;
+  }
+
+  &__close {
+    background: none;
+    border: none;
+    color: #fff;
+    opacity: 0.7;
+    font-size: 1rem;
+    cursor: pointer;
+  }
+
+  &__body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    text-align: center;
+  }
+
+  &__img {
+    width: 100%;
+    height: auto;
+    border-radius: 8px;
+    display: block;
+  }
+
+  &__foot {
+    padding: 10px 16px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    justify-content: center;
+  }
+
+  &__dl {
+    text-decoration: none;
+    font-size: 0.86rem;
+    padding: 6px 18px;
+  }
+}
+
+.review-panel {
+  // continue existing styles below
+  &__tabs-noop {
+    display: none;
   }
 
   &__tab {

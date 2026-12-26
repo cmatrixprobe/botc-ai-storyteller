@@ -47,6 +47,11 @@
           :class="{ active: activeTab === 'dist' }"
           @click="activeTab = 'dist'"
         >人数配比</button>
+        <button
+          class="ref-modal__tab"
+          :class="{ active: activeTab === 'jinxes' }"
+          @click="activeTab = 'jinxes'"
+        >相克规则 ({{ jinxRules.length }})</button>
       </div>
 
       <div class="ref-modal__body">
@@ -132,6 +137,25 @@
             </table>
           </div>
         </template>
+
+        <!-- TAB 4: Official Jinxes reference (Feature #6) -->
+        <template v-else-if="activeTab === 'jinxes'">
+          <p class="ref-dist-tip">
+            当跨剧本混搭或官方板子中同时出现以下角色组合时，按官方相克规则（Jinxes）执行：
+          </p>
+          <div class="ref-jinx-list">
+            <div v-for="(jx, idx) in jinxRules" :key="idx" class="ref-jinx-card">
+              <div class="ref-jinx-card__head">
+                <img v-if="roleIcon(jx.a)" :src="roleIcon(jx.a)" :alt="jx.a" class="ref-jinx-card__icon" />
+                <strong>{{ roleName(jx.a) }}</strong>
+                <span class="ref-jinx-card__x">×</span>
+                <img v-if="roleIcon(jx.b)" :src="roleIcon(jx.b)" :alt="jx.b" class="ref-jinx-card__icon" />
+                <strong>{{ roleName(jx.b) }}</strong>
+              </div>
+              <p class="ref-jinx-card__body">{{ jx.reason }}</p>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -139,6 +163,7 @@
 
 <script>
 import { mapGetters } from "vuex";
+import { JINX_RULES } from "../jinxes";
 
 export default {
   name: "ReferenceModal",
@@ -146,6 +171,7 @@ export default {
     return {
       activeTab: "roles",
       selectedEditionId: "",
+      jinxRules: JINX_RULES,
       tbRoleGroups: [
         {
           type: "townsfolk",
@@ -428,6 +454,12 @@ export default {
     }
   },
   methods: {
+    roleName(roleId) {
+      const key = "roles." + roleId;
+      if (this.$te && this.$te(key)) return this.$t(key);
+      const r = this.$store.getters.rolesByKey && this.$store.getters.rolesByKey.get(roleId);
+      return (r && r.name) || roleId;
+    },
     roleIcon(roleId) {
       try {
         return require(`../assets/icons/${roleId}.png`);
@@ -451,6 +483,46 @@ export default {
   align-items: center;
   justify-content: center;
   padding: calc(52px + env(safe-area-inset-top, 0px)) 14px calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+.ref-jinx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ref-jinx-card {
+  background: rgba($fabled, 0.08);
+  border: 1px solid rgba($fabled, 0.35);
+  border-radius: 10px;
+  padding: 10px 12px;
+  text-align: left;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 5px;
+    font-size: 0.84rem;
+    color: #ffe399;
+  }
+
+  &__icon {
+    width: 24px;
+    height: 24px;
+    object-fit: contain;
+  }
+
+  &__x {
+    opacity: 0.6;
+  }
+
+  &__body {
+    margin: 0;
+    font-size: 0.78rem;
+    line-height: 1.5;
+    color: rgba(255, 255, 255, 0.88);
+  }
 }
 
 .ref-modal {

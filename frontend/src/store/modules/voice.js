@@ -11,6 +11,7 @@ const state = () => ({
   pttMode: false,
   pttHolding: false,
   peers: [], // [{ user_id, name, seat_number, channel, muted, speaking, is_dm }]
+  incomingInvite: null, // { fromUserId, fromName, fromSeat, channel, receivedAt } | null
   error: ''
 });
 
@@ -50,6 +51,12 @@ const mutations = {
   setError(state, msg) {
     state.error = msg || '';
   },
+  setIncomingInvite(state, inv) {
+    state.incomingInvite = inv || null;
+  },
+  clearIncomingInvite(state) {
+    state.incomingInvite = null;
+  },
   reset(state) {
     state.panelOpen = false;
     state.inVoice = false;
@@ -61,6 +68,7 @@ const mutations = {
     state.pttMode = false;
     state.pttHolding = false;
     state.peers = [];
+    state.incomingInvite = null;
     state.error = '';
   }
 };

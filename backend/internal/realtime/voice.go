@@ -73,6 +73,15 @@ type VoiceMuteAllPayload struct {
 	Muted  bool   `json:"muted"`
 }
 
+type VoiceInvitePayload struct {
+	RoomID       string `json:"room_id"`
+	ToUserID     string `json:"to_user_id"`
+	FromUserID   string `json:"from_user_id,omitempty"`
+	FromName     string `json:"from_name,omitempty"`
+	FromSeat     int    `json:"from_seat,omitempty"`
+	Channel      string `json:"channel"`
+}
+
 type voiceRoom struct {
 	forceMuted bool
 	peers      map[string]VoicePeer     // userID -> VoicePeer
@@ -324,6 +333,39 @@ func (h *VoiceHub) RelaySignal(roomID, fromUserID string, sig VoiceSignalPayload
 		return false
 	}
 	sendFn(b)
+	return true
+}
+
+// SendInvite delivers a one-click Small Dark Room (cabin) invitation to target user's WS sessions.
+func (h *VoiceHub) SendInvite(roomID, fromUserID string, inv VoiceInvitePayload) bool {
+	if inv.ToUserID == "" || inv.ToUserID == fromUserID || !validVoiceChannels[inv.Channel] {
+		return false
+	}
+	h.mu.RLock()
+	vr, ok := h.rooms[roomID]
+	if !ok {
+		h.mu.RUnlock()
+		return false
+	}
+	var targets []func([]byte)
+	for sessID := range vr.userSess[inv.ToUserID] {
+		if fn := vr.sessions[sessID]; fn != nil {
+			targets = append(targets, fn)
+		}
+	}
+	h.mu.RUnlock()
+	if len(targets) == 0 {
+		return false
+	}
+	out := VoiceInvitePayload{
+		RoomID:     roomID,
+		ToUserID:   inv.ToUserID,
+		FromUserID: fromUserID,
+		FromName:   inv.FromName,
+		FromSeat:   inv.FromSeat,
+		Channel:    inv.Channel,
+	}
+	broadcastVoiceMsg(targets, WSMessage{Type: "voice_invite", Payload: mustMarshal(out)})
 	return true
 }
 

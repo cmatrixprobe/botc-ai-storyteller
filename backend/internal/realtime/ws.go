@@ -238,6 +238,11 @@ func (s *Session) handleMessage(msg WSMessage) {
 		if err := json.Unmarshal(msg.Payload, &payload); err == nil {
 			s.handleVoiceMuteAll(msg.RequestID, payload)
 		}
+	case "voice_invite":
+		var payload VoiceInvitePayload
+		if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+			s.handleVoiceInvite(payload)
+		}
 	default:
 		s.sendError(msg.RequestID, "bad_request", "unknown message type")
 	}
@@ -374,6 +379,28 @@ func (s *Session) handleVoiceMuteAll(reqID string, payload VoiceMuteAllPayload) 
 		return
 	}
 	s.voiceHub.SetForceMute(roomID, payload.Muted)
+}
+
+func (s *Session) handleVoiceInvite(payload VoiceInvitePayload) {
+	roomID := payload.RoomID
+	if roomID == "" {
+		roomID = s.subRoom
+	}
+	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+		return
+	}
+	if ra, err := s.roomMgr.GetOrCreate(context.Background(), roomID); err == nil && ra != nil {
+		st := ra.GetState()
+		if p, ok := st.Players[s.userID]; ok {
+			if payload.FromName == "" {
+				payload.FromName = p.Name
+			}
+			if payload.FromSeat == 0 {
+				payload.FromSeat = p.SeatNumber
+			}
+		}
+	}
+	s.voiceHub.SendInvite(roomID, s.userID, payload)
 }
 
 func (s *Session) handleCommand(reqID string, payload CommandPayload) {

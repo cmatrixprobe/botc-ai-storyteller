@@ -398,6 +398,40 @@ class ApiService {
   }
 
   /**
+   * Fetch online spectators & currently AI-proxied human users in a room.
+   * Backend: GET /v1/rooms/{room_id}/manage-info
+   */
+  async getRoomManageInfo(roomId) {
+    return this._fetch(`/v1/rooms/${roomId}/manage-info`);
+  }
+
+  /**
+   * Replace an in-seat bot with a late-arriving human spectator (owner or DM).
+   * Backend: POST /v1/rooms/{room_id}/takeover-bot
+   */
+  async takeoverBot(roomId, botUserId, targetUserId, targetName = '') {
+    return this._fetch(`/v1/rooms/${roomId}/takeover-bot`, {
+      method: 'POST',
+      body: JSON.stringify({
+        bot_user_id: botUserId,
+        target_user_id: targetUserId,
+        target_name: targetName
+      })
+    });
+  }
+
+  /**
+   * Enable or disable temporary AI proxy for a seated human player.
+   * Backend: POST /v1/rooms/{room_id}/proxy
+   */
+  async togglePlayerProxy(roomId, userId, enabled) {
+    return this._fetch(`/v1/rooms/${roomId}/proxy`, {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId, enabled: !!enabled })
+    });
+  }
+
+  /**
    * Get current room state.
    * Backend: GET /v1/rooms/{room_id}/state (auth required)
    */

@@ -498,6 +498,11 @@ func (ra *RoomActor) GetState() engine.State {
 
 // OnlineCount returns the number of distinct users with an active WebSocket subscription in this room.
 func (ra *RoomActor) OnlineCount() int {
+	return len(ra.OnlineUserIDs())
+}
+
+// OnlineUserIDs returns distinct user IDs currently subscribed to this room over WebSocket.
+func (ra *RoomActor) OnlineUserIDs() []string {
 	ra.subsMu.RLock()
 	defer ra.subsMu.RUnlock()
 	users := make(map[string]struct{}, len(ra.subs))
@@ -506,7 +511,11 @@ func (ra *RoomActor) OnlineCount() int {
 			users[sub.UserID] = struct{}{}
 		}
 	}
-	return len(users)
+	out := make([]string, 0, len(users))
+	for uid := range users {
+		out = append(out, uid)
+	}
+	return out
 }
 
 // BroadcastSystemEvent pushes a synthetic non-persisted event (e.g. room.destroyed) to all subscribers.

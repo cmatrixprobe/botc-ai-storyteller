@@ -31,13 +31,13 @@ func finalizeNightFromCompletionsWithJudge(state State, cmd types.CommandEnvelop
 	workingState := state.Copy()
 	applyEventsToState(&workingState, completionEvents)
 
-	resolveEvents := resolveNightWithJudge(workingState, cmd, judge)
+	resolveEvents := resolveNightAuto(workingState, cmd, judge)
 	events := append([]types.Event{}, resolveEvents...)
 
 	resolvedState := workingState.Copy()
 	applyResolveEffects(&resolvedState, resolveEvents)
 
-	infoEvents := distributeNightInfoWithJudge(resolvedState, cmd, judge)
+	infoEvents := distributeNightInfoAuto(resolvedState, cmd, judge)
 	events = append(events, infoEvents...)
 	events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(resolvedState, resolveEvents)))
 

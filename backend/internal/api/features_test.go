@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/auth"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/bot"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/observability"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/realtime"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/room"
@@ -283,5 +284,72 @@ func TestFeedbackEndpointsCRUDAndAuth(t *testing.T) {
 	srv.Router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 deleting feedback, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRoomManageProxyAndTakeoverEndpoints(t *testing.T) {
+	st := store.NewMemory()
+	logger := zap.NewNop()
+	jwtMgr := auth.NewJWTManager("mgr-secret", time.Hour)
+	metrics := observability.NewMetrics(prometheus.NewRegistry())
+	botMgr := bot.NewManager(observability.ZapToSlog(logger))
+	roomMgr := room.NewRoomManager(context.Background(), room.RoomDeps{
+		Store:       st,
+		Logger:      logger,
+		Metrics:     metrics,
+		BotNotifier: botMgr,
+	})
+	defer roomMgr.Close()
+
+	wsServer := realtime.NewWSServer(jwtMgr, st, roomMgr, logger, metrics)
+	srv := NewServer(st, jwtMgr, roomMgr, wsServer, logger, WithBotManager(botMgr))
+
+	ownerTok, _ := jwtMgr.Generate("owner-1")
+	p2Tok, _ := jwtMgr.Generate("human-2")
+
+	_ = st.CreateRoom(context.Background(), store.Room{ID: "555666", CreatedBy: "owner-1", Status: "playing", CreatedAt: time.Now().UTC()})
+	_ = st.AddRoomMember(context.Background(), store.RoomMember{RoomID: "555666", UserID: "owner-1", Role: "player", Joined: time.Now().UTC()})
+	_ = st.AddRoomMember(context.Background(), store.RoomMember{RoomID: "555666", UserID: "human-2", Role: "player", Joined: time.Now().UTC()})
+	_ = st.AddRoomMember(context.Background(), store.RoomMember{RoomID: "555666", UserID: "late-3", Role: "player", Joined: time.Now().UTC()})
+	_ = st.AppendEvents(context.Background(), "555666", []store.StoredEvent{
+		{RoomID: "555666", Seq: 1, EventID: "e1", EventType: "player.joined", ActorUserID: "owner-1", PayloadJSON: `{"name":"房主","seat_number":"1"}`, ServerTime: time.Now().UTC()},
+		{RoomID: "555666", Seq: 2, EventID: "e2", EventType: "player.joined", ActorUserID: "human-2", PayloadJSON: `{"name":"小张","seat_number":"2"}`, ServerTime: time.Now().UTC()},
+		{RoomID: "555666", Seq: 3, EventID: "e3", EventType: "player.joined", ActorUserID: "bot-001", PayloadJSON: `{"name":"Alice","seat_number":"3"}`, ServerTime: time.Now().UTC()},
+	}, nil, nil)
+
+	// 1. Owner enables AI temporary proxy for human-2
+	req := httptest.NewRequest(http.MethodPost, "/v1/rooms/555666/proxy", bytes.NewBufferString(`{"user_id":"human-2","enabled":true}`))
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
+	rec := httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"human-2"`)) {
+		t.Fatalf("expected 200 enabling proxy, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. human-2 can self-cancel their own AI proxy
+	req = httptest.NewRequest(http.MethodPost, "/v1/rooms/555666/proxy", bytes.NewBufferString(`{"user_id":"human-2","enabled":false}`))
+	req.Header.Set("Authorization", "Bearer "+p2Tok)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 self-canceling proxy, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Non-owner cannot assign bot takeover (403)
+	req = httptest.NewRequest(http.MethodPost, "/v1/rooms/555666/takeover-bot", bytes.NewBufferString(`{"bot_user_id":"bot-001","target_user_id":"late-3","target_name":"迟到老王"}`))
+	req.Header.Set("Authorization", "Bearer "+p2Tok)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner takeover, got %d", rec.Code)
+	}
+
+	// 4. Owner assigns late-3 to take over bot-001 -> 200
+	req = httptest.NewRequest(http.MethodPost, "/v1/rooms/555666/takeover-bot", bytes.NewBufferString(`{"bot_user_id":"bot-001","target_user_id":"late-3","target_name":"迟到老王"}`))
+	req.Header.Set("Authorization", "Bearer "+ownerTok)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for owner takeover, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

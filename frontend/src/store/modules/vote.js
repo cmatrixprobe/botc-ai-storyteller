@@ -18,6 +18,7 @@ const state = () => ({
   myVote: null, // true | false | null
   isVotePending: false, // true while vote command is in-flight
   result: null, // 'on_the_block' | 'not_on_the_block' | 'tied' | null
+  onTheBlock: null, // { userId, seatNumber, votesFor } | null
   history: [] // past vote records
 });
 
@@ -105,6 +106,17 @@ const mutations = {
       timestamp: Date.now()
     });
   },
+  setOnTheBlock(state, info) {
+    if (info && info.seatNumber > 0) {
+      state.onTheBlock = {
+        userId: info.userId || '',
+        seatNumber: info.seatNumber,
+        votesFor: info.votesFor || 0
+      };
+    } else {
+      state.onTheBlock = null;
+    }
+  },
   endVote(state) {
     state.isActive = false;
     state.subPhase = 'none';
@@ -135,6 +147,7 @@ const mutations = {
     state.myVote = null;
     state.isVotePending = false;
     state.result = null;
+    state.onTheBlock = null;
     state.history = [];
   }
 };

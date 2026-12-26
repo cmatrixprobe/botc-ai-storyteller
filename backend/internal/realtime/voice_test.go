@@ -88,4 +88,22 @@ func TestVoiceHubJoinCabinSignalAndDisconnect(t *testing.T) {
 	if len(snap.Peers) != 2 {
 		t.Fatalf("expected 2 peers remaining after uA disconnect, got %d", len(snap.Peers))
 	}
+
+	// Cabin invite delivers voice_invite directly to target user's session
+	if !hub.SendInvite("100001", "uB", VoiceInvitePayload{ToUserID: "uC", Channel: "cabin-2", FromName: "老陈", FromSeat: 2}) {
+		t.Fatal("expected SendInvite uB -> uC to succeed")
+	}
+	gotInvite := false
+	for _, m := range inboxC {
+		if m.Type == "voice_invite" {
+			var inv VoiceInvitePayload
+			_ = json.Unmarshal(m.Payload, &inv)
+			if inv.FromUserID == "uB" && inv.Channel == "cabin-2" && inv.FromSeat == 2 {
+				gotInvite = true
+			}
+		}
+	}
+	if !gotInvite {
+		t.Fatalf("expected uC to receive voice_invite from uB, inboxC=%+v", inboxC)
+	}
 }

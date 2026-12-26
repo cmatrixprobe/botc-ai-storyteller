@@ -132,32 +132,20 @@ func buildNightRulingDraft(state State, cmd types.CommandEnvelope, judge game.St
 		})
 	}
 
-	// BMR & SnV: preview resolution & night info directly via the edition's own engine so Human Storytellers
-	// get full editable InfoDrafts for every BMR/SnV info role before confirming dawn.
-	if state.Edition == string(game.EditionBadMoonRising) || state.Edition == string(game.EditionSectsAndViolet) {
-		var previewResolveEvents []types.Event
-		if state.Edition == string(game.EditionBadMoonRising) {
-			previewResolveEvents = resolveNightBMR(state, cmd, judge)
-		} else {
-			previewResolveEvents = resolveNightSnV(state, cmd, judge)
-		}
+	// BMR, SnV & Mixed-Edition: preview resolution & night info directly via the engine so Human Storytellers
+	// get full editable InfoDrafts for every info role before confirming dawn.
+	if state.Edition == string(game.EditionBadMoonRising) || state.Edition == string(game.EditionSectsAndViolet) || isMixedEditionBoard(state) {
+		previewResolveEvents := resolveNightAuto(state, cmd, judge)
 		previewState := state.Copy()
 		applyResolveEffects(&previewState, previewResolveEvents)
 
-		var previewInfos []types.Event
-		if state.Edition == string(game.EditionBadMoonRising) {
-			previewInfos = distributeNightInfoBMR(previewState, cmd, judge)
-		} else {
-			previewInfos = distributeNightInfoSnV(previewState, cmd, judge)
-		}
+		previewInfos := distributeNightInfoAuto(previewState, cmd, judge)
 
 		vortoxActive := false
-		if state.Edition == string(game.EditionSectsAndViolet) {
-			for _, pl := range previewState.Players {
-				if pl.Alive && pl.TrueRole == "vortox" && !pl.IsPoisoned {
-					vortoxActive = true
-					break
-				}
+		for _, pl := range previewState.Players {
+			if pl.Alive && pl.TrueRole == "vortox" && !pl.IsPoisoned {
+				vortoxActive = true
+				break
 			}
 		}
 

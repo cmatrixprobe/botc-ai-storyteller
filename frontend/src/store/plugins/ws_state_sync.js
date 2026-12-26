@@ -154,6 +154,17 @@ function syncVoteState(roomState, store) {
   const playersMap = roomState.players || {};
   // Backend keeps state.Phase = "day" during active nominations & voting (with sub_phase = "defense" | "voting")
   const inDayOrVote = roomState.phase === 'day' || roomState.phase === 'nomination' || roomState.phase === 'voting';
+
+  if (inDayOrVote && roomState.on_the_block && roomState.on_the_block.seat_number > 0) {
+    store.commit('vote/setOnTheBlock', {
+      userId: roomState.on_the_block.user_id || '',
+      seatNumber: roomState.on_the_block.seat_number,
+      votesFor: roomState.on_the_block.votes_for || 0
+    });
+  } else {
+    store.commit('vote/setOnTheBlock', null);
+  }
+
   if (!nomination || nomination.resolved || !inDayOrVote) {
     store.commit('vote/endVote');
     return;

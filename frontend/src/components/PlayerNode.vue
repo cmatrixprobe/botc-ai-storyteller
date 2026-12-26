@@ -56,12 +56,25 @@
       :class="'is-' + evilTeammateKind"
     >{{ evilTeammateTag }}</span>
 
-    <!-- Live Voice / Small Dark Room badge -->
+    <!-- Live Voice / Small Dark Room badge (color-coded per cabin so pairs stand out) -->
     <span
       v-if="voiceCabinLabel"
       class="player-node__voice-tag"
-      :class="{ 'is-speaking': isVoiceSpeaking }"
+      :class="[{ 'is-speaking': isVoiceSpeaking }, voiceCabinClass]"
     >{{ voiceCabinLabel }}</span>
+
+    <!-- Live Voting Hand badge (Feature #2) -->
+    <span
+      v-if="liveVoteBadge"
+      class="player-node__vote-badge"
+      :class="'vote--' + liveVoteBadge.kind"
+    >{{ liveVoteBadge.text }}</span>
+
+    <!-- Temporary AI Proxy badge (Feature #5) -->
+    <span v-if="isProxied" class="player-node__proxy-tag">🤖 托管</span>
+
+    <!-- Quick inference tag pill (Feature #1) -->
+    <span v-if="primaryTagLabel" class="player-node__tag-pill">{{ primaryTagLabel }}</span>
 
     <!-- Annotation note indicator -->
     <span
@@ -94,8 +107,10 @@ export default {
     };
   },
   computed: {
+    ...mapState(["proxyUserIds"]),
     ...mapState("players", ["myRole"]),
     ...mapState("night", ["step", "targets", "selectedTargets", "teamRecognition"]),
+    ...mapState("vote", { voteIsActive: "isActive", voteSubPhase: "subPhase", voteList: "votes", voteOnTheBlock: "onTheBlock" }),
     ...mapGetters("annotations", ["forSeat"]),
     ...mapGetters("vote", ["isNominated"]),
     ...mapGetters("voice", ["peerByUserId"]),
@@ -105,6 +120,10 @@ export default {
     isVoiceSpeaking() {
       return !!(this.voicePeer && this.voicePeer.speaking && !this.voicePeer.muted);
     },
+    voiceCabinClass() {
+      if (!this.voicePeer || !this.voicePeer.channel) return '';
+      return this.voicePeer.channel.startsWith('cabin-') ? `is-${this.voicePeer.channel}` : '';
+    },
     voiceCabinLabel() {
       if (!this.voicePeer) return '';
       if (this.voicePeer.channel && this.voicePeer.channel.startsWith('cabin-')) {
@@ -112,6 +131,30 @@ export default {
         return `🚪${n}屋`;
       }
       return this.isVoiceSpeaking ? '🎙️' : '';
+    },
+    isProxied() {
+      return !!(this.player && this.player.id && Array.isArray(this.proxyUserIds) && this.proxyUserIds.includes(this.player.id));
+    },
+    liveVoteBadge() {
+      if (!this.voteIsActive || (this.voteSubPhase !== 'voting' && this.voteSubPhase !== 'resolved')) {
+        if (this.voteOnTheBlock && this.voteOnTheBlock.seatNumber === this.player.seatIndex) {
+          return { kind: 'block', text: `⚖️ 待处决(${this.voteOnTheBlock.votesFor})` };
+        }
+        return null;
+      }
+      const entry = (this.voteList || []).find(v => v && v.seatIndex === this.player.seatIndex);
+      if (!entry) return null;
+      if (entry.vote) {
+        return !this.player.isAlive
+          ? { kind: 'ghost', text: '👻 幽灵票' }
+          : { kind: 'yes', text: '✋ 举手' };
+      }
+      return { kind: 'no', text: '弃权' };
+    },
+    primaryTagLabel() {
+      const tags = this.annotation && Array.isArray(this.annotation.tags) ? this.annotation.tags : [];
+      if (!tags.length) return '';
+      return tags.length > 1 ? `${tags[0]}+${tags.length - 1}` : tags[0];
     },
     isMe() {
       return this.player.isMe;
@@ -281,6 +324,48 @@ export default {
       border-color: #2ecc71;
       color: #b7f7cf;
     }
+
+    &.is-cabin-1 { background: rgba($townsfolk, 0.28); border-color: rgba($townsfolk, 0.7); color: #9fd0ff; }
+    &.is-cabin-2 { background: rgba($fabled, 0.25); border-color: rgba($fabled, 0.7); color: #ffe399; }
+    &.is-cabin-3 { background: rgba(168, 85, 247, 0.28); border-color: rgba(192, 132, 252, 0.75); color: #e9d5ff; }
+    &.is-cabin-4 { background: rgba(34, 197, 94, 0.25); border-color: rgba(74, 222, 128, 0.7); color: #bbf7d0; }
+  }
+
+  &__vote-badge {
+    margin-top: 2px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 0.58rem;
+    font-weight: 700;
+    line-height: 1.35;
+    white-space: nowrap;
+
+    &.vote--yes { background: rgba($fabled, 0.28); border: 1px solid rgba($fabled, 0.75); color: #ffe699; }
+    &.vote--ghost { background: rgba(168, 85, 247, 0.3); border: 1px solid rgba(192, 132, 252, 0.75); color: #f3e8ff; }
+    &.vote--no { background: rgba(255, 255, 255, 0.08); color: rgba(255, 255, 255, 0.55); }
+    &.vote--block { background: rgba($demon, 0.85); color: #fff; }
+  }
+
+  &__proxy-tag {
+    margin-top: 2px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 0.56rem;
+    background: rgba($outsider, 0.28);
+    border: 1px solid rgba($outsider, 0.6);
+    color: #b7ebff;
+    white-space: nowrap;
+  }
+
+  &__tag-pill {
+    margin-top: 2px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 0.56rem;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    color: rgba(255, 255, 255, 0.9);
+    white-space: nowrap;
   }
 
   &__icon {

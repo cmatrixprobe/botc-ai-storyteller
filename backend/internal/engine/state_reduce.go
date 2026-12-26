@@ -21,6 +21,8 @@ func (s *State) Reduce(event EventPayload) {
 		s.reducePlayerJoined(event)
 	case "player.left":
 		s.reducePlayerLeft(event)
+	case "bot.taken_over":
+		s.reduceBotTakenOver(event)
 	case "player.renamed":
 		uid := event.Payload["user_id"]
 		if uid == "" {

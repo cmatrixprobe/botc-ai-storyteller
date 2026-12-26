@@ -87,6 +87,7 @@ export default new Vuex.Store({
     seatCount: 7, // configurable seat count for lobby (backend default is also 7)
     discussionDurationSec: 0, // 0 = unlimited, >0 = daytime countdown timer seconds
     customRoles: [], // optional manual Storyteller role board for start_game
+    proxyUserIds: [], // human user IDs currently controlled by temporary AI proxy
     assistantAvailable: false
   },
 
@@ -95,6 +96,7 @@ export default new Vuex.Store({
     isPlayer: state => state.role === 'player',
     isSpectator: state => state.role === 'spectator',
     rolesByKey: () => rolesByKey,
+    allImplementedRoles: () => rolesJSON.filter(r => SUPPORTED_EDITION_IDS.has(r.edition) && r.team !== 'traveler' && r.team !== 'fabled'),
     editionsByKey: () => editionsByKey,
     editionList: () => supportedEditions,
     currentRoles: state => state.roles,
@@ -158,6 +160,16 @@ export default new Vuex.Store({
     setCustomRoles(state, roles) {
       state.customRoles = Array.isArray(roles) ? [...roles] : [];
     },
+    setProxyUserIds(state, ids) {
+      state.proxyUserIds = Array.isArray(ids) ? [...ids] : [];
+    },
+    setPlayerProxy(state, { userId, enabled }) {
+      if (!userId) return;
+      const set = new Set(state.proxyUserIds || []);
+      if (enabled) set.add(userId);
+      else set.delete(userId);
+      state.proxyUserIds = Array.from(set);
+    },
     setConnected(state, connected) {
       state.connected = connected;
     },
@@ -183,6 +195,7 @@ export default new Vuex.Store({
       state.seatIndex = -1;
       state.discussionDurationSec = 0;
       state.customRoles = [];
+      state.proxyUserIds = [];
       state.connected = false;
       state.reconnecting = false;
       state.latencyMs = 0;

@@ -42,6 +42,20 @@ const mutations = {
       }
     };
   },
+  toggleTag(state, { seatIndex, tag }) {
+    if (!tag) return;
+    const existing = state.playerAnnotations[seatIndex] || {};
+    const prev = Array.isArray(existing.tags) ? existing.tags : [];
+    const next = prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag];
+    state.playerAnnotations = {
+      ...state.playerAnnotations,
+      [seatIndex]: {
+        ...existing,
+        tags: next,
+        updatedAt: Date.now()
+      }
+    };
+  },
   clearAnnotation(state, seatIndex) {
     const copy = { ...state.playerAnnotations };
     delete copy[seatIndex];

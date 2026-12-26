@@ -22,13 +22,25 @@
         </div>
 
         <!-- Current annotation display -->
-        <div class="action-sheet__current" v-if="annotation">
+        <div class="action-sheet__current" v-if="annotation && (annotation.guessedRoleId || annotation.guessedTeam || annotation.note)">
           <span class="action-sheet__current-label">
-            {{ annotation.guessedRoleId || annotation.guessedTeam || '' }}
+            {{ annotationRoleLabel }}
           </span>
           <span class="action-sheet__current-note" v-if="annotation.note">
             {{ annotation.note }}
           </span>
+        </div>
+
+        <!-- Quick inference tag chips (1-tap multi-select, persisted per room) -->
+        <div v-if="mode === 'default'" class="action-sheet__tags">
+          <button
+            v-for="tag in quickTags"
+            :key="tag"
+            type="button"
+            class="action-sheet__tag"
+            :class="{ active: hasTag(tag) }"
+            @click="toggleTag(tag)"
+          >{{ tag }}</button>
         </div>
 
         <!-- Action mode: default -->
@@ -42,6 +54,14 @@
             <span>{{ $t('square.addNote') }}</span>
           </button>
           <button
+            class="action-sheet__action cabin"
+            v-if="canInviteCabin"
+            @click="inviteToCabin"
+          >
+            <font-awesome-icon icon="door-open" />
+            <span>约进小黑屋私聊（语音+私信）</span>
+          </button>
+          <button
             class="action-sheet__action nominate"
             v-if="canNominate"
             @click="nominate"
@@ -49,14 +69,61 @@
             <font-awesome-icon icon="exclamation-triangle" />
             <span>{{ $t('square.nominatePlayer') }}</span>
           </button>
+
+          <!-- Owner / DM controls: Bot takeover by late-arriving spectator OR Temporary AI proxy -->
+          <button
+            class="action-sheet__action manage"
+            v-if="canManageTargetBot"
+            @click="openTakeoverPicker"
+          >
+            <font-awesome-icon icon="users" />
+            <span>让晚到好友接管此机器人座位</span>
+          </button>
+          <button
+            class="action-sheet__action manage"
+            v-if="canToggleTargetProxy"
+            :disabled="proxyBusy"
+            @click="toggleTargetProxy"
+          >
+            <font-awesome-icon icon="bolt" />
+            <span>{{ isTargetProxied ? '解除该玩家的 AI 临时托管' : '开启 AI 临时托管（暂离不卡局）' }}</span>
+          </button>
+
           <button
             class="action-sheet__action clear"
-            v-if="annotation"
+            v-if="hasAnyAnnotation"
             @click="clearAnnotation"
           >
             <font-awesome-icon icon="times-circle" />
             <span>{{ $t('square.clearAnnotation') }}</span>
           </button>
+        </div>
+
+        <!-- Action mode: Bot Takeover picker (Owner / DM) -->
+        <div v-if="mode === 'takeover'" class="action-sheet__takeover">
+          <button class="action-sheet__back" @click="mode = 'default'">
+            ← 返回
+          </button>
+          <p class="action-sheet__takeover-hint">
+            选择当前房间里正在观战的好友，立即接管 {{ targetSeatIndex }}号机器人（继承角色、生死与投票权）：
+          </p>
+          <div v-if="loadingSpectators" class="action-sheet__takeover-empty">正在读取在线观战列表...</div>
+          <div v-else-if="spectators.length === 0" class="action-sheet__takeover-empty">
+            暂无在线观战好友。请让好友先通过首页「活跃房间 → 观战」或扫码进入本房间，再点此分配座位。
+          </div>
+          <div v-else class="action-sheet__spectator-list">
+            <button
+              v-for="sp in spectators"
+              :key="sp.user_id"
+              type="button"
+              class="action-sheet__action manage"
+              :disabled="takeoverBusy"
+              @click="confirmTakeover(sp)"
+            >
+              <font-awesome-icon icon="user" />
+              <span>分配给：{{ sp.name }}</span>
+            </button>
+          </div>
         </div>
 
         <!-- Action mode: annotate role -->
@@ -95,23 +162,37 @@
 <script>
 import { mapState, mapGetters } from "vuex";
 import RoleAnnotator from "./RoleAnnotator";
+import apiService from "../services/ApiService";
+import voiceService from "../services/VoiceService";
+
+const QUICK_TAGS = ["双跳", "已查好", "自称善良", "疑醉/毒", "未交信息", "高危怀疑"];
 
 export default {
   name: "PlayerActionSheet",
   components: { RoleAnnotator },
   data() {
     return {
-      mode: "default", // 'default' | 'annotate' | 'note'
-      noteText: ""
+      mode: "default", // 'default' | 'annotate' | 'note' | 'takeover'
+      noteText: "",
+      quickTags: QUICK_TAGS,
+      spectators: [],
+      loadingSpectators: false,
+      takeoverBusy: false,
+      proxyBusy: false
     };
   },
   computed: {
+    ...mapState(["roomId", "isRoomOwner", "isDM", "seatIndex", "proxyUserIds"]),
     ...mapState("ui", {
       modal: state => state.modals.playerAction
     }),
     ...mapState("game", ["phase"]),
+    ...mapState("voice", ["inVoice", "myChannel", "peers"]),
     ...mapGetters("annotations", ["forSeat"]),
     ...mapGetters("players", ["me"]),
+    canManageRoom() {
+      return !!(this.isRoomOwner || this.isDM);
+    },
     isOpen() {
       return this.modal && this.modal.open;
     },
@@ -121,12 +202,47 @@ export default {
     annotation() {
       return this.forSeat(this.targetSeatIndex);
     },
+    annotationRoleLabel() {
+      if (!this.annotation) return "";
+      if (this.annotation.guessedRoleId) {
+        const key = "roles." + this.annotation.guessedRoleId;
+        return this.$te(key) ? this.$t(key) : this.annotation.guessedRoleId;
+      }
+      return this.annotation.guessedTeam || "";
+    },
+    hasAnyAnnotation() {
+      if (!this.annotation) return false;
+      const hasTags = Array.isArray(this.annotation.tags) && this.annotation.tags.length > 0;
+      return !!(this.annotation.guessedRoleId || this.annotation.guessedTeam || this.annotation.note || hasTags);
+    },
     targetPlayer() {
       const players = this.$store.state.players.players;
       return players.find(p => p.seatIndex === this.targetSeatIndex);
     },
     isAlive() {
       return this.targetPlayer ? this.targetPlayer.isAlive : true;
+    },
+    isTargetBot() {
+      return !!(this.targetPlayer && this.targetPlayer.id && String(this.targetPlayer.id).startsWith("bot-"));
+    },
+    isTargetProxied() {
+      return !!(this.targetPlayer && Array.isArray(this.proxyUserIds) && this.proxyUserIds.includes(this.targetPlayer.id));
+    },
+    canManageTargetBot() {
+      return this.canManageRoom && this.isTargetBot && this.phase !== "ended";
+    },
+    canToggleTargetProxy() {
+      return this.canManageRoom && this.targetPlayer && !this.isTargetBot && this.phase !== "lobby" && this.phase !== "ended";
+    },
+    canInviteCabin() {
+      return !!(
+        this.roomId &&
+        this.targetPlayer &&
+        !this.targetPlayer.isMe &&
+        !this.isTargetBot &&
+        this.phase !== "first_night" &&
+        this.phase !== "night"
+      );
     },
     canNominate() {
       if (this.phase !== 'day' && this.phase !== 'nomination') return false;
@@ -176,6 +292,93 @@ export default {
     },
     clearAnnotation() {
       this.$store.commit("annotations/clearAnnotation", this.targetSeatIndex);
+    },
+    hasTag(tag) {
+      return !!(this.annotation && Array.isArray(this.annotation.tags) && this.annotation.tags.includes(tag));
+    },
+    toggleTag(tag) {
+      this.$store.commit("annotations/toggleTag", {
+        seatIndex: this.targetSeatIndex,
+        tag
+      });
+    },
+    async inviteToCabin() {
+      if (!this.targetPlayer || !this.roomId) return;
+      // Pick caller's current cabin if already in one; otherwise choose first empty cabin (or cabin-1)
+      let chosen = (this.inVoice && this.myChannel && this.myChannel.startsWith("cabin-")) ? this.myChannel : "";
+      if (!chosen) {
+        const cabins = ["cabin-1", "cabin-2", "cabin-3", "cabin-4"];
+        const occupied = new Set((this.peers || []).map(p => p && p.channel));
+        chosen = cabins.find(c => !occupied.has(c)) || "cabin-1";
+      }
+      try {
+        await voiceService.joinChannel({
+          roomId: this.roomId,
+          channel: chosen,
+          name: apiService.displayName || "",
+          seatNumber: this.seatIndex > 0 ? this.seatIndex : 0,
+          isDM: this.isDM
+        });
+      } catch (_e) {
+        // Still send the cabin invite + open whisper chat even if mic wasn't granted yet
+      }
+      voiceService.sendCabinInvite(this.roomId, this.targetPlayer.id, chosen);
+      const cabinNum = chosen.replace("cabin-", "");
+      this.$store.commit("chat/setActiveChannel", "whisper");
+      this.$store.commit("chat/setActiveWhisperTarget", this.targetSeatIndex);
+      this.$store.commit("ui/showToast", {
+        message: `已邀请 ${this.targetSeatIndex}号 进入「${cabinNum}号小黑屋」`,
+        type: "info"
+      });
+      this.close();
+    },
+    async openTakeoverPicker() {
+      this.mode = "takeover";
+      this.loadingSpectators = true;
+      try {
+        const info = await apiService.getRoomManageInfo(this.roomId);
+        this.spectators = (info && Array.isArray(info.online_spectators)) ? info.online_spectators : [];
+        if (info && Array.isArray(info.proxy_user_ids)) {
+          this.$store.commit("setProxyUserIds", info.proxy_user_ids);
+        }
+      } catch (_e) {
+        this.spectators = [];
+      } finally {
+        this.loadingSpectators = false;
+      }
+    },
+    async confirmTakeover(spectator) {
+      if (!this.targetPlayer || !spectator || this.takeoverBusy) return;
+      this.takeoverBusy = true;
+      try {
+        await apiService.takeoverBot(this.roomId, this.targetPlayer.id, spectator.user_id, spectator.name);
+        this.close();
+      } catch (e) {
+        this.$store.commit("ui/showToast", {
+          message: (e && e.message) || "分配接管失败",
+          type: "error"
+        });
+      } finally {
+        this.takeoverBusy = false;
+      }
+    },
+    async toggleTargetProxy() {
+      if (!this.targetPlayer || this.proxyBusy) return;
+      this.proxyBusy = true;
+      try {
+        const res = await apiService.togglePlayerProxy(this.roomId, this.targetPlayer.id, !this.isTargetProxied);
+        if (res && Array.isArray(res.proxy_user_ids)) {
+          this.$store.commit("setProxyUserIds", res.proxy_user_ids);
+        }
+        this.close();
+      } catch (e) {
+        this.$store.commit("ui/showToast", {
+          message: (e && e.message) || "切换托管失败",
+          type: "error"
+        });
+      } finally {
+        this.proxyBusy = false;
+      }
     },
     nominate() {
       this.$store.dispatch("nominate", this.targetSeatIndex);
@@ -320,10 +523,70 @@ export default {
       svg { color: $demon; opacity: 0.8; }
     }
 
+    &.cabin {
+      color: #a7d4ff;
+      border-color: rgba($townsfolk, 0.35);
+      background: rgba($townsfolk, 0.12);
+      svg { color: #7ec0ff; opacity: 0.9; }
+    }
+
+    &.manage {
+      color: #ffe399;
+      border-color: rgba($fabled, 0.38);
+      background: rgba($fabled, 0.1);
+      svg { color: $fabled; opacity: 0.9; }
+    }
+
     &.clear {
       opacity: 0.5;
       font-size: 0.8rem;
     }
+  }
+
+  &__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+
+  &__tag {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 0.74rem;
+    cursor: pointer;
+
+    &.active {
+      border-color: $townsfolk;
+      background: rgba($townsfolk, 0.28);
+      color: #fff;
+      font-weight: 600;
+    }
+  }
+
+  &__takeover-hint {
+    font-size: 0.78rem;
+    opacity: 0.75;
+    line-height: 1.45;
+    margin: 4px 0 12px;
+  }
+
+  &__takeover-empty {
+    font-size: 0.78rem;
+    opacity: 0.6;
+    text-align: center;
+    padding: 18px 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border-radius: 10px;
+  }
+
+  &__spectator-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
 
   &__back {

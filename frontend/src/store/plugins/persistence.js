@@ -52,17 +52,24 @@ export default store => {
         }
         break;
 
-      case 'ui/setNotes':
+      case 'ui/setNotes': {
+        const roomId = store.state.roomId;
         try {
-          localStorage.setItem(STORAGE_KEYS.NOTES, payload || '');
+          if (roomId) {
+            localStorage.setItem(STORAGE_KEYS.NOTES + '_' + roomId, payload || '');
+          } else {
+            localStorage.setItem(STORAGE_KEYS.NOTES, payload || '');
+          }
         } catch (e) {
           // ignore
         }
         break;
+      }
 
       case 'annotations/setAnnotation':
       case 'annotations/updateNote':
       case 'annotations/setGuessedRole':
+      case 'annotations/toggleTag':
       case 'annotations/clearAnnotation':
       case 'annotations/clearAll': {
         const roomId = store.state.roomId;
@@ -80,7 +87,7 @@ export default store => {
       }
 
       case 'setRoomId': {
-        // Load annotations for new room
+        // Load annotations & global notes for this room
         const roomId = payload;
         if (roomId) {
           try {
@@ -92,6 +99,12 @@ export default store => {
             }
           } catch (e) {
             store.commit('annotations/clearAll');
+          }
+          try {
+            const savedNotes = localStorage.getItem(STORAGE_KEYS.NOTES + '_' + roomId) || '';
+            store.commit('ui/setNotes', savedNotes);
+          } catch (e) {
+            // ignore
           }
         }
         break;

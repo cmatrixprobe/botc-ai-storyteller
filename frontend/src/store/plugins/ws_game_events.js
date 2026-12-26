@@ -60,6 +60,34 @@ export function processGameEvent(pe, store) {
     case 'player.left':
       handlePlayerLeft(pe, eventData, store);
       break;
+    case 'bot.taken_over': {
+      const seatNum = parseInt(eventData.seat_number, 10) || 0;
+      const targetName = eventData.target_name || `${seatNum}号玩家`;
+      if (store.state.roomId) {
+        apiService.getRoomState(store.state.roomId).then(st => {
+          syncRoomState(st, store);
+        }).catch(() => {});
+      }
+      store.commit('ui/showToast', {
+        message: eventData.target_user_id === apiService.userId
+          ? `你已接管 ${seatNum}号位，正在同步角色身份！`
+          : `${targetName} 已接管 ${seatNum}号机器人座位`,
+        type: 'info'
+      });
+      break;
+    }
+    case 'player.proxy.changed': {
+      const uid = eventData.user_id || '';
+      const enabled = eventData.enabled === 'true';
+      store.commit('setPlayerProxy', { userId: uid, enabled });
+      const seatNum = eventData.seat_number || '';
+      const pName = eventData.name || (seatNum ? `${seatNum}号` : '该玩家');
+      store.commit('ui/showToast', {
+        message: enabled ? `${pName} 已开启 AI 临时托管` : `${pName} 已解除 AI 临时托管`,
+        type: 'info'
+      });
+      break;
+    }
     case 'room.destroyed': {
       const destroyedId = eventData.room_id || store.state.roomId;
       if (destroyedId) {
@@ -414,6 +442,7 @@ function handlePhaseDay(d, store) {
   store.commit('game/setPhase', 'day');
   store.commit('game/setDayCount', newDayCount);
   store.commit('players/resetNominationFlags');
+  store.commit('vote/setOnTheBlock', null);
   store.commit('vote/endVote');
   // 安全护栏：若正在展示夜晚结果弹窗、身份揭示或邪恶互认界面，延迟到玩家点击确认后再重置夜晚状态
   if (['team_reveal', 'role_reveal', 'result'].includes(store.state.night.step)) {
@@ -535,6 +564,18 @@ function handleNominationResolved(d, store) {
   }, 3000);
 
   const yesCount = parseInt(d.votes_for, 10) || parseInt(d.yes_votes, 10) || store.state.vote.currentYesCount;
+
+  // Update on-the-block status banner in SquareView immediately
+  const nomineeSeatForBlock = parseInt(d.nominee_seat, 10) || (store.state.vote.nominee ? store.state.vote.nominee.seatIndex : 0);
+  if (result === 'on_the_block' && nomineeSeatForBlock > 0) {
+    store.commit('vote/setOnTheBlock', {
+      userId: d.nominee || (store.state.vote.nominee ? store.state.vote.nominee.id : ''),
+      seatNumber: nomineeSeatForBlock,
+      votesFor: yesCount
+    });
+  } else if (result === 'tied') {
+    store.commit('vote/setOnTheBlock', null);
+  }
 
   // 优化播报：x提x，投票玩家xxxxx
   const nominatorSeat = store.state.vote.nominator ? store.state.vote.nominator.seatIndex : -1;
