@@ -7,11 +7,20 @@
     <div class="stats-modal">
       <div class="stats-modal__header">
         <div>
-          <h2 class="stats-modal__title">历史战绩</h2>
-          <p class="stats-modal__sub">服务端持久化存储 · 支持全服胜率榜与按昵称筛选</p>
+          <h2 class="stats-modal__title">
+            <template v-if="activeReview">历史复盘 · 房间 #{{ activeReview.room_id }}</template>
+            <template v-else>历史战绩</template>
+          </h2>
+          <p class="stats-modal__sub">
+            <template v-if="activeReview">完整上帝视角魔典回放 · 分夜行动 / 投票记录 / AI 决策</template>
+            <template v-else>服务端持久化存储 · 支持全服胜率榜与一键回看魔典复盘</template>
+          </p>
         </div>
         <div class="stats-modal__header-actions">
-          <button class="stats-modal__icon-btn" @click="loadStats(false)" :disabled="loading" aria-label="刷新">
+          <button v-if="activeReview" class="stats-pill" @click="closeReview">
+            <font-awesome-icon icon="arrow-left" /> 返回战绩
+          </button>
+          <button v-else class="stats-modal__icon-btn" @click="loadStats(false)" :disabled="loading" aria-label="刷新">
             <font-awesome-icon icon="redo" :spin="loading" />
           </button>
           <button class="stats-modal__icon-btn" @click="$emit('close')" aria-label="关闭">
@@ -21,7 +30,7 @@
       </div>
 
       <!-- Nickname Filter Bar -->
-      <div class="stats-modal__filter" v-if="leaderboard.length > 0">
+      <div class="stats-modal__filter" v-if="!activeReview && leaderboard.length > 0">
         <span class="stats-modal__filter-label">昵称筛选：</span>
         <div class="stats-modal__pills">
           <button
@@ -40,7 +49,13 @@
       </div>
 
       <div class="stats-modal__body">
-        <div v-if="loading && !statsData" class="stats-empty">
+        <div v-if="loadingReview" class="stats-empty">
+          <font-awesome-icon icon="spinner" spin /> 正在加载完整上帝视角魔典复盘...
+        </div>
+
+        <ReviewPanel v-else-if="activeReview" :report="activeReview" />
+
+        <div v-else-if="loading && !statsData" class="stats-empty">
           <font-awesome-icon icon="spinner" spin /> 正在加载服务端战绩...
         </div>
 
@@ -141,7 +156,14 @@
                       <template v-if="m.has_human_dm"> · 真人说书人</template>
                     </span>
                   </div>
-                  <span class="stats-match-card__time">{{ formatTime(m.finished_at) }}</span>
+                  <div class="stats-match-card__right">
+                    <span class="stats-match-card__time">{{ formatTime(m.finished_at) }}</span>
+                    <button
+                      class="stats-review-btn"
+                      @click.stop="openMatchReview(m.room_id)"
+                      title="打开该局完整上帝视角魔典复盘"
+                    >看复盘</button>
+                  </div>
                 </div>
                 <div v-if="m.win_reason" class="stats-match-card__reason">{{ m.win_reason }}</div>
                 <div class="stats-roster" :class="{ 'is-expanded': expandedMatchId === m.id }">
@@ -244,6 +266,11 @@
                     <span>· {{ formatTime(item.match.finished_at) }}</span>
                   </div>
                 </div>
+                <button
+                  class="stats-review-btn"
+                  @click.stop="openMatchReview(item.match.room_id)"
+                  title="打开该局完整上帝视角魔典复盘"
+                >看复盘</button>
               </div>
               <div v-if="expandedMatchId === item.match.id" class="stats-roster stats-roster--drawer">
                 <span
@@ -268,9 +295,12 @@
 
 <script>
 import { fetchServerStats } from "../services/StatsService";
+import apiService from "../services/ApiService";
+import ReviewPanel from "./ReviewPanel";
 
 export default {
   name: "StatsModal",
+  components: { ReviewPanel },
   props: {
     defaultNickname: { type: String, default: "" }
   },
@@ -280,7 +310,9 @@ export default {
       error: "",
       statsData: null,
       selectedNick: "__all__",
-      expandedMatchId: ""
+      expandedMatchId: "",
+      activeReview: null,
+      loadingReview: false
     };
   },
   computed: {
@@ -372,6 +404,22 @@ export default {
     },
     toggleExpand(matchId) {
       this.expandedMatchId = this.expandedMatchId === matchId ? "" : matchId;
+    },
+    async openMatchReview(roomId) {
+      if (!roomId || this.loadingReview) return;
+      this.loadingReview = true;
+      this.error = "";
+      try {
+        this.activeReview = await apiService.getStatsReview(roomId);
+      } catch (e) {
+        this.error = e.message || "该局完整复盘记录暂不可用";
+      } finally {
+        this.loadingReview = false;
+      }
+    },
+    closeReview() {
+      this.activeReview = null;
+      this.error = "";
     },
     roleName(id) {
       if (!id) return "未知";
@@ -656,8 +704,23 @@ export default {
   }
 
   &__meta { font-size: 0.74rem; opacity: 0.72; }
+  &__right { display: flex; align-items: center; gap: 6px; }
   &__time { font-size: 0.7rem; opacity: 0.5; font-variant-numeric: tabular-nums; }
   &__reason { font-size: 0.74rem; opacity: 0.7; margin-top: 4px; }
+}
+
+.stats-review-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba($fabled, 0.55);
+  background: rgba($fabled, 0.14);
+  color: $fabled;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  &:hover { background: rgba($fabled, 0.28); }
 }
 
 .stats-roster {

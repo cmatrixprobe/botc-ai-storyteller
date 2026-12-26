@@ -21,6 +21,32 @@
           />
         </label>
         <label class="settings-panel__row">
+          <span>AI 说书人语音播报 (TTS)</span>
+          <input
+            type="checkbox"
+            :checked="settings.ttsEnabled !== false"
+            @change="toggle('ttsEnabled')"
+          />
+        </label>
+        <label class="settings-panel__row" v-if="settings.ttsEnabled !== false">
+          <span>播报语速</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <select
+              :value="settings.ttsRate || 1.0"
+              @change="setTtsRate($event.target.value)"
+            >
+              <option :value="0.85">慢 (0.85x)</option>
+              <option :value="1.0">标准 (1.0x)</option>
+              <option :value="1.15">稍快 (1.15x)</option>
+            </select>
+            <button
+              type="button"
+              class="settings-panel__test-btn"
+              @click.prevent="testTTS"
+            >试听</button>
+          </div>
+        </label>
+        <label class="settings-panel__row">
           <span>{{ $t('settings.animations') }}</span>
           <input
             type="checkbox"
@@ -58,7 +84,19 @@ export default {
       this.$store.commit("ui/updateSetting", { key, value: newVal });
       if (key === "soundEnabled") {
         soundService.setMuted(!newVal);
+      } else if (key === "ttsEnabled") {
+        soundService.setTtsEnabled(newVal);
       }
+    },
+    setTtsRate(raw) {
+      const rate = parseFloat(raw) || 1.0;
+      this.$store.commit("ui/updateSetting", { key: "ttsRate", value: rate });
+      soundService.setTtsRate(rate);
+    },
+    testTTS() {
+      soundService.setMuted(false);
+      soundService.setTtsEnabled(true);
+      soundService.speak("天黑请闭眼，欢迎来到血染钟楼");
     },
     setLocale(locale) {
       this.$store.commit("ui/updateSetting", { key: "locale", value: locale });
@@ -116,6 +154,16 @@ export default {
     &:hover {
       opacity: 1;
     }
+  }
+
+  &__test-btn {
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 6px;
+    color: #fff;
+    font-size: 0.72rem;
+    padding: 4px 8px;
+    cursor: pointer;
   }
 
   &__body {

@@ -234,6 +234,11 @@ func (s *State) reduceRoomSettings(event EventPayload) {
 			s.MaxPlayers = int(parsed)
 		}
 	}
+	if ds, ok := event.Payload["discussion_duration_sec"]; ok && ds != "" {
+		if parsed, err := json.Number(ds).Int64(); err == nil && parsed >= 0 && parsed <= 3600 {
+			s.Config.DiscussionDurationSec = int(parsed)
+		}
+	}
 }
 
 func (s *State) reduceRoleAssigned(event EventPayload) {
@@ -294,7 +299,11 @@ func (s *State) reducePhaseDay() {
 	s.SubPhase = SubPhaseDiscussion
 	s.PendingRuling = nil
 	s.PhaseStartedAt = time.Now().UnixMilli()
-	s.PhaseEndsAt = time.Now().Add(time.Duration(s.Config.DiscussionDurationSec) * time.Second).UnixMilli()
+	if s.Config.DiscussionDurationSec > 0 {
+		s.PhaseEndsAt = time.Now().Add(time.Duration(s.Config.DiscussionDurationSec) * time.Second).UnixMilli()
+	} else {
+		s.PhaseEndsAt = 0
+	}
 	s.Nomination = nil
 	s.NominationQueue = []Nomination{}
 	s.OnTheBlock = nil

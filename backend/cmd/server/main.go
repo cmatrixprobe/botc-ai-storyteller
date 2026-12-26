@@ -162,8 +162,9 @@ func main() {
 	}
 
 	autoDM := agent.NewAutoDM(agent.Config{
-		RoomID:  "", // Will be set per-room
-		Enabled: cfg.AutoDMEnabled,
+		RoomID:           "", // Will be set per-room
+		Enabled:          cfg.AutoDMEnabled,
+		NarrationEnabled: cfg.AutoDMNarrationEnabled,
 		LLM: agent.LLMRoutingConfig{
 			Default: agent.LLMClientConfig{
 				BaseURL:    cfg.AutoDMLLMBaseURL,
@@ -182,7 +183,8 @@ func main() {
 		logger.Info("AutoDM enabled",
 			zap.String("provider", cfg.AutoDMLLMProvider),
 			zap.String("model", cfg.AutoDMLLMModel),
-			zap.String("base_url", cfg.AutoDMLLMBaseURL))
+			zap.String("base_url", cfg.AutoDMLLMBaseURL),
+			zap.Bool("public_narration", cfg.AutoDMNarrationEnabled))
 	}
 
 	llmRoutingCfg := agent.LLMRoutingConfig{
@@ -292,6 +294,11 @@ func main() {
 		}),
 		api.WithBotManager(botMgr),
 		api.WithHistoryStore(historyStore),
+		api.WithTurnConfig(api.TurnConfig{
+			URL:        cfg.TurnURL,
+			Username:   cfg.TurnUsername,
+			Credential: cfg.TurnCredential,
+		}),
 		api.WithAccessPasscode(cfg.AccessPasscode),
 		api.WithStaticDir(cfg.StaticDir),
 	)

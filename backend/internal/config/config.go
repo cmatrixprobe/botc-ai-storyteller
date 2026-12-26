@@ -36,8 +36,9 @@ type Config struct {
 	QdrantCollection string
 
 	// AutoDM configuration
-	AutoDMEnabled     bool
-	AutoDMLLMProvider string // "openai", "gemini", "deepseek", or "custom"
+	AutoDMEnabled          bool
+	AutoDMNarrationEnabled bool // When false (default), AI only performs setup composition & balance rulings without spamming public chat
+	AutoDMLLMProvider      string // "openai", "gemini", "deepseek", or "custom"
 	HTTPSProxy        string // Proxy URL, e.g., "http://127.0.0.1:7890"
 
 	AutoDMLLMBaseURL string
@@ -53,6 +54,11 @@ type Config struct {
 	DefaultVoteTimeout        time.Duration
 	DefaultDiscussionDuration time.Duration
 	DefaultNightActionTimeout time.Duration
+
+	// Optional WebRTC TURN relay configuration for strict mobile 4G/5G NAT traversal
+	TurnURL        string
+	TurnUsername   string
+	TurnCredential string
 }
 
 func getEnv(key, def string) string {
@@ -196,8 +202,9 @@ func Load() Config {
 		QdrantCollection: getEnv("QDRANT_COLLECTION", "botc_rules"),
 
 		// AutoDM: AI Storyteller configuration
-		AutoDMEnabled:     getEnvBool("AUTODM_ENABLED", true) && apiKey != "",
-		AutoDMLLMProvider: provider,
+		AutoDMEnabled:          getEnvBool("AUTODM_ENABLED", true) && apiKey != "",
+		AutoDMNarrationEnabled: getEnvBool("AUTODM_NARRATION_ENABLED", false),
+		AutoDMLLMProvider:      provider,
 		AutoDMLLMBaseURL:  baseURL,
 		AutoDMLLMAPIKey:   apiKey,
 		AutoDMLLMModel:    model,
@@ -213,5 +220,10 @@ func Load() Config {
 		DefaultVoteTimeout:        time.Duration(getEnvInt("VOTE_TIMEOUT_SEC", 0)) * time.Second,
 		DefaultDiscussionDuration: time.Duration(getEnvInt("DISCUSSION_DURATION_SEC", 0)) * time.Second,
 		DefaultNightActionTimeout: time.Duration(getEnvInt("NIGHT_ACTION_TIMEOUT_SEC", 0)) * time.Second,
+
+		// Optional WebRTC TURN relay (empty = public STUN only)
+		TurnURL:        strings.TrimSpace(getEnv("TURN_URL", "")),
+		TurnUsername:   strings.TrimSpace(getEnv("TURN_USERNAME", "")),
+		TurnCredential: strings.TrimSpace(getEnv("TURN_CREDENTIAL", "")),
 	}
 }

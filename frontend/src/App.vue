@@ -20,6 +20,9 @@
       @toggle-reference="showReference = !showReference"
     />
 
+    <!-- Collapsible WebRTC Voice & Small Dark Rooms Bar -->
+    <VoiceBar />
+
     <!-- Screen router -->
     <main class="app-content">
       <transition name="screen-fade" mode="out-in">
@@ -65,6 +68,7 @@
 import { mapState, mapGetters } from "vuex";
 const { version } = require("../package.json");
 import TopBar from "./components/TopBar";
+import VoiceBar from "./components/VoiceBar";
 import BottomNav from "./components/BottomNav";
 import HomeScreen from "./components/HomeScreen";
 import LobbyScreen from "./components/LobbyScreen";
@@ -85,6 +89,7 @@ const ReferenceModal = () => import("./components/ReferenceModal");
 export default {
   components: {
     TopBar,
+    VoiceBar,
     BottomNav,
     HomeScreen,
     LobbyScreen,
@@ -145,6 +150,8 @@ export default {
   mounted() {
     soundService.preload();
     soundService.setMuted(!this.settings.soundEnabled);
+    soundService.setTtsEnabled(this.settings.ttsEnabled !== false);
+    if (this.settings.ttsRate) soundService.setTtsRate(this.settings.ttsRate);
   },
   beforeDestroy() {
     window.removeEventListener("resize", this.detectMobile);

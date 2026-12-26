@@ -196,6 +196,8 @@ export default {
      */
     showOverlay() {
       if (this.$store.state.isDM) return false;
+      // Spectators have no seat or night actions; keep them on the live square view with spectator banner
+      if (this.$store.state.seatIndex < 1) return false;
       return this.isActive && this.step !== 'selecting';
     },
     myRoleName() {

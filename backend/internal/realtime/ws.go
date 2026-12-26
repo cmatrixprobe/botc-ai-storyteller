@@ -57,6 +57,7 @@ type WSServer struct {
 	roomMgr  *room.RoomManager
 	logger   *zap.Logger
 	metrics  *observability.Metrics
+	voiceHub *VoiceHub
 }
 
 func NewWSServer(jwt *auth.JWTManager, st *store.Store, roomMgr *room.RoomManager, logger *zap.Logger, metrics *observability.Metrics) *WSServer {
@@ -66,11 +67,12 @@ func NewWSServer(jwt *auth.JWTManager, st *store.Store, roomMgr *room.RoomManage
 			WriteBufferSize: 4096,
 			CheckOrigin:     func(r *http.Request) bool { return true },
 		},
-		jwt:     jwt,
-		store:   st,
-		roomMgr: roomMgr,
-		logger:  logger,
-		metrics: metrics,
+		jwt:      jwt,
+		store:    st,
+		roomMgr:  roomMgr,
+		logger:   logger,
+		metrics:  metrics,
+		voiceHub: NewVoiceHub(),
 	}
 }
 
@@ -92,15 +94,16 @@ func (ws *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := uuid.NewString()
 	session := &Session{
-		id:      sessionID,
-		userID:  claims.UserID,
-		conn:    conn,
-		store:   ws.store,
-		roomMgr: ws.roomMgr,
-		logger:  ws.logger.With(zap.String("session_id", sessionID), zap.String("user_id", claims.UserID)), // FIX-11: Use same session ID
-		metrics: ws.metrics,
-		send:    make(chan []byte, 64),
-		limiter: NewTokenBucket(10, 2),
+		id:       sessionID,
+		userID:   claims.UserID,
+		conn:     conn,
+		store:    ws.store,
+		roomMgr:  ws.roomMgr,
+		logger:   ws.logger.With(zap.String("session_id", sessionID), zap.String("user_id", claims.UserID)), // FIX-11: Use same session ID
+		metrics:  ws.metrics,
+		voiceHub: ws.voiceHub,
+		send:     make(chan []byte, 128),
+		limiter:  NewTokenBucket(50, 20),
 	}
 	ws.metrics.ActiveConnections.Inc()
 	go session.writePump()
@@ -109,22 +112,26 @@ func (ws *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type Session struct {
-	id      string
-	userID  string
-	conn    *websocket.Conn
-	store   *store.Store
-	roomMgr *room.RoomManager
-	logger  *zap.Logger
-	metrics *observability.Metrics
-	send    chan []byte
-	subRoom string
-	subID   string
-	limiter *TokenBucket
-	mu      sync.Mutex
+	id       string
+	userID   string
+	conn     *websocket.Conn
+	store    *store.Store
+	roomMgr  *room.RoomManager
+	logger   *zap.Logger
+	metrics  *observability.Metrics
+	voiceHub *VoiceHub
+	send     chan []byte
+	subRoom  string
+	subID    string
+	limiter  *TokenBucket
+	mu       sync.Mutex
 }
 
 func (s *Session) readPump() {
 	defer func() {
+		if s.subRoom != "" && s.voiceHub != nil {
+			s.voiceHub.UnregisterSession(s.subRoom, s.id, s.userID)
+		}
 		if s.subID != "" {
 			ra, _ := s.roomMgr.GetOrCreate(context.Background(), s.subRoom)
 			if ra != nil {
@@ -205,6 +212,32 @@ func (s *Session) handleMessage(msg WSMessage) {
 			return
 		}
 		s.handleCommand(msg.RequestID, payload)
+	case "voice_join":
+		var payload VoiceJoinPayload
+		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+			s.sendError(msg.RequestID, "bad_request", "invalid voice_join payload")
+			return
+		}
+		s.handleVoiceJoin(msg.RequestID, payload)
+	case "voice_leave":
+		var payload VoiceLeavePayload
+		_ = json.Unmarshal(msg.Payload, &payload)
+		s.handleVoiceLeave(payload)
+	case "voice_update":
+		var payload VoiceUpdatePayload
+		if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+			s.handleVoiceUpdate(payload)
+		}
+	case "voice_signal":
+		var payload VoiceSignalPayload
+		if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+			s.handleVoiceSignal(payload)
+		}
+	case "voice_mute_all":
+		var payload VoiceMuteAllPayload
+		if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+			s.handleVoiceMuteAll(msg.RequestID, payload)
+		}
 	default:
 		s.sendError(msg.RequestID, "bad_request", "unknown message type")
 	}
@@ -252,6 +285,95 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		s.metrics.ResyncEvents.Inc()
 	}
 	s.sendRaw(WSMessage{Type: "subscribed", RequestID: reqID, Payload: json.RawMessage(`{"status":"ok"}`)})
+	if s.voiceHub != nil {
+		snap := s.voiceHub.RegisterSession(payload.RoomID, s.id, s.userID, func(b []byte) {
+			select {
+			case s.send <- b:
+			default:
+			}
+		})
+		s.sendRaw(WSMessage{Type: "voice_state", Payload: mustMarshal(snap)})
+	}
+}
+
+func (s *Session) handleVoiceJoin(reqID string, payload VoiceJoinPayload) {
+	roomID := payload.RoomID
+	if roomID == "" {
+		roomID = s.subRoom
+	}
+	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+		s.sendError(reqID, "forbidden", "subscribe to room before joining voice")
+		return
+	}
+	// Enrich name / seat / is_dm from authoritative room state when available
+	if ra, err := s.roomMgr.GetOrCreate(context.Background(), roomID); err == nil && ra != nil {
+		st := ra.GetState()
+		if p, ok := st.Players[s.userID]; ok {
+			if payload.Name == "" {
+				payload.Name = p.Name
+			}
+			payload.SeatNumber = p.SeatNumber
+			payload.IsDM = p.IsDM
+		}
+	}
+	if _, ok := s.voiceHub.Join(roomID, s.id, s.userID, payload); !ok {
+		s.sendError(reqID, "bad_request", "invalid voice channel")
+	}
+}
+
+func (s *Session) handleVoiceLeave(payload VoiceLeavePayload) {
+	roomID := payload.RoomID
+	if roomID == "" {
+		roomID = s.subRoom
+	}
+	if roomID == "" || s.voiceHub == nil {
+		return
+	}
+	s.voiceHub.Leave(roomID, s.userID)
+}
+
+func (s *Session) handleVoiceUpdate(payload VoiceUpdatePayload) {
+	roomID := payload.RoomID
+	if roomID == "" {
+		roomID = s.subRoom
+	}
+	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+		return
+	}
+	s.voiceHub.Update(roomID, s.userID, payload)
+}
+
+func (s *Session) handleVoiceSignal(payload VoiceSignalPayload) {
+	roomID := payload.RoomID
+	if roomID == "" {
+		roomID = s.subRoom
+	}
+	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+		return
+	}
+	s.voiceHub.RelaySignal(roomID, s.userID, payload)
+}
+
+func (s *Session) handleVoiceMuteAll(reqID string, payload VoiceMuteAllPayload) {
+	roomID := payload.RoomID
+	if roomID == "" {
+		roomID = s.subRoom
+	}
+	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+		return
+	}
+	ra, err := s.roomMgr.GetOrCreate(context.Background(), roomID)
+	if err != nil || ra == nil {
+		return
+	}
+	st := ra.GetState()
+	isOwner := st.OwnerID == s.userID
+	isDM := st.Players[s.userID].IsDM
+	if !isOwner && !isDM {
+		s.sendError(reqID, "forbidden", "only room owner or DM can mute all")
+		return
+	}
+	s.voiceHub.SetForceMute(roomID, payload.Muted)
 }
 
 func (s *Session) handleCommand(reqID string, payload CommandPayload) {

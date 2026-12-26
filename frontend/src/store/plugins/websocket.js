@@ -21,7 +21,8 @@
  */
 
 import apiService from "../../services/ApiService";
-import { processGameEvent } from "./ws_game_events";
+import voiceService from "../../services/VoiceService";
+import { processGameEvent, clearProcessedSeqs } from "./ws_game_events";
 import { syncRoomState } from "./ws_state_sync";
 
 const USE_SAME_ORIGIN =
@@ -50,11 +51,15 @@ class WebSocketManager {
     this._pendingRequests = {};
   }
 
-  connect(roomId) {
-    this.disconnect();
+  connect(roomId, { preserveSeq = false } = {}) {
+    this.disconnect({ preserveSeq });
     const token = apiService.token;
     if (!token) return;
 
+    if (!preserveSeq) {
+      this._lastSeq = 0;
+      clearProcessedSeqs();
+    }
     this._roomId = roomId;
     const wsUrl = `${WS_URL}?token=${encodeURIComponent(token)}`;
     this._socket = new WebSocket(wsUrl);
@@ -86,10 +91,15 @@ class WebSocketManager {
     this._socket.onerror = () => {};
   }
 
-  disconnect() {
+  disconnect({ preserveSeq = false } = {}) {
     this._stopPing();
     clearTimeout(this._reconnectTimer);
+    voiceService.leave({ notifyServer: true });
     this._roomId = null;
+    if (!preserveSeq) {
+      this._lastSeq = 0;
+      clearProcessedSeqs();
+    }
     this._store.commit('setReconnecting', false);
     if (this._socket) {
       this._socket.close(1000);
@@ -131,8 +141,9 @@ class WebSocketManager {
     switch (type) {
       case 'subscribed':
         this._store.commit('setReconnecting', false);
+        this._fetchRoomState();
         this.send('join', { name: apiService.displayName || 'Player' });
-        setTimeout(() => this._fetchRoomState(), 500);
+        setTimeout(() => this._fetchRoomState(), 400);
         break;
       case 'pong':
         this._handlePong(parsed.payload);
@@ -141,6 +152,21 @@ class WebSocketManager {
         break;
       case 'command_result':
         this._handleCommandResult(parsed);
+        break;
+      case 'voice_state':
+        voiceService.handleVoiceState(
+          typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
+        );
+        break;
+      case 'voice_signal':
+        voiceService.handleSignal(
+          typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
+        );
+        break;
+      case 'voice_mute_all':
+        voiceService.handleForceMuteAll(
+          typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
+        );
         break;
       case 'event': {
         let pe;
@@ -197,7 +223,7 @@ class WebSocketManager {
 
   _scheduleReconnect() {
     this._reconnectTimer = setTimeout(() => {
-      if (!this._store.state.connected && this._roomId) this.connect(this._roomId);
+      if (!this._store.state.connected && this._roomId) this.connect(this._roomId, { preserveSeq: true });
     }, this._reconnectDelay);
     this._reconnectDelay = Math.min(this._reconnectDelay * 2, this._maxReconnectDelay);
   }
@@ -206,6 +232,8 @@ class WebSocketManager {
 export default store => {
   const ws = new WebSocketManager(store);
   store.$ws = ws;
+  voiceService.init(store);
+  voiceService.setTransport((type, payload) => ws._send(type, payload));
   store.subscribe(({ type, payload }) => {
     switch (type) {
       case 'setRoomId':

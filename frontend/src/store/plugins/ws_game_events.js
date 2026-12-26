@@ -5,6 +5,7 @@
 // [POS] 处理 25+ 种后端事件类型
 import apiService from "../../services/ApiService";
 import soundService from "../../services/SoundService";
+import voiceService from "../../services/VoiceService";
 import i18n from "../../i18n";
 import { syncRoomState } from "./ws_state_sync";
 
@@ -23,6 +24,10 @@ function scheduleDMRefresh(store) {
 // 已处理事件的 seq 去重集合，防止 WS 订阅追赶与广播重叠导致重复处理
 const _processedSeqs = new Set();
 const MAX_DEDUP_SIZE = 500;
+
+export function clearProcessedSeqs() {
+  _processedSeqs.clear();
+}
 
 /**
  * Process a ProjectedEvent from the backend.
@@ -150,6 +155,8 @@ export function processGameEvent(pe, store) {
       });
       store.commit('players/setBluffs', []);
       store.commit('setPendingRuling', null);
+      store.commit('setCustomRoles', []);
+      voiceService.setAutoNightMuted(false);
       store.commit('ui/setScreen', 'lobby');
       if (store.state.roomId) {
         apiService.getRoomState(store.state.roomId).then(st => {
@@ -164,8 +171,14 @@ export function processGameEvent(pe, store) {
       handleBluffsAssigned(eventData, store);
       break;
     case 'room.settings.changed':
-      if (eventData.edition) store.commit('setEdition', eventData.edition);
+      if (eventData.edition) {
+        store.commit('setEdition', eventData.edition);
+        store.commit('setCustomRoles', []);
+      }
       if (eventData.max_players) store.commit('setSeatCount', parseInt(eventData.max_players, 10) || 8);
+      if (eventData.discussion_duration_sec !== undefined) {
+        store.commit('setDiscussionDurationSec', parseInt(eventData.discussion_duration_sec, 10) || 0);
+      }
       break;
     case 'game.started':
       store.commit('ui/setScreen', 'game');
@@ -177,24 +190,29 @@ export function processGameEvent(pe, store) {
       store.commit('game/setPhase', 'first_night');
       store.commit('game/setDayCount', 0);
       store.commit('setPendingRuling', null);
-      if (!store.state.isDM) {
+      if (!store.state.isDM && store.state.seatIndex >= 1) {
         store.commit('night/showRoleReveal');
+        voiceService.setAutoNightMuted(true);
       }
+      soundService.speak('首夜降临，天黑请闭眼，请查看你的身份');
       addPhaseTimeline('first_night', store);
       scheduleDMRefresh(store);
       break;
     case 'phase.night':
       store.commit('game/setPhase', 'night');
       store.commit('setPendingRuling', null);
-      if (!store.state.isDM) {
+      if (!store.state.isDM && store.state.seatIndex >= 1) {
         store.commit('night/setStep', 'sleeping');
+        voiceService.setAutoNightMuted(true);
       }
+      soundService.speak('夜幕降临，天黑请闭眼');
       store.commit('players/resetNominationFlags');
       addPhaseTimeline('night', store);
       scheduleDMRefresh(store);
       break;
     case 'phase.day':
       store.commit('setPendingRuling', null);
+      voiceService.setAutoNightMuted(false);
       handlePhaseDay(eventData, store);
       scheduleDMRefresh(store);
       break;
@@ -210,6 +228,7 @@ export function processGameEvent(pe, store) {
       break;
     case 'defense.ended':
       store.commit('vote/setSubPhase', 'voting');
+      soundService.speak('发言结束，请按顺时针开始投票');
       break;
     case 'vote.cast':
       handleVoteCast(pe, eventData, store);
@@ -261,6 +280,12 @@ export function processGameEvent(pe, store) {
       store.commit('game/setPhase', 'ended');
       store.commit('game/setWinner', eventData.winner || '');
       store.commit('game/setWinReason', eventData.reason || '');
+      voiceService.setAutoNightMuted(false);
+      soundService.speak(
+        eventData.winner === 'good'
+          ? '游戏结束，善良阵营获得胜利！'
+          : '游戏结束，邪恶阵营获得胜利！'
+      );
       store.commit('ui/setScreen', 'end');
       break;
     case 'game.recap':
@@ -375,6 +400,7 @@ function handlePhaseDay(d, store) {
 
   const nightDeaths = parseNightDeaths(d);
   const announcement = buildMorningAnnouncement(nightDeaths);
+  soundService.speak(`第${newDayCount}天天亮了。${announcement}`);
   store.commit('chat/addPublicMessage', {
     seatIndex: -1,
     text: announcement,

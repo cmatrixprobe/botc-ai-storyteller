@@ -21,6 +21,15 @@ const composeTimeout = 15 * time.Second
 // On success, injects "custom_roles" into cmd.Data.
 // On failure, logs warning and returns original cmd (random fallback).
 func (ra *RoomActor) enrichStartGame(ctx context.Context, cmd types.CommandEnvelope) types.CommandEnvelope {
+	// Respect explicit custom_roles manually picked by Human Storyteller / Room Owner
+	if len(cmd.Payload) > 0 {
+		var existing map[string]string
+		if err := json.Unmarshal(cmd.Payload, &existing); err == nil {
+			if existing["custom_roles"] != "" {
+				return cmd
+			}
+		}
+	}
 	if ra.composer == nil {
 		return cmd
 	}

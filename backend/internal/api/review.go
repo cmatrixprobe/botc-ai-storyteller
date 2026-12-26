@@ -188,6 +188,42 @@ func (s *Server) fetchReview(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(report)
 }
 
+// fetchStatsReview allows anyone authorized for /v1/stats/history (valid passcode or JWT)
+// to re-open the full God-view Grimoire review of any ALREADY-ENDED room persisted on disk.
+// Strictly blocks in-progress rooms (403) so hidden roles can never leak mid-game.
+func (s *Server) fetchStatsReview(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeStatsRequest(r) {
+		http.Error(w, "访问口令错误或未填写", http.StatusForbidden)
+		return
+	}
+	roomID := chi.URLParam(r, "room_id")
+	events, err := s.store.LoadEventsUpTo(r.Context(), roomID, 0)
+	if err != nil || len(events) == 0 {
+		http.Error(w, "该对局的完整事件记录已清理或不存在", http.StatusNotFound)
+		return
+	}
+
+	finalState := engine.NewState(roomID)
+	for _, e := range events {
+		var payload map[string]string
+		_ = json.Unmarshal([]byte(e.PayloadJSON), &payload)
+		finalState.Reduce(engine.EventPayload{
+			Seq:     e.Seq,
+			Type:    e.EventType,
+			Actor:   e.ActorUserID,
+			Payload: payload,
+		})
+	}
+	if finalState.Phase != engine.PhaseEnded {
+		http.Error(w, "该房间尚未结束，暂不可查看上帝视角复盘", http.StatusForbidden)
+		return
+	}
+
+	report := buildReviewReport(roomID, events)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(report)
+}
+
 func buildReviewReport(roomID string, events []store.StoredEvent) ReviewReport {
 	state := engine.NewState(roomID)
 	deathCause := make(map[string]string)

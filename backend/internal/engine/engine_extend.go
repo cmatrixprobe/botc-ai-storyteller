@@ -14,16 +14,27 @@ import (
 // handleExtendTime processes the extend_time command.
 // Only valid during PhaseDay + SubPhaseDiscussion, within MaxExtensions limit.
 func handleExtendTime(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
-	if state.Phase != PhaseDay || state.SubPhase != SubPhaseDiscussion {
-		return nil, nil, fmt.Errorf("engine.handleExtendTime: can only extend during day discussion")
+	if state.Phase != PhaseDay && state.Phase != PhaseNomination {
+		return nil, nil, fmt.Errorf("engine.handleExtendTime: can only extend during day or nomination")
 	}
-	if state.ExtensionsUsed >= state.Config.MaxExtensions {
+	isPrivileged := cmd.ActorUserID == state.OwnerID || state.Players[cmd.ActorUserID].IsDM || cmd.ActorUserID == "autodm"
+	if !isPrivileged && state.ExtensionsUsed >= state.Config.MaxExtensions {
 		return nil, nil, fmt.Errorf("engine.handleExtendTime: max extensions reached (%d/%d)", state.ExtensionsUsed, state.Config.MaxExtensions)
 	}
 
-	extensionDur := time.Duration(state.Config.ExtensionDurationSec) * time.Second
-	newDeadline := time.Now().Add(extensionDur).UnixMilli()
+	extSec := state.Config.ExtensionDurationSec
+	if extSec <= 0 {
+		extSec = 60
+	}
+	baseMs := time.Now().UnixMilli()
+	if state.PhaseEndsAt > baseMs {
+		baseMs = state.PhaseEndsAt
+	}
+	newDeadline := baseMs + int64(extSec)*1000
 	remaining := state.Config.MaxExtensions - state.ExtensionsUsed - 1
+	if remaining < 0 {
+		remaining = 0
+	}
 
 	event := newEvent(cmd, "time.extended", map[string]string{
 		"deadline":             fmt.Sprintf("%d", newDeadline),

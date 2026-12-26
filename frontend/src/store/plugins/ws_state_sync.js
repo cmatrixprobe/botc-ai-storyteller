@@ -64,6 +64,9 @@ export function syncRoomState(state, store) {
   if (state.max_players) {
     store.commit('setSeatCount', state.max_players);
   }
+  if (state.config && state.config.discussion_duration_sec !== undefined) {
+    store.commit('setDiscussionDurationSec', state.config.discussion_duration_sec || 0);
+  }
   if (state.phase_ends_at !== undefined) {
     store.commit('game/setPhaseDeadline', state.phase_ends_at || 0);
   }

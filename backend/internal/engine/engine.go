@@ -319,6 +319,9 @@ func handleRoomSettings(state State, cmd types.CommandEnvelope) ([]types.Event, 
 	if mp, ok := payload["max_players"]; ok {
 		eventPayload["max_players"] = mp
 	}
+	if ds, ok := payload["discussion_duration_sec"]; ok {
+		eventPayload["discussion_duration_sec"] = ds
+	}
 
 	return []types.Event{newEvent(cmd, "room.settings.changed", eventPayload)}, acceptedResult(cmd.CommandID), nil
 }
@@ -1476,17 +1479,35 @@ func handleRequestAction(state State, cmd types.CommandEnvelope) ([]types.Event,
 
 // FIX-14: handleSetTimer emits a timer event for phase deadlines.
 func handleSetTimer(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
-	if cmd.ActorUserID != "autodm" {
-		return nil, nil, fmt.Errorf("only autodm can set timers")
+	isAutoDM := cmd.ActorUserID == "autodm" || cmd.ActorUserID == "auto-dm"
+	isOwner := cmd.ActorUserID == state.OwnerID
+	isDM := state.Players[cmd.ActorUserID].IsDM
+	if !isAutoDM && !isOwner && !isDM {
+		return nil, nil, fmt.Errorf("only room owner, DM, or autodm can set timers")
 	}
 
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
 
+	deadline := payload["deadline"]
+	if durStr, ok := payload["duration_sec"]; ok && durStr != "" {
+		if secs, err := json.Number(durStr).Int64(); err == nil {
+			if secs <= 0 {
+				deadline = "0"
+			} else {
+				deadline = fmt.Sprintf("%d", time.Now().Add(time.Duration(secs)*time.Second).UnixMilli())
+			}
+		}
+	}
+	timerType := payload["timer_type"]
+	if timerType == "" {
+		timerType = "discussion"
+	}
+
 	events := []types.Event{
 		newEvent(cmd, "timer.set", map[string]string{
-			"timer_type": payload["timer_type"],
-			"deadline":   payload["deadline"],
+			"timer_type": timerType,
+			"deadline":   deadline,
 		}),
 	}
 

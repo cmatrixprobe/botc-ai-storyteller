@@ -138,6 +138,32 @@
 
       <EditionPicker @change="onEditionChange" />
 
+      <div class="lobby-divider-line"></div>
+
+      <!-- Discussion Timer + Custom Roles Board -->
+      <div class="lobby-row lobby-row--wrap">
+        <div class="lobby-timer-group">
+          <span class="lobby-label">讨论计时</span>
+          <button
+            v-for="opt in timerOptions"
+            :key="opt.sec"
+            class="lobby-pill-btn"
+            :class="{ active: discussionDurationSec === opt.sec }"
+            @click="setDiscussionTimerOption(opt.sec)"
+          >{{ opt.label }}</button>
+        </div>
+        <button
+          class="lobby-pill-btn"
+          :class="{ active: customRoles.length > 0 }"
+          @click="showCustomRoles = true"
+        >
+          <font-awesome-icon icon="sliders-h" />
+          <span>{{ customRoles.length > 0 ? `已自选板子 (${customRoles.length})` : '自选板子' }}</span>
+        </button>
+      </div>
+
+      <CustomRolesModal v-if="showCustomRoles" @close="showCustomRoles = false" />
+
       <button
         class="button townsfolk lobby-start-btn"
         :class="{ disabled: !canStart || starting }"
@@ -169,11 +195,12 @@ import { mapState, mapGetters } from "vuex";
 import QRCode from "qrcode";
 import LobbyPlayerGrid from "./LobbyPlayerGrid";
 import EditionPicker from "./EditionPicker";
+import CustomRolesModal from "./CustomRolesModal";
 import apiService from "../services/ApiService";
 
 export default {
   name: "LobbyScreen",
-  components: { LobbyPlayerGrid, EditionPicker },
+  components: { LobbyPlayerGrid, EditionPicker, CustomRolesModal },
   data() {
     return {
       spectatorCount: 0,
@@ -182,6 +209,13 @@ export default {
       starting: false,
       addingBots: false,
       showQR: false,
+      showCustomRoles: false,
+      timerOptions: [
+        { sec: 0, label: "不限时" },
+        { sec: 180, label: "3分" },
+        { sec: 300, label: "5分" },
+        { sec: 480, label: "8分" }
+      ],
       lanHost: "",
       qrDataUrl: "",
       myNickname: apiService.displayName || "",
@@ -189,7 +223,7 @@ export default {
     };
   },
   computed: {
-    ...mapState(["roomId", "inviteToken", "isRoomOwner", "isDM", "dmUserId", "dmName", "seatIndex", "edition", "seatCount"]),
+    ...mapState(["roomId", "inviteToken", "isRoomOwner", "isDM", "dmUserId", "dmName", "seatIndex", "edition", "seatCount", "discussionDurationSec", "customRoles"]),
     ...mapGetters(["isSeated"]),
     ...mapGetters("players", ["playerCount"]),
     canManageRoom() {
@@ -350,7 +384,12 @@ export default {
       this._startingTimer = setTimeout(() => { this.starting = false; }, 20000);
     },
     onEditionChange(ed) {
+      this.$store.commit("setCustomRoles", []);
       this.$store.dispatch("updateRoomSettings", { edition: ed.id });
+    },
+    setDiscussionTimerOption(sec) {
+      this.$store.commit("setDiscussionDurationSec", sec);
+      this.$store.dispatch("updateRoomSettings", { discussion_duration_sec: String(sec) });
     },
     adjustSeatCount(delta) {
       const newCount = this.seatCount + delta;
@@ -517,6 +556,18 @@ export default {
   color: $fabled;
   opacity: 0.85;
   text-align: center;
+}
+
+.lobby-row--wrap {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lobby-timer-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .lobby-nick-row {

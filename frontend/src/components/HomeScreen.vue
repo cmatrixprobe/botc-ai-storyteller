@@ -84,6 +84,34 @@
       </button>
     </div>
 
+    <!-- Active Rooms Browser (Quick Join / Mid-Game Spectate) -->
+    <div class="home-screen__active-rooms" v-if="activeRooms.length > 0">
+      <div class="home-screen__active-head">
+        <span>当前活跃房间 ({{ activeRooms.length }})</span>
+        <button class="home-screen__refresh-link" @click="loadActiveRooms">刷新</button>
+      </div>
+      <div class="home-screen__room-list">
+        <div v-for="rm in activeRooms" :key="rm.room_id" class="home-screen__room-item">
+          <div class="home-screen__room-info">
+            <strong>#{{ rm.room_id }}</strong>
+            <span class="home-screen__room-tag">{{ editionName(rm.edition) }}</span>
+            <span class="home-screen__room-meta">
+              {{ rm.player_count }}/{{ rm.max_players }}座 · {{ rm.online_count }}人在线 · {{ roomPhaseLabel(rm) }}
+            </span>
+          </div>
+          <button
+            class="home-screen__room-go"
+            :class="{ 'is-spectate': rm.can_spectate }"
+            :disabled="loading"
+            @click="joinRoom({ roomId: rm.room_id, inviteToken: rm.invite_token || '' })"
+          >
+            <font-awesome-icon :icon="rm.can_spectate ? 'eye' : 'door-open'" />
+            {{ rm.can_spectate ? '观战' : '加入' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Stats Modal -->
     <StatsModal
       v-if="showStatsModal"
@@ -127,6 +155,7 @@ export default {
       showJoinSheet: false,
       showStatsModal: false,
       statsData: null,
+      activeRooms: [],
       passcodeTimer: null,
       loading: false,
       error: ""
@@ -165,6 +194,7 @@ export default {
     const status = await apiService.getAccessStatus();
     this.passcodeRequired = !!(status && status.passcode_required);
     this.loadStatsPreview();
+    this.loadActiveRooms();
     this.recoverableRoom = await apiService.checkSavedRoomRecoverable();
   },
   beforeDestroy() {
@@ -189,11 +219,34 @@ export default {
     onNicknameInput() {
       apiService.setDisplayName(this.nickname);
     },
+    async loadActiveRooms() {
+      if (this.passcodeRequired && !this.passcode && !apiService.isAuthenticated) {
+        this.activeRooms = [];
+        return;
+      }
+      try {
+        const res = await apiService.getActiveRooms();
+        this.activeRooms = (res && Array.isArray(res.rooms)) ? res.rooms : [];
+      } catch (_e) {
+        this.activeRooms = [];
+      }
+    },
+    editionName(ed) {
+      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵" };
+      return m[ed] || ed;
+    },
+    roomPhaseLabel(rm) {
+      if (rm.phase === "lobby") return "等待组局";
+      if (rm.phase === "first_night") return "首夜进行中";
+      if (rm.phase === "night") return "夜晚进行中";
+      return `第${rm.day_count || 1}天进行中`;
+    },
     onPasscodeInput() {
       apiService.setPasscode(this.passcode);
       clearTimeout(this.passcodeTimer);
       this.passcodeTimer = setTimeout(() => {
         this.loadStatsPreview();
+        this.loadActiveRooms();
       }, 400);
     },
     async createRoom() {
@@ -339,6 +392,96 @@ export default {
     border-radius: 8px;
     font-size: 0.85rem;
     white-space: nowrap;
+  }
+
+  &__active-rooms {
+    width: 100%;
+    max-width: 340px;
+    margin-top: 18px;
+    background: rgba(20, 20, 30, 0.85);
+    border: 2px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    padding: 10px 12px;
+    text-align: left;
+  }
+
+  &__active-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.74rem;
+    opacity: 0.72;
+    margin-bottom: 8px;
+  }
+
+  &__refresh-link {
+    background: none;
+    border: none;
+    color: $fabled;
+    font-size: 0.72rem;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  &__room-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 180px;
+    overflow-y: auto;
+  }
+
+  &__room-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  &__room-info {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    font-size: 0.78rem;
+    min-width: 0;
+  }
+
+  &__room-tag {
+    font-size: 0.66rem;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba($townsfolk, 0.25);
+    color: #b9deff;
+  }
+
+  &__room-meta {
+    font-size: 0.68rem;
+    opacity: 0.65;
+  }
+
+  &__room-go {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid $townsfolk;
+    background: rgba($townsfolk, 0.25);
+    color: #fff;
+    font-size: 0.72rem;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &.is-spectate {
+      border-color: $fabled;
+      background: rgba($fabled, 0.18);
+      color: $fabled;
+    }
   }
 }
 

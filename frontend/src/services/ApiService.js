@@ -449,6 +449,74 @@ class ApiService {
   }
 
   /**
+   * Fetch full God-view Grimoire review for any completed match from StatsModal.
+   * Backend: GET /v1/stats/review/{room_id}
+   */
+  async getStatsReview(roomId) {
+    const headers = {};
+    if (this._passcode) headers['X-Access-Passcode'] = this._passcode;
+    if (this._token) headers['Authorization'] = `Bearer ${this._token}`;
+    const response = await fetch(`${API_BASE}/v1/stats/review/${encodeURIComponent(roomId)}`, { headers });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text.trim() || `无法加载该局复盘 (${response.status})`);
+    }
+    return response.json();
+  }
+
+  /**
+   * List active lobby & in-progress rooms for quick join or mid-game spectating.
+   * Backend: GET /v1/rooms/active
+   */
+  async getActiveRooms() {
+    const headers = {};
+    if (this._passcode) headers['X-Access-Passcode'] = this._passcode;
+    if (this._token) headers['Authorization'] = `Bearer ${this._token}`;
+    const response = await fetch(`${API_BASE}/v1/rooms/active`, { headers });
+    if (!response.ok) return { rooms: [] };
+    return response.json();
+  }
+
+  /**
+   * Fetch WebRTC STUN / optional TURN server config.
+   * Backend: GET /v1/voice/ice
+   */
+  async getVoiceIceConfig() {
+    const response = await fetch(`${API_BASE}/v1/voice/ice`);
+    if (!response.ok) return { ice_servers: [] };
+    return response.json();
+  }
+
+  /**
+   * Upload a short recorded voice memo clip for in-room chat channels.
+   * Backend: POST /v1/rooms/{room_id}/voice-memo?duration=N
+   */
+  async uploadVoiceMemo(roomId, blob, durationSec = 1) {
+    await this.ensureAuth();
+    const ct = (blob && blob.type) || 'audio/webm';
+    const response = await fetch(
+      `${API_BASE}/v1/rooms/${encodeURIComponent(roomId)}/voice-memo?duration=${encodeURIComponent(String(Math.max(1, Math.round(durationSec))))}`,
+      {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${this._token}`,
+          'Content-Type': ct
+        },
+        body: blob
+      }
+    );
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text.trim() || `语音上传失败 (${response.status})`);
+    }
+    return response.json();
+  }
+
+  voiceMemoUrl(roomId, memoId) {
+    return `${API_BASE}/v1/rooms/${encodeURIComponent(roomId)}/voice-memo/${encodeURIComponent(memoId)}?token=${encodeURIComponent(this._token || '')}`;
+  }
+
+  /**
    * Get current LLM / assistant health and availability.
    * Backend: GET /v1/llm/health
    */

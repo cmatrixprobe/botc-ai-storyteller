@@ -99,6 +99,16 @@ func (m *memBackend) getRoom(id string) (*Room, error) {
 	return &cp, nil
 }
 
+func (m *memBackend) listRooms() []Room {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Room, 0, len(m.rooms))
+	for _, r := range m.rooms {
+		out = append(out, r)
+	}
+	return out
+}
+
 func (m *memBackend) findRoomByCode(code string) (*Room, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {

@@ -93,7 +93,15 @@
           {{ msg.seatIndex > 0 ? $t('square.seat', { n: msg.seatIndex }) : 'AI' }}
         </span>
         <div class="chat-view__msg-bubble" :class="{ me: msg.isMe, system: msg.isSystem }">
-          {{ msg.text }}
+          <template v-if="parseVoiceMemo(msg.text)">
+            <div class="chat-view__voice-pill">
+              <button class="chat-view__voice-play" @click="playVoiceMemo(parseVoiceMemo(msg.text))">
+                <font-awesome-icon :icon="playingMemoId === parseVoiceMemo(msg.text).id ? 'stop' : 'play'" />
+                <span>语音 {{ parseVoiceMemo(msg.text).duration }}&Prime;</span>
+              </button>
+            </div>
+          </template>
+          <template v-else>{{ msg.text }}</template>
         </div>
         <span class="chat-view__msg-time">
           {{ formatTime(msg.timestamp) }}
@@ -110,10 +118,20 @@
 
     <!-- Input -->
     <div class="chat-view__input-area">
+      <button
+        v-if="activeChannel !== 'assistant'"
+        class="chat-view__mic-btn"
+        :class="{ 'is-recording': isRecording }"
+        @click="toggleVoiceRecording"
+        :title="isRecording ? '点击停止并发送语音条' : '点击录制短语音条（最长 15 秒）'"
+      >
+        <font-awesome-icon :icon="isRecording ? 'stop' : 'microphone'" />
+        <span v-if="isRecording" class="chat-view__rec-sec">{{ recordingSec }}s</span>
+      </button>
       <input
         class="chat-view__input"
         v-model="inputText"
-        :placeholder="activeChannel === 'assistant' ? $t('chat.assistantPlaceholder') : $t('chat.placeholder')"
+        :placeholder="isRecording ? '正在录制语音条，点击左侧红色停止发送...' : (activeChannel === 'assistant' ? $t('chat.assistantPlaceholder') : $t('chat.placeholder'))"
         @keydown.enter="sendMessage"
       />
       <button
@@ -124,18 +142,32 @@
         <font-awesome-icon icon="vote-yea" />
       </button>
     </div>
+    <p class="chat-view__voice-err" v-if="voiceError">{{ voiceError }}</p>
   </div>
 </template>
 
 <script>
 import { mapState, mapGetters, mapActions } from "vuex";
+import apiService from "../services/ApiService";
+
+const VOICE_MEMO_RE = /^\[voice:([a-zA-Z0-9_-]{6,32}):(\d{1,2})\]$/;
 
 export default {
   name: "ChatView",
   data() {
     return {
       inputText: "",
-      whisperTarget: null
+      whisperTarget: null,
+      isRecording: false,
+      recordingSec: 0,
+      voiceError: "",
+      playingMemoId: "",
+      mediaRecorder: null,
+      mediaStream: null,
+      recChunks: [],
+      recTimer: null,
+      recStartedAt: 0,
+      audioPlayer: null
     };
   },
   computed: {
@@ -187,8 +219,119 @@ export default {
     }
     this.$store.dispatch('refreshAssistantAvailability');
   },
+  beforeDestroy() {
+    this.cleanupRecorder();
+    if (this.audioPlayer) {
+      try { this.audioPlayer.pause(); } catch (_e) { /* ignore */ }
+      this.audioPlayer = null;
+    }
+  },
   methods: {
     ...mapActions(['askAssistant']),
+    parseVoiceMemo(text) {
+      const m = VOICE_MEMO_RE.exec(String(text || "").trim());
+      if (!m) return null;
+      return { id: m[1], duration: parseInt(m[2], 10) || 1 };
+    },
+    playVoiceMemo(memo) {
+      if (!memo || !this.roomId) return;
+      if (this.audioPlayer) {
+        try { this.audioPlayer.pause(); } catch (_e) { /* ignore */ }
+        const wasSame = this.playingMemoId === memo.id;
+        this.audioPlayer = null;
+        this.playingMemoId = "";
+        if (wasSame) return;
+      }
+      const audio = new Audio(apiService.voiceMemoUrl(this.roomId, memo.id));
+      this.audioPlayer = audio;
+      this.playingMemoId = memo.id;
+      audio.onended = () => {
+        this.playingMemoId = "";
+        this.audioPlayer = null;
+      };
+      audio.onerror = () => {
+        this.playingMemoId = "";
+        this.audioPlayer = null;
+      };
+      audio.play().catch(() => {
+        this.playingMemoId = "";
+        this.audioPlayer = null;
+      });
+    },
+    async toggleVoiceRecording() {
+      this.voiceError = "";
+      if (this.isRecording) {
+        if (this.mediaRecorder && this.mediaRecorder.state === "recording") {
+          this.mediaRecorder.stop();
+        }
+        return;
+      }
+      if (this.activeChannel === "whisper" && !this.whisperTarget) {
+        this.voiceError = "请先选择私聊对象再发送语音条";
+        return;
+      }
+      if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        this.voiceError = "当前浏览器不支持语音录制（公网需 HTTPS）";
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        this.mediaStream = stream;
+        this.recChunks = [];
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : (MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "");
+        const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        this.mediaRecorder = rec;
+        this.recStartedAt = Date.now();
+        this.recordingSec = 1;
+        this.isRecording = true;
+
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) this.recChunks.push(ev.data);
+        };
+        rec.onstop = async () => {
+          const dur = Math.max(1, Math.min(15, Math.round((Date.now() - this.recStartedAt) / 1000)));
+          const blob = new Blob(this.recChunks, { type: rec.mimeType || "audio/webm" });
+          const targetChannel = this.activeChannel;
+          this.cleanupRecorder();
+          if (blob.size < 200 || !this.roomId) return;
+          try {
+            const uploaded = await apiService.uploadVoiceMemo(this.roomId, blob, dur);
+            if (uploaded && uploaded.id) {
+              this.$store.dispatch("sendChat", {
+                text: `[voice:${uploaded.id}:${uploaded.duration_sec || dur}]`,
+                channel: targetChannel
+              });
+            }
+          } catch (e) {
+            this.voiceError = (e && e.message) || "语音发送失败";
+          }
+        };
+
+        rec.start();
+        this.recTimer = setInterval(() => {
+          this.recordingSec = Math.min(15, Math.ceil((Date.now() - this.recStartedAt) / 1000));
+          if (this.recordingSec >= 15 && rec.state === "recording") {
+            rec.stop();
+          }
+        }, 500);
+      } catch (e) {
+        this.cleanupRecorder();
+        this.voiceError = "无法访问麦克风，请允许浏览器麦克风权限";
+      }
+    },
+    cleanupRecorder() {
+      clearInterval(this.recTimer);
+      this.recTimer = null;
+      this.isRecording = false;
+      this.recordingSec = 0;
+      if (this.mediaStream) {
+        this.mediaStream.getTracks().forEach(t => { try { t.stop(); } catch (_e) { /* ignore */ } });
+        this.mediaStream = null;
+      }
+      this.mediaRecorder = null;
+    },
     switchChannel(channel) {
       if (channel === 'assistant' && !this.assistantAvailable) return;
       this.$store.commit("chat/setActiveChannel", channel);
@@ -493,6 +636,59 @@ export default {
       &:nth-child(2) { animation-delay: 0.2s; }
       &:nth-child(3) { animation-delay: 0.4s; }
     }
+  }
+
+  &__mic-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 38px;
+    height: 38px;
+    padding: 0 8px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.85);
+    cursor: pointer;
+    flex-shrink: 0;
+
+    &.is-recording {
+      background: rgba($demon, 0.4);
+      border-color: $demon;
+      color: #fff;
+    }
+  }
+
+  &__rec-sec {
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__voice-pill {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  &__voice-play {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    color: #fff;
+    padding: 4px 12px;
+    font-size: 0.78rem;
+    cursor: pointer;
+    &:hover { border-color: $fabled; color: $fabled; }
+  }
+
+  &__voice-err {
+    margin: 0;
+    padding: 0 12px 6px;
+    font-size: 0.72rem;
+    color: #ff9c9c;
   }
 
   &__input-area {

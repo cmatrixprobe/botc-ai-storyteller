@@ -18,6 +18,8 @@ const state = () => ({
   },
   settings: {
     soundEnabled: true,
+    ttsEnabled: true,
+    ttsRate: 1.0,
     animationsEnabled: true,
     locale: 'zh',
     reducedMotion: false

@@ -489,6 +489,19 @@ func (ra *RoomActor) GetState() engine.State {
 	return ra.state.Copy()
 }
 
+// OnlineCount returns the number of distinct users with an active WebSocket subscription in this room.
+func (ra *RoomActor) OnlineCount() int {
+	ra.subsMu.RLock()
+	defer ra.subsMu.RUnlock()
+	users := make(map[string]struct{}, len(ra.subs))
+	for _, sub := range ra.subs {
+		if sub != nil && sub.UserID != "" {
+			users[sub.UserID] = struct{}{}
+		}
+	}
+	return len(users)
+}
+
 type RoomManager struct {
 	mu     sync.Mutex
 	ctx    context.Context
@@ -520,6 +533,17 @@ func (m *RoomManager) SetBotNotifier(notifier BotEventNotifier) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.deps.BotNotifier = notifier
+}
+
+// OnlineCount returns the live connected user count for a loaded room (0 if not loaded).
+func (m *RoomManager) OnlineCount(roomID string) int {
+	m.mu.Lock()
+	ra, ok := m.actors[roomID]
+	m.mu.Unlock()
+	if !ok || ra == nil {
+		return 0
+	}
+	return ra.OnlineCount()
 }
 
 func (m *RoomManager) GetOrCreate(ctx context.Context, roomID string) (*RoomActor, error) {

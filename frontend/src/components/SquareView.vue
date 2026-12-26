@@ -6,6 +6,16 @@
   [POS] 游戏核心视图，展示玩家围坐的城镇广场 -->
 <template>
   <div class="square-view">
+    <!-- Spectator Banner (mid-game joiners) -->
+    <div v-if="isSpectating" class="square-view__spectator-banner">
+      <div class="square-view__spectator-text">
+        <font-awesome-icon icon="eye" />
+        <span v-if="isNightPhase">观战模式 · 🌙 当前为夜晚阶段，等待玩家们完成夜晚行动后天亮</span>
+        <span v-else>观战模式 · 对局进行中，可围观广场与公屏，本局「再来一局」后即可落座</span>
+      </div>
+      <button class="square-view__spectator-exit" @click="exitSpectate">退出观战</button>
+    </div>
+
     <!-- Player circle -->
     <div class="square-view__circle-container">
       <PlayerCircle
@@ -85,8 +95,14 @@ export default {
     };
   },
   computed: {
-    ...mapState(["edition"]),
+    ...mapState(["edition", "isDM", "seatIndex"]),
     ...mapState("game", ["phase"]),
+    isSpectating() {
+      return !this.isDM && this.seatIndex < 1;
+    },
+    isNightPhase() {
+      return this.phase === "first_night" || this.phase === "night";
+    },
     ...mapState("vote", { voteSubPhase: "subPhase" }),
     ...mapState("players", ["myRole"]),
     ...mapState("night", ["step", "targets", "selectedTargets", "roleId", "actionType"]),
@@ -185,6 +201,9 @@ export default {
     }
   },
   methods: {
+    exitSpectate() {
+      this.$store.dispatch("resetAll");
+    },
     isNightTargetSelectable(player) {
       if (!this.isNightSelecting || !Array.isArray(this.targets)) return false;
       return this.targets.some(target => target && target.seatIndex === player.seatIndex);
@@ -248,6 +267,39 @@ export default {
   display: flex;
   flex-direction: column;
   padding: 12px 0;
+
+  &__spectator-banner {
+    margin: 0 12px 8px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    background: rgba($fabled, 0.16);
+    border: 1px solid rgba($fabled, 0.48);
+    color: $fabled;
+    font-size: 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  &__spectator-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  &__spectator-exit {
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid rgba($fabled, 0.65);
+    background: rgba(0, 0, 0, 0.35);
+    color: #fff;
+    font-size: 0.72rem;
+    cursor: pointer;
+    white-space: nowrap;
+    &:hover { background: rgba($demon, 0.35); border-color: $demon; }
+  }
 
   &__circle-container {
     flex: 1;

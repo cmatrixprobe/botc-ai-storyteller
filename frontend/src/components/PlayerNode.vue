@@ -56,6 +56,13 @@
       :class="'is-' + evilTeammateKind"
     >{{ evilTeammateTag }}</span>
 
+    <!-- Live Voice / Small Dark Room badge -->
+    <span
+      v-if="voiceCabinLabel"
+      class="player-node__voice-tag"
+      :class="{ 'is-speaking': isVoiceSpeaking }"
+    >{{ voiceCabinLabel }}</span>
+
     <!-- Annotation note indicator -->
     <span
       v-if="hasNote"
@@ -91,6 +98,21 @@ export default {
     ...mapState("night", ["step", "targets", "selectedTargets", "teamRecognition"]),
     ...mapGetters("annotations", ["forSeat"]),
     ...mapGetters("vote", ["isNominated"]),
+    ...mapGetters("voice", ["peerByUserId"]),
+    voicePeer() {
+      return this.player && this.player.id ? this.peerByUserId(this.player.id) : null;
+    },
+    isVoiceSpeaking() {
+      return !!(this.voicePeer && this.voicePeer.speaking && !this.voicePeer.muted);
+    },
+    voiceCabinLabel() {
+      if (!this.voicePeer) return '';
+      if (this.voicePeer.channel && this.voicePeer.channel.startsWith('cabin-')) {
+        const n = this.voicePeer.channel.replace('cabin-', '');
+        return `🚪${n}屋`;
+      }
+      return this.isVoiceSpeaking ? '🎙️' : '';
+    },
     isMe() {
       return this.player.isMe;
     },
@@ -183,6 +205,7 @@ export default {
         'is-nominated': this.isNominated(this.player.seatIndex),
         'is-night-selectable': this.isNightSelectable,
         'is-night-selected': this.isNightSelected,
+        'is-voice-speaking': this.isVoiceSpeaking,
         [`team-${this.teamColor}`]: !!this.teamColor
       };
     },
@@ -236,6 +259,28 @@ export default {
     justify-content: center;
     overflow: hidden;
     transition: all 200ms;
+  }
+
+  &.is-voice-speaking &__token {
+    border-color: #2ecc71;
+    box-shadow: 0 0 12px rgba(46, 204, 113, 0.7);
+  }
+
+  &__voice-tag {
+    margin-top: 2px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 0.6rem;
+    background: rgba($fabled, 0.22);
+    border: 1px solid rgba($fabled, 0.5);
+    color: $fabled;
+    line-height: 1.35;
+
+    &.is-speaking {
+      background: rgba(46, 204, 113, 0.25);
+      border-color: #2ecc71;
+      color: #b7f7cf;
+    }
   }
 
   &__icon {

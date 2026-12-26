@@ -56,6 +56,8 @@ type Server struct {
 	llmInfo        *LLMInfo
 	botMgr         *bot.Manager
 	history        *stats.HistoryStore
+	voiceMemos     *voiceMemoStore
+	turnConfig     TurnConfig
 	accessPasscode string
 	staticDir      string
 }
@@ -76,11 +78,12 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	r.Use(corsMiddleware)
 
 	s := &Server{
-		Router:  r,
-		store:   st,
-		jwt:     jwt,
-		roomMgr: roomMgr,
-		logger:  logger,
+		Router:     r,
+		store:      st,
+		jwt:        jwt,
+		roomMgr:    roomMgr,
+		logger:     logger,
+		voiceMemos: newVoiceMemoStore(),
 	}
 
 	for _, opt := range opts {
@@ -93,7 +96,11 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	r.Get("/v1/llm/health", s.llmHealth)
 	r.Get("/v1/lan-info", s.lanInfo)
 	r.Get("/v1/access/status", s.accessStatus)
+	r.Get("/v1/voice/ice", s.voiceIceConfig)
 	r.Get("/v1/stats/history", s.fetchStatsHistory)
+	r.Get("/v1/stats/review/{room_id}", s.fetchStatsReview)
+	r.Get("/v1/rooms/active", s.listActiveRooms)
+	r.Get("/v1/rooms/{room_id}/voice-memo/{memo_id}", s.serveVoiceMemo)
 
 	// Swagger documentation
 	r.Get("/swagger/*", httpSwagger.Handler(
@@ -115,6 +122,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 		r.Get("/{room_id}/replay", s.replay)
 		r.Get("/{room_id}/review", s.fetchReview)
 		r.Post("/{room_id}/bots", s.addBots)
+		r.Post("/{room_id}/voice-memo", s.uploadVoiceMemo)
 	})
 
 	// WebSocket endpoint

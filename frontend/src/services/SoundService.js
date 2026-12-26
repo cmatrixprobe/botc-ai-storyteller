@@ -14,6 +14,8 @@ class SoundService {
     this.sounds = {};
     this.muted = false;
     this.volume = 0.5;
+    this.ttsEnabled = true;
+    this.ttsRate = 1.0;
     this._preloaded = false;
   }
 
@@ -97,6 +99,51 @@ class SoundService {
     for (const audio of Object.values(this.sounds)) {
       audio.volume = this.volume;
     }
+  }
+
+  setTtsEnabled(enabled) {
+    this.ttsEnabled = !!enabled;
+    if (!this.ttsEnabled) {
+      this.stopSpeaking();
+    }
+  }
+
+  setTtsRate(rate) {
+    const r = Number(rate);
+    if (!Number.isNaN(r) && r >= 0.6 && r <= 1.6) {
+      this.ttsRate = r;
+    }
+  }
+
+  stopSpeaking() {
+    try {
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    } catch (_e) { /* ignore */ }
+  }
+
+  /**
+   * AI Storyteller Chinese TTS narration via Web Speech API (zero backend cost).
+   */
+  speak(text) {
+    if (this.muted || !this.ttsEnabled || !text) return;
+    try {
+      if (typeof window === "undefined" || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") {
+        return;
+      }
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      const utter = new SpeechSynthesisUtterance(String(text));
+      utter.lang = "zh-CN";
+      utter.rate = this.ttsRate || 1.0;
+      utter.volume = Math.min(1, Math.max(0.2, this.volume * 1.4));
+      const voices = synth.getVoices ? synth.getVoices() : [];
+      const zhVoice = voices.find(v => v.lang && v.lang.toLowerCase().startsWith("zh-cn"))
+        || voices.find(v => v.lang && v.lang.toLowerCase().startsWith("zh"));
+      if (zhVoice) utter.voice = zhVoice;
+      synth.speak(utter);
+    } catch (_e) { /* ignore autoplay/speech errors */ }
   }
 }
 

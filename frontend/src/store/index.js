@@ -19,6 +19,7 @@ import timeline from "./modules/timeline";
 import night from "./modules/night";
 import vote from "./modules/vote";
 import ui from "./modules/ui";
+import voice from "./modules/voice";
 
 // Plugins
 import persistence from "./plugins/persistence";
@@ -60,7 +61,8 @@ export default new Vuex.Store({
     timeline,
     night,
     vote,
-    ui
+    ui,
+    voice
   },
 
   state: {
@@ -82,6 +84,8 @@ export default new Vuex.Store({
     reconnecting: false,
     latencyMs: 0,
     seatCount: 7, // configurable seat count for lobby (backend default is also 7)
+    discussionDurationSec: 0, // 0 = unlimited, >0 = daytime countdown timer seconds
+    customRoles: [], // optional manual Storyteller role board for start_game
     assistantAvailable: false
   },
 
@@ -147,6 +151,12 @@ export default new Vuex.Store({
     setSeatCount(state, count) {
       state.seatCount = count;
     },
+    setDiscussionDurationSec(state, sec) {
+      state.discussionDurationSec = Math.max(0, parseInt(sec, 10) || 0);
+    },
+    setCustomRoles(state, roles) {
+      state.customRoles = Array.isArray(roles) ? [...roles] : [];
+    },
     setConnected(state, connected) {
       state.connected = connected;
     },
@@ -170,6 +180,8 @@ export default new Vuex.Store({
       state.dmSnapshot = null;
       state.pendingRuling = null;
       state.seatIndex = -1;
+      state.discussionDurationSec = 0;
+      state.customRoles = [];
       state.connected = false;
       state.reconnecting = false;
       state.latencyMs = 0;
@@ -319,11 +331,38 @@ export default new Vuex.Store({
      */
     startGame({ commit, state }) {
       if (!state.isRoomOwner && !state.isDM) return;
+      const data = {
+        edition: state.edition ? state.edition.id : 'tb'
+      };
+      if (Array.isArray(state.customRoles) && state.customRoles.length > 0) {
+        data.custom_roles = JSON.stringify(state.customRoles);
+      }
       commit('sendCommand', {
         type: 'start_game',
+        data
+      });
+    },
+
+    /**
+     * Set or clear daytime countdown timer (owner or DM).
+     */
+    setDiscussionTimer({ commit }, durationSec) {
+      commit('sendCommand', {
+        type: 'set_timer',
         data: {
-          edition: state.edition ? state.edition.id : 'tb'
+          timer_type: 'discussion',
+          duration_sec: String(Math.max(0, parseInt(durationSec, 10) || 0))
         }
+      });
+    },
+
+    /**
+     * Extend current daytime countdown timer (+1 minute).
+     */
+    extendDiscussionTimer({ commit }) {
+      commit('sendCommand', {
+        type: 'extend_time',
+        data: {}
       });
     },
 
@@ -533,6 +572,7 @@ export default new Vuex.Store({
       commit('night/clearNightInfoHistory');
       commit('night/clearGrimoireHistory');
       commit('vote/reset');
+      commit('voice/reset');
       commit('ui/reset');
       commit('ui/setScreen', 'home');
     }

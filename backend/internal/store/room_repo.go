@@ -37,6 +37,26 @@ func (s *Store) GetRoom(ctx context.Context, id string) (*Room, error) {
 	return &r, nil
 }
 
+func (s *Store) ListRooms(ctx context.Context) ([]Room, error) {
+	if s.mem != nil {
+		return s.mem.listRooms(), nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,created_by,dm_user_id,status,created_at FROM rooms ORDER BY created_at DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var res []Room
+	for rows.Next() {
+		var r Room
+		if err := rows.Scan(&r.ID, &r.CreatedBy, &r.DMUserID, &r.Status, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		res = append(res, r)
+	}
+	return res, rows.Err()
+}
+
 // FindRoomByCode resolves a room by exact ID or unique prefix (>=4 chars).
 func (s *Store) FindRoomByCode(ctx context.Context, code string) (*Room, error) {
 	if s.mem != nil {

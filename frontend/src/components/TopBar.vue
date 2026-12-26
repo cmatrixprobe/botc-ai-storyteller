@@ -15,14 +15,48 @@
       </span>
     </div>
     <div class="top-bar__center">
-      <span class="top-bar__phase" v-if="showPhase">
-        {{ phaseText }}
-      </span>
+      <div class="top-bar__phase-wrap" v-if="showPhase">
+        <span class="top-bar__phase">{{ phaseText }}</span>
+        <span
+          v-if="remainingSec > 0"
+          class="top-bar__timer"
+          :class="{ 'is-urgent': remainingSec <= 10 }"
+        >
+          <font-awesome-icon icon="clock" />
+          {{ formattedTimer }}
+        </span>
+        <button
+          v-if="canControlTimer && remainingSec > 0"
+          class="top-bar__timer-btn"
+          @click="extendTimer"
+          title="延长 1 分钟"
+        >+1分</button>
+        <button
+          v-else-if="canControlTimer && isDayPhase"
+          class="top-bar__timer-btn"
+          @click="startQuickTimer"
+          title="开启 5 分钟讨论倒计时"
+        >
+          <font-awesome-icon icon="clock" />
+          计时
+        </button>
+      </div>
       <span class="top-bar__title" v-else>
         {{ $t('app.title') }}
       </span>
     </div>
     <div class="top-bar__right">
+      <button
+        class="top-bar__ref-btn top-bar__voice-btn"
+        :class="{ 'is-live': inVoice, 'is-open': voicePanelOpen }"
+        v-if="roomId"
+        @click="toggleVoicePanel"
+        title="实时语音房与小黑屋私聊"
+      >
+        <font-awesome-icon :icon="inVoice ? (voiceMuted ? 'microphone-slash' : 'microphone') : 'headphones'" />
+        <span class="top-bar__ref-text">语音</span>
+        <span v-if="voicePeersCount > 0" class="top-bar__voice-count">{{ voicePeersCount }}</span>
+      </button>
       <button
         class="top-bar__ref-btn"
         v-if="roomId"
@@ -44,7 +78,6 @@
       <button
         class="top-bar__settings-btn"
         @click="$emit('toggle-settings')"
-        v-if="showSettings"
       >
         <font-awesome-icon icon="cog" />
       </button>
@@ -54,13 +87,46 @@
 
 <script>
 import { mapState, mapGetters } from "vuex";
+import soundService from "../services/SoundService";
 
 export default {
   name: "TopBar",
+  data() {
+    return {
+      nowMs: Date.now(),
+      tickHandle: null,
+      warnedDeadline: 0
+    };
+  },
   computed: {
-    ...mapState(["roomId", "connected", "reconnecting"]),
-    ...mapState("game", ["phase", "dayCount"]),
+    ...mapState(["roomId", "connected", "reconnecting", "isRoomOwner", "isDM"]),
+    ...mapState("game", ["phase", "dayCount", "phaseDeadline"]),
+    ...mapState("voice", {
+      voicePanelOpen: "panelOpen",
+      inVoice: "inVoice",
+      voiceMuted: "muted",
+      voicePeers: "peers"
+    }),
     ...mapGetters("game", ["isPlaying", "isNight"]),
+    voicePeersCount() {
+      return Array.isArray(this.voicePeers) ? this.voicePeers.length : 0;
+    },
+    isDayPhase() {
+      return this.phase === "day" || this.phase === "nomination";
+    },
+    canControlTimer() {
+      return !!(this.isRoomOwner || this.isDM) && this.isDayPhase;
+    },
+    remainingSec() {
+      if (!this.isDayPhase || !this.phaseDeadline) return 0;
+      const diff = Math.ceil((this.phaseDeadline - this.nowMs) / 1000);
+      return diff > 0 ? diff : 0;
+    },
+    formattedTimer() {
+      const m = Math.floor(this.remainingSec / 60);
+      const s = this.remainingSec % 60;
+      return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    },
     statusClass() {
       if (this.reconnecting) return "reconnecting";
       if (this.connected) return "connected";
@@ -91,12 +157,30 @@ export default {
       if (!this.roomId) return '';
       // Show first 8 chars of UUID for readability
       return this.roomId.length > 8 ? this.roomId.substr(0, 8) : this.roomId;
-    },
-    showSettings() {
-      return !this.isPlaying;
     }
   },
+  mounted() {
+    this.tickHandle = setInterval(() => {
+      this.nowMs = Date.now();
+      if (this.remainingSec === 10 && this.phaseDeadline && this.warnedDeadline !== this.phaseDeadline) {
+        this.warnedDeadline = this.phaseDeadline;
+        soundService.play("countdown");
+      }
+    }, 1000);
+  },
+  beforeDestroy() {
+    clearInterval(this.tickHandle);
+  },
   methods: {
+    toggleVoicePanel() {
+      this.$store.commit("voice/togglePanel");
+    },
+    startQuickTimer() {
+      this.$store.dispatch("setDiscussionTimer", 300);
+    },
+    extendTimer() {
+      this.$store.dispatch("extendDiscussionTimer");
+    },
     async copyRoomCode() {
       try {
         await navigator.clipboard.writeText(this.roomId);
@@ -181,8 +265,73 @@ export default {
     background: #f44336;
   }
 
+  &__phase-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
   &__phase {
     font-size: 0.9rem;
+    white-space: nowrap;
+  }
+
+  &__timer {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: monospace;
+    font-size: 0.76rem;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgba($townsfolk, 0.22);
+    border: 1px solid rgba($townsfolk, 0.5);
+    color: #cde7ff;
+    white-space: nowrap;
+
+    &.is-urgent {
+      background: rgba($demon, 0.35);
+      border-color: $demon;
+      color: #ff9c9c;
+      animation: pulse-dot 0.9s ease-in-out infinite;
+    }
+  }
+
+  &__timer-btn {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 4px;
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 0.66rem;
+    padding: 2px 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+    &:hover { border-color: $fabled; color: $fabled; }
+  }
+
+  &__voice-btn {
+    &.is-live {
+      background: rgba(46, 204, 113, 0.22);
+      border-color: #2ecc71;
+      color: #b7f7cf;
+    }
+    &.is-open {
+      border-color: $fabled;
+    }
+  }
+
+  &__voice-count {
+    background: rgba($fabled, 0.28);
+    color: $fabled;
+    border-radius: 999px;
+    padding: 0 5px;
+    font-size: 0.65rem;
+    font-weight: 700;
   }
 
   &__title {

@@ -16,11 +16,17 @@
         当前剧本暂无白天主动技能面板。
       </p>
 
-      <!-- Sects & Violets daytime skills: Savant, Artist, Juggler, Klutz -->
+      <!-- Sects & Violets daytime skills: Savant, Artist, Juggler, Klutz (+ optional public bluff toggle) -->
       <template v-else-if="isSectsAndViolets">
-        <p class="skills-view__hint" v-if="!canSavant && !canArtist && !canJuggler && !canKlutz">
+        <p class="skills-view__hint" v-if="!canSavant && !canArtist && !canJuggler && !canKlutz && !showBluffSkills">
           你的角色（{{ myRoleNameCN }}）没有白天主动技能，请按说书人给你的夜晚提示行动。
         </p>
+        <div v-if="!canJuggler || !canKlutz" class="skills-view__bluff-bar">
+          <button class="skills-view__bluff-btn" @click="showBluffSkills = !showBluffSkills">
+            <font-awesome-icon icon="theater-masks" />
+            <span>{{ showBluffSkills ? '收起假跳公开宣称' : '假跳公开技能（伪装杂耍 / 呆瓜）' }}</span>
+          </button>
+        </div>
         <!-- 1. Savant -->
         <div class="skills-view__bmr-block" v-if="canSavant">
           <p class="skills-view__hint">
@@ -57,7 +63,7 @@
         </div>
 
         <!-- 3. Juggler -->
-        <div class="skills-view__bmr-block" v-if="canJuggler" style=" margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+        <div class="skills-view__bmr-block" v-if="canJuggler || showBluffSkills" style=" margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
           <p class="skills-view__hint">
             <strong>杂耍艺人公开猜测（首日最多 5 人）</strong>：添加「座位 + 猜测角色」后公开宣布，真杂耍艺人今晚得知猜对几个。
           </p>
@@ -89,7 +95,7 @@
         </div>
 
         <!-- 4. Klutz -->
-        <div class="skills-view__bmr-block" v-if="canKlutz" style=" margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+        <div class="skills-view__bmr-block" v-if="canKlutz || showBluffSkills" style=" margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
           <p class="skills-view__hint">
             <strong>呆瓜死后指认</strong>：死亡后公开选 1 名存活玩家（若真呆瓜选到邪恶玩家则善良立即失败）。
           </p>
@@ -197,27 +203,19 @@
 
         <p class="skills-view__error" v-if="errorMessage">{{ errorMessage }}</p>
       </template>
-
-      <!-- 我的信息记录：夜里与白天技能获得的信息汇总，避免忘记 -->
-      <div class="skills-view__infolog">
-        <p class="skills-view__hint"><strong>我的信息记录（本局）</strong></p>
-        <NightInfoLog />
-        <p class="skills-view__subhint" v-if="!hasNightInfo">还没有收到过任何信息。</p>
-      </div>
     </div>
   </div>
 </template>
 
 <script>
 import { mapState } from "vuex";
-import NightInfoLog from "./NightInfoLog.vue";
 
 export default {
   name: "SkillsView",
-  components: { NightInfoLog },
   data() {
     return {
       showTargetPicker: false,
+      showBluffSkills: false,
       submitting: false,
       errorMessage: "",
       gossipText: "",
@@ -229,7 +227,6 @@ export default {
   },
   computed: {
     ...mapState(["edition"]),
-    ...mapState("night", ["nightInfoHistory", "grimoireHistory"]),
     myRoleId() {
       return (this.myRole && this.myRole.roleId) || "";
     },
@@ -257,11 +254,6 @@ export default {
     },
     canKlutz() {
       return this.myRoleId === "klutz" || this.myAbilityRole === "klutz";
-    },
-    hasNightInfo() {
-      const info = (this.nightInfoHistory || []).filter(e => e && e.infoType !== "grimoire");
-      const grim = this.grimoireHistory || [];
-      return info.length > 0 || grim.length > 0;
     },
     ...mapState("players", ["myRole", "players"]),
     ...mapState("game", ["phase"]),
@@ -522,6 +514,24 @@ export default {
     cursor: pointer;
   }
 
+  &__bluff-bar {
+    margin-bottom: 10px;
+  }
+
+  &__bluff-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px dashed rgba($fabled, 0.45);
+    background: rgba($fabled, 0.1);
+    color: $fabled;
+    font-size: 0.75rem;
+    cursor: pointer;
+    &:hover { background: rgba($fabled, 0.2); }
+  }
+
   &__action,
   &__target {
     border: 1px solid rgba(255, 255, 255, 0.15);
@@ -535,6 +545,7 @@ export default {
   &__action {
     width: 100%;
     padding: 12px 16px;
+    margin-bottom: 10px;
     font-size: 0.9rem;
     text-align: left;
 

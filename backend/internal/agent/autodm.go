@@ -39,11 +39,12 @@ const (
 
 // AutoDM is the main Auto-DM agent.
 type AutoDM struct {
-	mu           sync.RWMutex
-	orchestrator *core.Orchestrator
-	logger       *slog.Logger
-	enabled      bool
-	dispatcher   CommandDispatcher
+	mu               sync.RWMutex
+	orchestrator     *core.Orchestrator
+	logger           *slog.Logger
+	enabled          bool
+	narrationEnabled bool
+	dispatcher       CommandDispatcher
 	stateGetter  func() interface{}
 	retriever    RuleRetriever
 	taskQueue    TaskQueue
@@ -87,13 +88,14 @@ type AsyncEventTask struct {
 
 // Config configures the Auto-DM.
 type Config struct {
-	RoomID    string
-	LLM       LLMRoutingConfig
-	Memory    MemoryConfig
-	Logger    *slog.Logger
-	Enabled   bool
-	Retriever RuleRetriever
-	TaskQueue TaskQueue
+	RoomID           string
+	LLM              LLMRoutingConfig
+	Memory           MemoryConfig
+	Logger           *slog.Logger
+	Enabled          bool
+	NarrationEnabled bool // When false, AI stays silent in public chat (balance rulings & setup composition run separately)
+	Retriever        RuleRetriever
+	TaskQueue        TaskQueue
 }
 
 // NewAutoDM creates a new Auto-DM instance.
@@ -114,12 +116,13 @@ func NewAutoDM(cfg Config) *AutoDM {
 	})
 
 	a := &AutoDM{
-		orchestrator: orch,
-		logger:       cfg.Logger,
-		enabled:      cfg.Enabled,
-		retriever:    cfg.Retriever,
-		taskQueue:    cfg.TaskQueue,
-		eventTimeout: eventTimeout,
+		orchestrator:     orch,
+		logger:           cfg.Logger,
+		enabled:          cfg.Enabled,
+		narrationEnabled: cfg.NarrationEnabled,
+		retriever:        cfg.Retriever,
+		taskQueue:        cfg.TaskQueue,
+		eventTimeout:     eventTimeout,
 	}
 	a.initMCPRegistry()
 	return a
@@ -295,6 +298,12 @@ func (a *AutoDM) OnEvent(ctx context.Context, ev types.Event, state interface{})
 		return
 	}
 	a.updateGameStateFromEngineState(state)
+
+	// Default quiet mode: AI focuses exclusively on setup composition & balance rulings (StorytellerJudge)
+	// rather than spamming dramatic narration / vote commentary into public chat.
+	if !a.narrationEnabled {
+		return
+	}
 
 	if a.publishAsyncTask(ctx, ev) {
 		return
