@@ -64,6 +64,22 @@
             <option value="en">English</option>
           </select>
         </label>
+
+        <!-- Mid-game Reconnect / Invite QR & Link (for friends who accidentally closed WeChat tab!) -->
+        <div class="settings-panel__invite" v-if="roomId">
+          <div class="settings-panel__invite-head">
+            <span>房间 #{{ roomId }} · 重连 / 邀请码</span>
+            <button type="button" class="settings-panel__test-btn" @click="copyInviteLink">
+              {{ copyDone ? '已复制' : '复制链接' }}
+            </button>
+          </div>
+          <p class="settings-panel__invite-tip">
+            队友误关微信页面找不到入口？让他重新扫此码即可免口令回到原座位！
+          </p>
+          <div class="settings-panel__qr-wrap" v-if="qrDataUrl">
+            <img :src="qrDataUrl" alt="房间重连二维码" class="settings-panel__qr" />
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -71,14 +87,65 @@
 
 <script>
 import { mapState } from "vuex";
+import QRCode from "qrcode";
 import soundService from "../services/SoundService";
 
 export default {
   name: "SettingsPanel",
+  data() {
+    return {
+      qrDataUrl: "",
+      copyDone: false,
+      copyTimer: null
+    };
+  },
   computed: {
-    ...mapState("ui", ["settings"])
+    ...mapState(["roomId", "inviteToken"]),
+    ...mapState("ui", ["settings"]),
+    inviteUrl() {
+      if (!this.roomId) return "";
+      const proto = window.location.protocol;
+      const port = window.location.port ? `:${window.location.port}` : "";
+      const host = window.location.hostname;
+      const base = `${proto}//${host}${port}/#${this.roomId}`;
+      return this.inviteToken ? `${base}?inv=${encodeURIComponent(this.inviteToken)}` : base;
+    }
+  },
+  mounted() {
+    this.buildQR();
+  },
+  beforeDestroy() {
+    clearTimeout(this.copyTimer);
   },
   methods: {
+    async buildQR() {
+      if (!this.inviteUrl) return;
+      try {
+        this.qrDataUrl = await QRCode.toDataURL(this.inviteUrl, {
+          width: 152,
+          margin: 1,
+          color: { dark: "#111111", light: "#ffffff" }
+        });
+      } catch (_e) {
+        this.qrDataUrl = "";
+      }
+    },
+    async copyInviteLink() {
+      if (!this.inviteUrl) return;
+      try {
+        await navigator.clipboard.writeText(this.inviteUrl);
+      } catch (_e) {
+        const el = document.createElement("textarea");
+        el.value = this.inviteUrl;
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand("copy");
+        document.body.removeChild(el);
+      }
+      this.copyDone = true;
+      clearTimeout(this.copyTimer);
+      this.copyTimer = setTimeout(() => { this.copyDone = false; }, 2000);
+    },
     toggle(key) {
       const newVal = !this.settings[key];
       this.$store.commit("ui/updateSetting", { key, value: newVal });
@@ -168,6 +235,45 @@ export default {
 
   &__body {
     padding: 12px 20px;
+    max-height: 75dvh;
+    overflow-y: auto;
+  }
+
+  &__invite {
+    margin-top: 10px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    text-align: center;
+  }
+
+  &__invite-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.84rem;
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+
+  &__invite-tip {
+    margin: 0 0 10px;
+    font-size: 0.72rem;
+    opacity: 0.7;
+    line-height: 1.45;
+    text-align: left;
+  }
+
+  &__qr-wrap {
+    display: inline-flex;
+    padding: 8px;
+    border-radius: 10px;
+    background: #fff;
+  }
+
+  &__qr {
+    width: 140px;
+    height: 140px;
+    display: block;
   }
 
   &__row {

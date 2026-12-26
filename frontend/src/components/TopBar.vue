@@ -2,7 +2,7 @@
   [OUT] App.vue（全局组件）
   [POS] 全局导航栏，显示连接与游戏状态 -->
 <template>
-  <header class="top-bar">
+  <header class="top-bar" :class="{ 'in-room': !!roomId, 'is-playing': showPhase }">
     <div class="top-bar__left">
       <span
         v-if="roomId"
@@ -229,10 +229,15 @@ export default {
 
   &__center {
     flex: 1;
+    min-width: 0;
+    padding: 0 6px;
     text-align: center;
     font-family: PiratesBay, sans-serif;
     font-size: 1rem;
     letter-spacing: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   &__status {
@@ -335,8 +340,12 @@ export default {
   }
 
   &__title {
+    display: block;
     font-size: 0.85rem;
     opacity: 0.7;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   &__ref-btn {
@@ -397,6 +406,46 @@ export default {
 
     &:hover {
       opacity: 1;
+    }
+  }
+
+  @media (max-width: 640px) {
+    padding: 0 10px;
+
+    &__left,
+    &__right {
+      min-width: auto;
+      flex-shrink: 0;
+    }
+
+    &.in-room &__title {
+      display: none;
+    }
+
+    &.in-room &__room-code {
+      display: none;
+    }
+
+    &.is-playing &__status-text {
+      display: none;
+    }
+
+    &.is-playing &__ref-text {
+      display: none;
+    }
+
+    &__phase {
+      font-size: 0.82rem;
+    }
+
+    &__ref-btn {
+      padding: 4px 7px;
+      margin-right: 5px;
+    }
+
+    &__settings-btn {
+      margin-left: 2px;
+      padding: 4px 6px;
     }
   }
 }

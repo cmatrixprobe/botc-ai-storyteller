@@ -5,6 +5,12 @@
   [POS] 游戏开始前的等待与配置画面 -->
 <template>
   <div class="lobby-screen">
+    <!-- WeChat anti-accidental-close tip -->
+    <div v-if="showWechatTip" class="lobby-wechat-tip">
+      <span>💡 微信内防误关：点右上角「···」选<strong>浮窗</strong>或<strong>在默认浏览器打开</strong>，切出回消息不丢房间</span>
+      <button class="lobby-wechat-tip__close" @click="showWechatTip = false" aria-label="关闭提示">×</button>
+    </div>
+
     <!-- Card 1: Room code, invite QR, nickname -->
     <section class="lobby-card">
       <div class="lobby-row">
@@ -210,6 +216,7 @@ export default {
       addingBots: false,
       showQR: false,
       showCustomRoles: false,
+      showWechatTip: typeof navigator !== "undefined" && /MicroMessenger/i.test(navigator.userAgent || ""),
       timerOptions: [
         { sec: 0, label: "不限时" },
         { sec: 180, label: "3分" },
@@ -556,6 +563,31 @@ export default {
   color: $fabled;
   opacity: 0.85;
   text-align: center;
+}
+
+.lobby-wechat-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba($fabled, 0.14);
+  border: 1px solid rgba($fabled, 0.45);
+  color: #ffe89e;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  text-align: left;
+
+  &__close {
+    background: none;
+    border: none;
+    color: rgba(255, 255, 255, 0.65);
+    font-size: 1rem;
+    cursor: pointer;
+    padding: 0 4px;
+    flex-shrink: 0;
+  }
 }
 
 .lobby-row--wrap {
