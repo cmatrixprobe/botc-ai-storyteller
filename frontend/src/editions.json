@@ -27,6 +27,54 @@
     "isOfficial": true
   },
   {
+    "id": "bc",
+    "name": "Broken Circles",
+    "author": "Navean",
+    "description": "夯级榜首神本：融合三本精华与传教士、农夫、灵言师，节奏紧凑、阵营暗战与双农夫互证张力拉满。",
+    "level": "Advanced",
+    "tier": "夯",
+    "roles": [
+      "grandmother", "clockmaker", "preacher", "chambermaid", "monk", "seamstress",
+      "gossip", "farmer", "minstrel", "artist", "oracle", "mayor", "slayer",
+      "tinker", "drunk", "sweetheart", "barber",
+      "witch", "godfather", "pithag", "mezepheles",
+      "pukka", "shabaloth", "vortox", "vigormortis"
+    ],
+    "isOfficial": false
+  },
+  {
+    "id": "ud",
+    "name": "Uncertain Death",
+    "author": "Matt",
+    "description": "顶级口碑进阶过渡本：以诺-达鲺与普卡双毒魔为核心，加入提线木偶（恶魔身旁不知情的内鬼），推理趣味极高。",
+    "level": "Intermediate",
+    "tier": "顶级",
+    "roles": [
+      "clockmaker", "grandmother", "librarian", "empath", "fortuneteller", "flowergirl",
+      "oracle", "undertaker", "monk", "exorcist", "seamstress", "artist", "slayer",
+      "lunatic", "recluse", "sweetheart", "mutant",
+      "godfather", "assassin", "scarletwoman", "marionette",
+      "nodashii", "pukka"
+    ],
+    "isOfficial": false
+  },
+  {
+    "id": "cf",
+    "name": "Catfishing",
+    "author": "Emily",
+    "description": "顶级高能变形信息本：气球驾驶员、食人族、失忆者与寡妇同台，高密度信息与真假身份伪装的巅峰博弈。",
+    "level": "Veteran",
+    "tier": "顶级",
+    "roles": [
+      "investigator", "chef", "grandmother", "balloonist", "dreamer", "fortuneteller",
+      "snakecharmer", "gambler", "savant", "philosopher", "ravenkeeper", "amnesiac", "cannibal",
+      "drunk", "recluse", "sweetheart", "mutant", "lunatic",
+      "godfather", "cerenovus", "pithag", "widow",
+      "imp", "vigormortis", "fanggu"
+    ],
+    "isOfficial": false
+  },
+  {
     "id": "luf",
     "name": "Laissez un Faire",
     "author": "The Pandemonium Institute",

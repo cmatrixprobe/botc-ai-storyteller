@@ -14,32 +14,43 @@
     @touchstart.passive="onTouchStart"
     @touchend.passive="onTouchEnd"
   >
-    <!-- Token circle -->
-    <div class="player-node__token">
-      <!-- Role icon (only self or annotated) -->
-      <img
-        v-if="showRoleIcon"
-        class="player-node__icon"
-        :src="roleIconSrc"
-        :alt="roleLabel"
-      />
-      <!-- Unknown marker -->
-      <span v-else class="player-node__unknown">?</span>
+    <!-- Token circle + personal deduction icon medallions (e.g. 🧪疑毒/醉, ⚔️双跳, ⚠️高危, ✅已查好) -->
+    <div class="player-node__token-wrap">
+      <div class="player-node__token">
+        <!-- Role icon (only self or annotated) -->
+        <img
+          v-if="showRoleIcon"
+          class="player-node__icon"
+          :src="roleIconSrc"
+          :alt="roleLabel"
+        />
+        <!-- Unknown marker -->
+        <span v-else class="player-node__unknown">?</span>
 
-      <!-- Death shroud -->
-      <img
-        v-if="!player.isAlive"
-        class="player-node__shroud"
-        src="../assets/shroud.png"
-        alt="dead"
-      />
+        <!-- Death shroud -->
+        <img
+          v-if="!player.isAlive"
+          class="player-node__shroud"
+          src="../assets/shroud.png"
+          alt="dead"
+        />
 
-      <!-- Ghost vote indicator -->
-      <span
-        v-if="!player.isAlive && player.hasGhostVote"
-        class="player-node__ghost-vote"
-        :title="$t('square.ghostVote')"
-      >&#x1F44B;</span>
+        <!-- Ghost vote indicator -->
+        <span
+          v-if="!player.isAlive && player.hasGhostVote"
+          class="player-node__ghost-vote"
+          :title="$t('square.ghostVote')"
+        >&#x1F44B;</span>
+      </div>
+      <div class="player-node__orbs" v-if="deductionOrbs.length">
+        <span
+          v-for="(ob, oi) in deductionOrbs"
+          :key="oi"
+          class="player-node__orb"
+          :class="'orb--' + ob.kind"
+          :title="ob.title"
+        >{{ ob.icon }}</span>
+      </div>
     </div>
 
     <!-- Seat label + player nickname -->
@@ -155,6 +166,16 @@ export default {
       const tags = this.annotation && Array.isArray(this.annotation.tags) ? this.annotation.tags : [];
       if (!tags.length) return '';
       return tags.length > 1 ? `${tags[0]}+${tags.length - 1}` : tags[0];
+    },
+    deductionOrbs() {
+      const tags = this.annotation && Array.isArray(this.annotation.tags) ? this.annotation.tags : [];
+      if (!tags.length) return [];
+      const orbs = [];
+      if (tags.includes('疑醉/毒')) orbs.push({ kind: 'poison', icon: '🧪', title: '怀疑中毒/醉酒' });
+      if (tags.includes('高危怀疑')) orbs.push({ kind: 'danger', icon: '⚠️', title: '高危怀疑' });
+      if (tags.includes('双跳')) orbs.push({ kind: 'claim', icon: '⚔️', title: '双跳' });
+      if (tags.includes('已查好')) orbs.push({ kind: 'good', icon: '✅', title: '已查好' });
+      return orbs.slice(0, 2);
     },
     isMe() {
       return this.player.isMe;
@@ -290,6 +311,40 @@ export default {
   transition: transform 0.5s ease;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+
+  &__token-wrap {
+    position: relative;
+    width: 54px;
+    height: 54px;
+  }
+
+  &__orbs {
+    position: absolute;
+    top: -5px;
+    right: -7px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  &__orb {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.58rem;
+    border: 1.5px solid rgba(255, 255, 255, 0.72);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+
+    &.orb--poison { background: #6b21a8; }
+    &.orb--danger { background: #991b1b; }
+    &.orb--claim { background: #b45309; }
+    &.orb--good { background: #15803d; }
+  }
 
   &__token {
     width: 54px;

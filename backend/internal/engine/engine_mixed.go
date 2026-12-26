@@ -10,8 +10,8 @@ import (
 )
 
 var roleEditionIndex = func() map[string]game.Edition {
-	idx := make(map[string]game.Edition, 80)
-	for _, ed := range game.SupportedEditions() {
+	idx := make(map[string]game.Edition, 90)
+	for _, ed := range []game.Edition{game.EditionTroubleBrewing, game.EditionBadMoonRising, game.EditionSectsAndViolet} {
 		for _, rt := range []game.RoleType{game.RoleTownsfolk, game.RoleOutsider, game.RoleMinion, game.RoleDemon} {
 			for _, r := range game.GetRolesByEditionAndType(ed, rt) {
 				idx[r.ID] = ed
@@ -50,6 +50,15 @@ func detectPresentEditions(state State) (hasTB, hasBMR, hasSnV bool) {
 }
 
 func isMixedEditionBoard(state State) bool {
+	// Curated cross-edition scripts (Broken Circles, Uncertain Death, Catfishing) and any board
+	// containing experimental roles always use the unified mixed-edition pipeline.
+	switch state.Edition {
+	case string(game.EditionBrokenCircles), string(game.EditionUncertainDeath), string(game.EditionCatfishing):
+		return true
+	}
+	if hasExperimentalRoles(state) {
+		return true
+	}
 	hasTB, hasBMR, hasSnV := detectPresentEditions(state)
 	count := 0
 	if hasTB {
@@ -65,9 +74,8 @@ func isMixedEditionBoard(state State) bool {
 }
 
 // resolveNightAuto routes night resolution cleanly:
-// - Single-edition games run their exact native resolver (zero behavioral drift).
-// - Mixed-edition custom boards run every active edition's resolver sequentially so
-//   all 72 implemented roles work together seamlessly.
+// - Single-edition TB/BMR/SnV games run their exact native resolver (zero behavioral drift).
+// - Mixed-edition / curated scripts (bc/ud/cf) run every active edition's resolver + experimental roles sequentially.
 func resolveNightAuto(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
 	if !isMixedEditionBoard(state) {
 		switch state.Edition {
@@ -77,6 +85,13 @@ func resolveNightAuto(state State, cmd types.CommandEnvelope, judge game.Storyte
 			return resolveNightSnV(state, cmd, judge)
 		default:
 			return resolveNightWithJudge(state, cmd, judge)
+		}
+	}
+
+	preNightAlive := make(map[string]bool, len(state.Players))
+	for uid, p := range state.Players {
+		if !p.IsDM {
+			preNightAlive[uid] = p.Alive
 		}
 	}
 
@@ -96,6 +111,11 @@ func resolveNightAuto(state State, cmd types.CommandEnvelope, judge game.Storyte
 	}
 	if hasSnV {
 		evs := resolveNightSnV(working, cmd, judge)
+		all = append(all, evs...)
+		applyResolveEffects(&working, evs)
+	}
+	if hasExperimentalRoles(working) {
+		evs := resolveNightExp(working, cmd, preNightAlive)
 		all = append(all, evs...)
 		applyResolveEffects(&working, evs)
 	}
@@ -126,6 +146,9 @@ func distributeNightInfoAuto(state State, cmd types.CommandEnvelope, judge game.
 	}
 	if hasSnV {
 		raw = append(raw, distributeNightInfoSnV(state, cmd, judge)...)
+	}
+	if hasExperimentalRoles(state) {
+		raw = append(raw, distributeNightInfoExp(state, cmd)...)
 	}
 
 	// Deduplicate team.recognition per user_id across chained edition distributors.
@@ -171,15 +194,46 @@ func resolveMixedExecutionAndDusk(state State, cmd types.CommandEnvelope, judge 
 			if snvEnded {
 				return events, true
 			}
+			applyEventsToState(&state, snvEvs)
 		}
+		events = append(events, applyExpDuskTracking(state, cmd)...)
 		return events, false
 	}
 
 	if hasSnV {
-		return resolveSnVExecutionAndDusk(state, cmd)
+		snvEvs, ended := resolveSnVExecutionAndDusk(state, cmd)
+		events = append(events, snvEvs...)
+		if ended {
+			return events, true
+		}
+		applyEventsToState(&state, snvEvs)
+		events = append(events, applyExpDuskTracking(state, cmd)...)
+		return events, false
 	}
 
-	return nil, false
+	// Pure TB + Experimental board: execute OnTheBlock normally and track Cannibal
+	if state.OnTheBlock != nil && state.ExecutedToday == "" {
+		events = append(events, newEvent(cmd, "execution.resolved", map[string]string{
+			"result":   "executed",
+			"executed": state.OnTheBlock.UserID,
+		}))
+		events = append(events, newEvent(cmd, "player.died", map[string]string{
+			"user_id": state.OnTheBlock.UserID,
+			"cause":   "execution",
+		}))
+		if p, ok := state.Players[state.OnTheBlock.UserID]; ok {
+			p.Alive = false
+			state.Players[state.OnTheBlock.UserID] = p
+		}
+		state.ExecutedToday = state.OnTheBlock.UserID
+	}
+	preNightWinEvents := checkWinCondition(state, cmd)
+	if hasEventType(preNightWinEvents, "game.ended") {
+		events = append(events, preNightWinEvents...)
+		return events, true
+	}
+	events = append(events, applyExpDuskTracking(state, cmd)...)
+	return events, false
 }
 
 // buildMixedNightOrder builds the unified night wake queue across all 72 TB/BMR/SnV roles,
@@ -257,6 +311,14 @@ func buildMixedNightOrder(state State, firstNight bool) []NightAction {
 			continue
 		}
 		if effectiveRoleID == "sage" || effectiveRoleID == "ravenkeeper" {
+			continue
+		}
+		// Skip Preacher-disabled Minions so they can no longer take active night turns
+		if state.Exp != nil && state.Exp.PreachedMinions[uid] {
+			continue
+		}
+		// Cannibal only wakes on Nights 2+ when someone was executed
+		if effectiveRoleID == "cannibal" && (firstNight || state.Exp == nil || state.Exp.CannibalLastExecRole == "") {
 			continue
 		}
 

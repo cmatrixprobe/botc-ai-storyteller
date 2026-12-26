@@ -5,6 +5,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -24,7 +25,14 @@ func handleExtendTime(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 
 	extSec := state.Config.ExtensionDurationSec
 	if extSec <= 0 {
-		extSec = 60
+		extSec = 120
+	}
+	var payload map[string]string
+	_ = json.Unmarshal(cmd.Payload, &payload)
+	if ds, ok := payload["duration_sec"]; ok && ds != "" {
+		if parsed, err := json.Number(ds).Int64(); err == nil && parsed >= 30 && parsed <= 900 {
+			extSec = int(parsed)
+		}
 	}
 	baseMs := time.Now().UnixMilli()
 	if state.PhaseEndsAt > baseMs {

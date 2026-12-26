@@ -232,7 +232,9 @@ export default {
         washerwoman: '查验',
         librarian: '查验',
         investigator: '查验',
-        butler: '指定'
+        butler: '指定',
+        preacher: '布道',
+        widow: '下毒'
       };
       const mapped = roleVerbMap[this.roleId] || (this.actionType === 'select_two' ? '查验' : '选择');
       return mapped;

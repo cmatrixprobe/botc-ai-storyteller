@@ -35,12 +35,12 @@
         <div v-if="mode === 'default'" class="action-sheet__tags">
           <button
             v-for="tag in quickTags"
-            :key="tag"
+            :key="tag.id"
             type="button"
             class="action-sheet__tag"
-            :class="{ active: hasTag(tag) }"
-            @click="toggleTag(tag)"
-          >{{ tag }}</button>
+            :class="{ active: hasTag(tag.id) }"
+            @click="toggleTag(tag.id)"
+          >{{ tag.icon }} {{ tag.id }}</button>
         </div>
 
         <!-- Action mode: default -->
@@ -165,7 +165,14 @@ import RoleAnnotator from "./RoleAnnotator";
 import apiService from "../services/ApiService";
 import voiceService from "../services/VoiceService";
 
-const QUICK_TAGS = ["双跳", "已查好", "自称善良", "疑醉/毒", "未交信息", "高危怀疑"];
+const QUICK_TAGS = [
+  { id: "疑醉/毒", icon: "🧪" },
+  { id: "双跳", icon: "⚔️" },
+  { id: "已查好", icon: "✅" },
+  { id: "自称善良", icon: "🕊️" },
+  { id: "未交信息", icon: "❓" },
+  { id: "高危怀疑", icon: "⚠️" }
+];
 
 export default {
   name: "PlayerActionSheet",

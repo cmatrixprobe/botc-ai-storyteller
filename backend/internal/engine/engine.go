@@ -112,6 +112,8 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		return handleJugglerGuess(state, cmd)
 	case "klutz_choose":
 		return handleKlutzChoose(state, cmd)
+	case "amnesiac_guess":
+		return handleAmnesiacGuess(state, cmd)
 	// FIX-12/13/14: Handle autodm-only command types
 	case "close_vote":
 		return handleCloseVote(state, cmd)
@@ -457,7 +459,7 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 		if game.IsDemonRole(assignment.TrueRole) {
 			payload["is_demon"] = "true"
 		}
-		if role != nil && role.Type == game.RoleMinion {
+		if role != nil && role.Type == game.RoleMinion && assignment.TrueRole != "marionette" {
 			payload["is_minion"] = "true"
 		}
 
@@ -511,15 +513,17 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 		}))
 	}
 
-	// Initialize BMR state if playing Bad Moon Rising
-	if edition == game.EditionBadMoonRising {
-		lunaticID := ""
-		for uid, a := range result.Assignments {
-			if a.TrueRole == "lunatic" {
-				lunaticID = uid
-				break
-			}
+	// Initialize BMR state for BMR or curated/mixed editions containing BMR roles (Grandmother, Lunatic, etc.)
+	lunaticID := ""
+	hasBMRSetup := edition == game.EditionBadMoonRising || edition == game.EditionBrokenCircles || edition == game.EditionUncertainDeath || edition == game.EditionCatfishing || result.GrandchildID != ""
+	for uid, a := range result.Assignments {
+		if a.TrueRole == "lunatic" {
+			lunaticID = uid
+			hasBMRSetup = true
+			break
 		}
+	}
+	if hasBMRSetup {
 		bmrInit := &BMRState{
 			GrandchildID: result.GrandchildID,
 			LunaticID:    lunaticID,
@@ -529,15 +533,17 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 		events = append(events, emitBMRPatchEvent(cmd, bmrInit))
 	}
 
-	// Initialize SnV state if playing Sects & Violets
-	if edition == game.EditionSectsAndViolet {
-		evilTwinID := ""
-		for uid, a := range result.Assignments {
-			if a.TrueRole == "eviltwin" {
-				evilTwinID = uid
-				break
-			}
+	// Initialize SnV state for SnV or curated/mixed editions containing SnV roles
+	evilTwinID := ""
+	hasSnVSetup := edition == game.EditionSectsAndViolet || edition == game.EditionBrokenCircles || edition == game.EditionUncertainDeath || edition == game.EditionCatfishing
+	for uid, a := range result.Assignments {
+		if a.TrueRole == "eviltwin" {
+			evilTwinID = uid
+			hasSnVSetup = true
+			break
 		}
+	}
+	if hasSnVSetup {
 		snvInit := &SnVState{
 			EvilTwinID:             evilTwinID,
 			GoodTwinID:             result.GoodTwinID,
@@ -546,6 +552,9 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 		}
 		events = append(events, emitSnVPatchEvent(cmd, snvInit))
 	}
+
+	// Initialize Experimental state when any of the 8 experimental roles is in play
+	events = append(events, buildExpInitEvents(cmd, result)...)
 
 	// Queue first night actions
 	for _, action := range result.NightOrder {
@@ -570,7 +579,6 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 	events = append(events, buildTeamRecognitionFromSetup(cmd, result)...)
 
 	// Prompt the first actionable player (sequential night actions)
-	// Build NightAction slice matching engine state format for prompt helper
 	queuedActions := buildEngineNightActions(result.NightOrder, true)
 	autoCompleted := buildNoActionSet(result.NightOrder)
 	for i := range queuedActions {
@@ -578,7 +586,27 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 			queuedActions[i].Completed = true
 		}
 	}
-	events = append(events, buildFirstPrompt(cmd, queuedActions)...)
+	prompts := buildFirstPrompt(cmd, queuedActions)
+	if len(prompts) > 0 {
+		events = append(events, prompts...)
+	} else {
+		// All First Night roles are passive info roles (e.g. Clockmaker/Balloonist/Amnesiac/Mezepheles):
+		// immediately resolve & distribute First Night info and dawn to Day 1!
+		working := state.Copy()
+		applyEventsToState(&working, events)
+		if hasHumanDM(working) {
+			events = append(events, buildNightRulingPendingEvent(working, cmd, judge))
+		} else {
+			resEvs := resolveNightAuto(working, cmd, judge)
+			events = append(events, resEvs...)
+			resolved := working.Copy()
+			applyResolveEffects(&resolved, resEvs)
+			infoEvs := distributeNightInfoAuto(resolved, cmd, judge)
+			events = append(events, infoEvs...)
+			events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(resolved, resEvs)))
+			events = append(events, checkWinCondition(resolved, cmd)...)
+		}
+	}
 
 	return events, acceptedResult(cmd.CommandID), nil
 }
@@ -602,7 +630,10 @@ func handlePublicChat(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 		payload["sender_seat"] = "0"
 	}
 
-	return []types.Event{newEvent(cmd, "public.chat", payload)}, acceptedResult(cmd.CommandID), nil
+	events := []types.Event{newEvent(cmd, "public.chat", payload)}
+	// Mezepheles secret-word listener: silently arms evil conversion when first good player says the secret word
+	events = append(events, checkMezephelesPublicChat(state, cmd, payload["message"])...)
+	return events, acceptedResult(cmd.CommandID), nil
 }
 
 func handleEvilTeamChat(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {

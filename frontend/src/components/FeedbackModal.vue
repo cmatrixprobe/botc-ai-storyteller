@@ -287,7 +287,7 @@ export default {
       return hit ? hit.label : "Bug";
     },
     editionLabel(ed) {
-      const map = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵" };
+      const map = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵", bc: "残环碎轨", ud: "死无定数", cf: "瓦釜雷鸣" };
       return map[ed] || ed;
     },
     formatTime(iso) {

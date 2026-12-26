@@ -206,6 +206,14 @@ export function processGameEvent(pe, store) {
     case 'role.assigned':
       handleRoleAssigned(eventData, store);
       break;
+    case 'role.changed':
+      handleRoleAssigned(eventData, store);
+      if (eventData.user_id === apiService.userId && eventData.role) {
+        const k = 'roles.' + eventData.role;
+        const rn = i18n.te(k) ? i18n.t(k) : eventData.role;
+        store.commit('ui/showToast', { message: `你的角色已变为【${rn}】！`, type: 'info' });
+      }
+      break;
     case 'bluffs.assigned':
       handleBluffsAssigned(eventData, store);
       break;
@@ -662,7 +670,8 @@ const ACTION_VERB_CN = {
   gambler: '赌博猜身份', courtier: '令醉酒', professor: '复活',
   philosopher: '获得能力', snakecharmer: '魅惑',
   fortuneteller: '查验', dreamer: '梦见', seamstress: '查验',
-  chambermaid: '查验', ravenkeeper: '查验'
+  chambermaid: '查验', ravenkeeper: '查验',
+  preacher: '布道', widow: '下毒'
 };
 
 function formatSeatWithName(uid, store) {

@@ -145,10 +145,11 @@ func (ra *RoomActor) recoverTimeoutFromState() {
 			dur := time.Duration(cfg.NominationPhaseDurationSec) * time.Second
 			ra.phaseTimer.Schedule(dur, "advance_phase", map[string]string{"phase": "night"})
 		default:
-			if cfg.DiscussionDurationSec <= 0 {
+			durSec := state.EffectiveDiscussionDurationSec()
+			if durSec <= 0 {
 				return
 			}
-			dur := time.Duration(cfg.DiscussionDurationSec) * time.Second
+			dur := time.Duration(durSec) * time.Second
 			ra.phaseTimer.Schedule(dur, "advance_phase", map[string]string{"phase": "nomination"})
 		}
 	case engine.PhaseNomination:
@@ -412,11 +413,25 @@ func (ra *RoomActor) scheduleTimeouts(events []store.StoredEvent, cfg engine.Gam
 			continue
 
 		case "phase.day":
-			if cfg.DiscussionDurationSec <= 0 {
+			durSec := ra.GetState().EffectiveDiscussionDurationSec()
+			if durSec <= 0 {
 				continue
 			}
-			dur := time.Duration(cfg.DiscussionDurationSec) * time.Second
+			dur := time.Duration(durSec) * time.Second
 			ra.phaseTimer.Schedule(dur, "advance_phase", map[string]string{"phase": "nomination"})
+
+		case "timer.set":
+			var pl map[string]string
+			_ = json.Unmarshal([]byte(e.PayloadJSON), &pl)
+			if pl["timer_type"] == "discussion" || pl["timer_type"] == "" {
+				if dl, err := json.Number(pl["deadline"]).Int64(); err == nil {
+					if dl <= 0 {
+						ra.phaseTimer.Cancel()
+					} else if rem := time.Until(time.UnixMilli(dl)); rem > 0 {
+						ra.phaseTimer.Schedule(rem, "advance_phase", map[string]string{"phase": "nomination"})
+					}
+				}
+			}
 
 		case "nomination.created":
 			if cfg.DefenseDurationSec <= 0 {

@@ -196,6 +196,52 @@ type State struct {
 	PendingRuling         *NightRulingDraft  `json:"pending_ruling,omitempty"`
 	BMR                   *BMRState          `json:"bmr,omitempty"`
 	SnV                   *SnVState          `json:"snv,omitempty"`
+	Exp                   *ExpState          `json:"exp,omitempty"`
+}
+
+// ExpState holds state for the 8 experimental characters used by Broken Circles (bc),
+// Uncertain Death (ud), Catfishing (cf), and cross-edition 80-role mixed boards.
+type ExpState struct {
+	MarionetteID          string          `json:"marionette_id,omitempty"`
+	PreachedMinions       map[string]bool `json:"preached_minions,omitempty"`
+	PreachedTonightID     string          `json:"preached_tonight_id,omitempty"`
+	WidowPoisonedID       string          `json:"widow_poisoned_id,omitempty"`
+	WidowNotifiedGoodID   string          `json:"widow_notified_good_id,omitempty"`
+	WidowNoticeSent       bool            `json:"widow_notice_sent,omitempty"`
+	MezephelesWord        string          `json:"mezepheles_word,omitempty"`
+	MezephelesPendingID   string          `json:"mezepheles_pending_id,omitempty"`
+	MezephelesConvertedID string          `json:"mezepheles_converted_id,omitempty"`
+	MezephelesWordSent    bool            `json:"mezepheles_word_sent,omitempty"`
+	FarmerConvertedID     string          `json:"farmer_converted_id,omitempty"`
+	BalloonistLastType    string          `json:"balloonist_last_type,omitempty"`
+	BalloonistSeenIDs     []string        `json:"balloonist_seen_ids,omitempty"`
+	CannibalLastExecID    string          `json:"cannibal_last_exec_id,omitempty"`
+	CannibalLastExecRole  string          `json:"cannibal_last_exec_role,omitempty"`
+	CannibalPoisoned      bool            `json:"cannibal_poisoned,omitempty"`
+	AmnesiacAbilityID     string          `json:"amnesiac_ability_id,omitempty"`
+	AmnesiacAbilityDesc   string          `json:"amnesiac_ability_desc,omitempty"`
+	AmnesiacKeywords      []string        `json:"amnesiac_keywords,omitempty"`
+	AmnesiacLastGuessDay  int             `json:"amnesiac_last_guess_day,omitempty"`
+}
+
+func (ex *ExpState) Copy() *ExpState {
+	if ex == nil {
+		return nil
+	}
+	cp := *ex
+	if ex.PreachedMinions != nil {
+		cp.PreachedMinions = make(map[string]bool, len(ex.PreachedMinions))
+		for k, v := range ex.PreachedMinions {
+			cp.PreachedMinions[k] = v
+		}
+	}
+	if ex.BalloonistSeenIDs != nil {
+		cp.BalloonistSeenIDs = append([]string(nil), ex.BalloonistSeenIDs...)
+	}
+	if ex.AmnesiacKeywords != nil {
+		cp.AmnesiacKeywords = append([]string(nil), ex.AmnesiacKeywords...)
+	}
+	return &cp
 }
 
 // JugglerGuess records one public role guess made by Juggler on Day 1.
@@ -273,8 +319,9 @@ type NightRulingDraft struct {
 	MayorAttacked         bool                  `json:"mayor_attacked"`
 	MayorUserID           string                `json:"mayor_user_id,omitempty"`
 	MayorBounceCandidates []RulingSeatOption    `json:"mayor_bounce_candidates,omitempty"`
-	DefaultMayorBounceID  string                `json:"default_mayor_bounce_id,omitempty"`
-	InfoDrafts            []RulingInfoDraft     `json:"info_drafts"`
+	DefaultMayorBounceID  string               `json:"default_mayor_bounce_id,omitempty"`
+	InfoDrafts            []RulingInfoDraft    `json:"info_drafts"`
+	PreviewDreamerHistory map[string][2]string `json:"preview_dreamer_history,omitempty"`
 }
 
 type RulingActionSummary struct {
@@ -412,10 +459,17 @@ func (s State) Copy() State {
 		pr.Actions = append([]RulingActionSummary(nil), s.PendingRuling.Actions...)
 		pr.MayorBounceCandidates = append([]RulingSeatOption(nil), s.PendingRuling.MayorBounceCandidates...)
 		pr.InfoDrafts = append([]RulingInfoDraft(nil), s.PendingRuling.InfoDrafts...)
+		if s.PendingRuling.PreviewDreamerHistory != nil {
+			pr.PreviewDreamerHistory = make(map[string][2]string, len(s.PendingRuling.PreviewDreamerHistory))
+			for k, v := range s.PendingRuling.PreviewDreamerHistory {
+				pr.PreviewDreamerHistory[k] = v
+			}
+		}
 		cp.PendingRuling = &pr
 	}
 	cp.BMR = s.BMR.Copy()
 	cp.SnV = s.SnV.Copy()
+	cp.Exp = s.Exp.Copy()
 
 	if s.Nomination != nil {
 		votes := make(map[string]bool, len(s.Nomination.Votes))
@@ -581,7 +635,7 @@ func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
 	if aliveCount == 3 && s.ExecutedToday == "" {
 		for _, p := range s.Players {
 			if p.TrueRole == "mayor" && p.Alive && !p.IsPoisoned {
-				return true, "good", "市长在最后三人时达成胜利条件"
+				return true, "good", "镇长在最后三人时达成胜利条件"
 			}
 		}
 	}

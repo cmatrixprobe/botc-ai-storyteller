@@ -29,13 +29,19 @@
           v-if="canControlTimer && remainingSec > 0"
           class="top-bar__timer-btn"
           @click="extendTimer"
-          title="延长 1 分钟"
-        >+1分</button>
+          title="延长 2 分钟"
+        >+2分</button>
+        <button
+          v-if="canControlTimer && remainingSec > 0"
+          class="top-bar__timer-btn"
+          @click="cancelTimer"
+          title="取消当前倒计时"
+        >×</button>
         <button
           v-else-if="canControlTimer && isDayPhase"
           class="top-bar__timer-btn"
           @click="startQuickTimer"
-          title="开启 5 分钟讨论倒计时"
+          title="按当前存活人数开启讨论倒计时"
         >
           <font-awesome-icon icon="clock" />
           计时
@@ -176,7 +182,13 @@ export default {
       this.$store.commit("voice/togglePanel");
     },
     startQuickTimer() {
-      this.$store.dispatch("setDiscussionTimer", 300);
+      const players = (this.$store.state.players && this.$store.state.players.players) || [];
+      const alive = players.filter(p => p && p.isAlive).length;
+      const secs = Math.max(180, Math.min(900, (alive || 5) * 60));
+      this.$store.dispatch("setDiscussionTimer", secs);
+    },
+    cancelTimer() {
+      this.$store.dispatch("setDiscussionTimer", 0);
     },
     extendTimer() {
       this.$store.dispatch("extendDiscussionTimer");

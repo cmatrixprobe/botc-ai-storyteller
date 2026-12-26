@@ -474,3 +474,28 @@ func TestAudit_LobbyDirectSeatSwitch(t *testing.T) {
 		t.Fatalf("expected SeatOrder re-sorted to [u2, u1], got %+v", st.SeatOrder)
 	}
 }
+
+// 12. Dynamic discussion timer (-1) scales with alive player count (clamped 3..15 min)
+func TestAudit_DynamicDiscussionTimerScalesWithAliveCount(t *testing.T) {
+	st := NewState("audit-dyn-timer")
+	st.Config.DiscussionDurationSec = -1
+	for i := 1; i <= 10; i++ {
+		uid := "u" + string(rune('a'+i))
+		st.Players[uid] = Player{UserID: uid, SeatNumber: i, Alive: true}
+	}
+	if got := st.EffectiveDiscussionDurationSec(); got != 600 {
+		t.Fatalf("expected 600s (10 min) for 10 alive players, got %d", got)
+	}
+	// Kill 8 players leaving 2 alive -> clamped to 180s (3 min)
+	killed := 0
+	for uid, p := range st.Players {
+		if killed < 8 {
+			p.Alive = false
+			st.Players[uid] = p
+			killed++
+		}
+	}
+	if got := st.EffectiveDiscussionDurationSec(); got != 180 {
+		t.Fatalf("expected minimum 180s (3 min) clamp for 2 alive players, got %d", got)
+	}
+}

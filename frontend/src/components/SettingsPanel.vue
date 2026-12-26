@@ -214,7 +214,7 @@ export default {
     testTTS() {
       soundService.setMuted(false);
       soundService.setTtsEnabled(true);
-      soundService.speak("天黑请闭眼，欢迎来到血染钟楼");
+      soundService.speak("天黑请闭眼，欢迎来到血染钟楼", { fromUserGesture: true });
     },
     setLocale(locale) {
       this.$store.commit("ui/updateSetting", { key: "locale", value: locale });

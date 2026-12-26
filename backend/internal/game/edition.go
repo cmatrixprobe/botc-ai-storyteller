@@ -61,6 +61,73 @@ func init() {
 			}
 		},
 	})
+
+	// Register the 8 experimental roles into roleMap before composing curated scripts
+	for i := range ExperimentalRoles {
+		roleMap[ExperimentalRoles[i].ID] = &ExperimentalRoles[i]
+	}
+
+	registerEdition(&EditionSpec{
+		ID:            EditionBrokenCircles,
+		Name:          "Broken Circles",
+		NameCN:        "残环碎轨",
+		Roles:         composeRolesByIDs(BrokenCirclesRoleIDs),
+		Distributions: TroubleBrewingDistributions,
+		OutsiderDeltaRange: func(roleID string) (int, int) {
+			switch roleID {
+			case "godfather":
+				return -1, 1
+			case "vigormortis":
+				return -1, -1
+			default:
+				return 0, 0
+			}
+		},
+	})
+	registerEdition(&EditionSpec{
+		ID:            EditionUncertainDeath,
+		Name:          "Uncertain Death",
+		NameCN:        "死无定数",
+		Roles:         composeRolesByIDs(UncertainDeathRoleIDs),
+		Distributions: TroubleBrewingDistributions,
+		OutsiderDeltaRange: func(roleID string) (int, int) {
+			if roleID == "godfather" {
+				return -1, 1
+			}
+			return 0, 0
+		},
+	})
+	registerEdition(&EditionSpec{
+		ID:            EditionCatfishing,
+		Name:          "Catfishing",
+		NameCN:        "瓦釜雷鸣",
+		Roles:         composeRolesByIDs(CatfishingRoleIDs),
+		Distributions: TroubleBrewingDistributions,
+		OutsiderDeltaRange: func(roleID string) (int, int) {
+			switch roleID {
+			case "godfather":
+				return -1, 1
+			case "fanggu":
+				return 1, 1
+			case "vigormortis":
+				return -1, -1
+			case "balloonist":
+				return 0, 1
+			default:
+				return 0, 0
+			}
+		},
+	})
+}
+
+func composeRolesByIDs(ids []string) []Role {
+	out := make([]Role, 0, len(ids))
+	for _, id := range ids {
+		if r := GetRoleByID(id); r != nil {
+			out = append(out, *r)
+		}
+	}
+	return out
 }
 
 func registerEdition(spec *EditionSpec) {

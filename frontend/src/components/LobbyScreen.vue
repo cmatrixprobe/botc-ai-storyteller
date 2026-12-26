@@ -168,6 +168,9 @@
           <span>{{ customRoles.length > 0 ? `已自选板子 (${customRoles.length})` : '自选板子' }}</span>
         </button>
       </div>
+      <p v-if="discussionDurationSec === -1" class="lobby-timer-note">
+        随人数递减：每天按存活人数 × 1 分钟自动计时（最少 3 分钟，最多 15 分钟）
+      </p>
 
       <CustomRolesModal v-if="showCustomRoles" @close="showCustomRoles = false" />
 
@@ -213,6 +216,7 @@ import LobbyPlayerGrid from "./LobbyPlayerGrid";
 import EditionPicker from "./EditionPicker";
 import CustomRolesModal from "./CustomRolesModal";
 import apiService from "../services/ApiService";
+import { syncRoomState } from "../store/plugins/ws_state_sync";
 
 export default {
   name: "LobbyScreen",
@@ -230,14 +234,18 @@ export default {
       showWechatTip: typeof navigator !== "undefined" && /MicroMessenger/i.test(navigator.userAgent || ""),
       timerOptions: [
         { sec: 0, label: "不限时" },
-        { sec: 180, label: "3分" },
+        { sec: -1, label: "随人数递减" },
         { sec: 300, label: "5分" },
-        { sec: 480, label: "8分" }
+        { sec: 480, label: "8分" },
+        { sec: 720, label: "12分" },
+        { sec: 900, label: "15分" }
       ],
       lanHost: "",
       qrDataUrl: "",
       myNickname: apiService.displayName || "",
-      nicknameSaved: false
+      nicknameSaved: false,
+      lobbySyncTimer: null,
+      explicitlyLeftSeat: false
     };
   },
   computed: {
@@ -293,6 +301,23 @@ export default {
   },
   mounted() {
     this.resolveLanAndQR();
+    // Lightweight lobby sync heartbeat so phone/desktop players never miss each other if iOS froze WS
+    this.lobbySyncTimer = setInterval(() => {
+      if (!this.roomId) return;
+      apiService.getRoomState(this.roomId).then(st => {
+        if (st) {
+          syncRoomState(st, this.$store);
+          // If this player joined the room via REST but iOS dropped the initial WS 'join' frame, retry join once
+          const seatedInServer = st.players && st.players[apiService.userId];
+          if (st.phase === "lobby" && !this.isDM && !this.explicitlyLeftSeat && !seatedInServer) {
+            this.$store.commit("sendCommand", {
+              type: "join",
+              data: { name: apiService.displayName || "Player" }
+            });
+          }
+        }
+      }).catch(() => {});
+    }, 3000);
   },
   watch: {
     roomId() {
@@ -399,6 +424,7 @@ export default {
         data: {
           message: this.$t("confirm.leaveSeat"),
           onConfirm: () => {
+            this.explicitlyLeftSeat = true;
             this.$store.dispatch("leaveSeat");
           }
         }
@@ -476,6 +502,7 @@ export default {
   beforeDestroy() {
     clearTimeout(this.copyTimer);
     clearTimeout(this._startingTimer);
+    clearInterval(this.lobbySyncTimer);
   }
 };
 </script>
@@ -650,6 +677,13 @@ export default {
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
+}
+
+.lobby-timer-note {
+  margin: -4px 0 0;
+  font-size: 0.72rem;
+  color: rgba(142, 193, 255, 0.85);
+  text-align: left;
 }
 
 .lobby-nick-row {

@@ -72,7 +72,7 @@ func buildTeamRecognitionFromSetup(cmd types.CommandEnvelope, result *game.Setup
 		if r != nil && r.Type == game.RoleDemon {
 			demonID = uid
 			demonRole = a.TrueRole
-		} else if r != nil && r.Type == game.RoleMinion {
+		} else if r != nil && r.Type == game.RoleMinion && a.TrueRole != "marionette" {
 			minionIDs = append(minionIDs, uid)
 		} else {
 			otherIDs = append(otherIDs, uid)

@@ -33,6 +33,7 @@ import { syncRoomState } from "./plugins/ws_state_sync";
 import editionJSON from "../editions.json";
 import rolesJSON from "../roles.json";
 import fabledJSON from "../fabled.json";
+import { IMPLEMENTED_ROLE_IDS } from "../jinxes";
 
 Vue.use(Vuex);
 
@@ -40,7 +41,7 @@ Vue.use(Vuex);
 const editionsByKey = new Map(editionJSON.map(e => [e.id, e]));
 const rolesByKey = new Map(rolesJSON.map(r => [r.id, r]));
 const fabledByKey = new Map(fabledJSON.map(f => [f.id, f]));
-const SUPPORTED_EDITION_IDS = new Set(['tb', 'bmr', 'snv']);
+const SUPPORTED_EDITION_IDS = new Set(['tb', 'bmr', 'snv', 'bc', 'ud', 'cf']);
 const supportedEditions = editionJSON.filter(e => SUPPORTED_EDITION_IDS.has(e.id));
 
 const getRolesByEdition = (edition) => {
@@ -96,7 +97,7 @@ export default new Vuex.Store({
     isPlayer: state => state.role === 'player',
     isSpectator: state => state.role === 'spectator',
     rolesByKey: () => rolesByKey,
-    allImplementedRoles: () => rolesJSON.filter(r => SUPPORTED_EDITION_IDS.has(r.edition) && r.team !== 'traveler' && r.team !== 'fabled'),
+    allImplementedRoles: () => rolesJSON.filter(r => IMPLEMENTED_ROLE_IDS.has(r.id)),
     editionsByKey: () => editionsByKey,
     editionList: () => supportedEditions,
     currentRoles: state => state.roles,
@@ -155,7 +156,8 @@ export default new Vuex.Store({
       state.seatCount = count;
     },
     setDiscussionDurationSec(state, sec) {
-      state.discussionDurationSec = Math.max(0, parseInt(sec, 10) || 0);
+      const parsed = parseInt(sec, 10);
+      state.discussionDurationSec = parsed === -1 ? -1 : Math.max(0, parsed || 0);
     },
     setCustomRoles(state, roles) {
       state.customRoles = Array.isArray(roles) ? [...roles] : [];
@@ -399,12 +401,12 @@ export default new Vuex.Store({
     },
 
     /**
-     * Extend current daytime countdown timer (+1 minute).
+     * Extend current daytime countdown timer (+2 minutes).
      */
     extendDiscussionTimer({ commit }) {
       commit('sendCommand', {
         type: 'extend_time',
-        data: {}
+        data: { duration_sec: '120' }
       });
     },
 
@@ -527,6 +529,13 @@ export default new Vuex.Store({
       const targetPlayer = rootState.players.players.find(p => p.seatIndex === targetSeat);
       if (!targetPlayer) throw new Error('无效的目标座位');
       commit('sendCommand', { type: 'klutz_choose', data: { target: targetPlayer.id } });
+    },
+
+    /** Experimental: Amnesiac privately guesses their hidden ability once per day. */
+    sendAmnesiacGuess({ commit }, guess) {
+      const g = String(guess || '').trim();
+      if (!g) throw new Error('请输入你猜测的能力描述');
+      commit('sendCommand', { type: 'amnesiac_guess', data: { guess: g } });
     },
 
     /**

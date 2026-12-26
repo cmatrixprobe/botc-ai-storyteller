@@ -363,6 +363,9 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 			"tb":  {},
 			"bmr": {},
 			"snv": {},
+			"bc":  {},
+			"ud":  {},
+			"cf":  {},
 		},
 	}
 
@@ -382,6 +385,9 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 						"tb":  {},
 						"bmr": {},
 						"snv": {},
+						"bc":  {},
+						"ud":  {},
+						"cf":  {},
 					},
 				},
 				roleFreq: make(map[string]int),

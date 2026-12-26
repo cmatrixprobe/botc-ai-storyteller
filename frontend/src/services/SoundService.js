@@ -47,16 +47,31 @@ class SoundService {
   /**
    * iOS Safari / standalone PWA blocks Web Audio & speechSynthesis from async WebSocket
    * callbacks until unlocked inside a user tap, and re-suspends when returning from background.
+   * Only primes speechSynthesis on iOS/iPadOS so desktop Chrome's speech daemon is never polluted.
    */
+  _isIOS() {
+    if (typeof navigator === "undefined") return false;
+    const ua = navigator.userAgent || "";
+    return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+
   _installIOSAudioUnlock() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
+    // Trigger voice list hydration early on Chrome/Safari
+    try {
+      if (window.speechSynthesis && window.speechSynthesis.getVoices) {
+        window.speechSynthesis.getVoices();
+      }
+    } catch (_e) { /* ignore */ }
+
+    const isIOS = this._isIOS();
     const unlock = () => {
       try {
         if (this._audioCtx && this._audioCtx.state === "suspended") {
           this._audioCtx.resume().catch(() => {});
         }
       } catch (_e) { /* ignore */ }
-      if (!this._ttsUnlocked && window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined") {
+      if (isIOS && !this._ttsUnlocked && window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined") {
         try {
           const synth = window.speechSynthesis;
           if (synth.paused) synth.resume();
@@ -74,8 +89,7 @@ class SoundService {
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
-        // Re-arm gesture unlock after iOS background suspension
-        this._ttsUnlocked = false;
+        if (isIOS) this._ttsUnlocked = false;
         try {
           if (window.speechSynthesis && window.speechSynthesis.paused) {
             window.speechSynthesis.resume();
@@ -173,12 +187,11 @@ class SoundService {
 
   /**
    * AI Storyteller Chinese TTS narration via Web Speech API (zero backend cost).
-   * Hardened for iOS 16–18 Safari / standalone PWA:
-   * - Delays speak() 80ms after cancel() so WebKit's async cancel IPC doesn't swallow the new utterance
-   * - Retains strong reference to active utterance to prevent Safari GC cutoff
-   * - Prefers local zh-CN voices & resumes paused speech daemon
+   * - Inside direct user gestures (e.g. clicking "试听"), speaks synchronously so Chrome/Safari grants audio immediately.
+   * - On iOS async callbacks, delays 80ms after cancel() to avoid WebKit async-cancel race.
+   * - Retains strong reference to active utterance to prevent Safari/Chrome GC cutoff.
    */
-  speak(text) {
+  speak(text, { fromUserGesture = false } = {}) {
     if (this.muted || !this.ttsEnabled || !text) return;
     try {
       if (typeof window === "undefined" || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") {
@@ -187,6 +200,7 @@ class SoundService {
       const synth = window.speechSynthesis;
       clearTimeout(this._speakTimer);
 
+      const isIOS = this._isIOS();
       const needCancel = synth.speaking || synth.pending || synth.paused;
       if (needCancel) {
         synth.cancel();
@@ -198,15 +212,15 @@ class SoundService {
           const utter = new SpeechSynthesisUtterance(String(text));
           utter.lang = "zh-CN";
           utter.rate = this.ttsRate || 1.0;
-          utter.volume = Math.min(1, Math.max(0.3, this.volume * 1.6));
+          utter.volume = Math.min(1, Math.max(0.5, this.volume * 1.8));
           const voices = synth.getVoices ? synth.getVoices() : [];
           const zhVoices = voices.filter(v => v && v.lang && v.lang.toLowerCase().startsWith("zh"));
-          const preferred = zhVoices.find(v => v.lang.toLowerCase().startsWith("zh-cn") && v.localService)
+          // On macOS Chrome, prefer Tingting / Google 普通话 / default zh-CN; on iOS prefer localService zh-CN
+          const preferred = zhVoices.find(v => /ting-?ting|普通话|xiaoxiao|sinji/i.test(v.name || ""))
+            || zhVoices.find(v => v.lang.toLowerCase().startsWith("zh-cn") && v.localService)
             || zhVoices.find(v => v.lang.toLowerCase().startsWith("zh-cn"))
-            || zhVoices.find(v => v.localService)
             || zhVoices[0];
           if (preferred) utter.voice = preferred;
-          // Hold strong ref until utterance ends to prevent iOS Safari GC interruption
           this._activeUtterance = utter;
           utter.onend = () => {
             if (this._activeUtterance === utter) this._activeUtterance = null;
@@ -219,7 +233,7 @@ class SoundService {
         } catch (_e) { /* ignore speech errors */ }
       };
 
-      if (needCancel) {
+      if (isIOS && needCancel && !fromUserGesture) {
         this._speakTimer = setTimeout(doSpeak, 80);
       } else {
         doSpeak();

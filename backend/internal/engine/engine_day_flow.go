@@ -1,7 +1,7 @@
 // engine_day_flow.go — 白天阶段辅助逻辑
 //
 // 提供白天阶段通用判断，以及少数白天能力直接触发入夜时的
-// 夜晚过渡事件构造（如猎手命中恶魔后红衣女郎接任）。
+// 夜晚过渡事件构造（如猎手命中恶魔后红唇女郎接任）。
 //
 // [IN]  internal/game（NightAction 生成）
 // [IN]  internal/types（Event 类型）

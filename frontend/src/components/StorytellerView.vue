@@ -164,26 +164,48 @@
             class="dm-seat"
             :class="[
               'type--' + roleType(p.true_role),
-              { 'is-dead': !p.alive, 'is-selected': selectedUserId === p.user_id }
+              {
+                'is-dead': !p.alive,
+                'is-selected': selectedUserId === p.user_id,
+                'has-poison': isSeatPoisoned(p),
+                'has-drunk': isSeatDrunk(p)
+              }
             ]"
             :style="seatPosStyle(idx, seatedPlayers.length)"
             @click="selectSeat(p.user_id)"
           >
-            <div class="dm-seat__token">
-              <img v-if="roleIcon(p.true_role)" :src="roleIcon(p.true_role)" :alt="roleName(p.true_role)" class="dm-seat__icon" />
-              <span v-else class="dm-seat__fallback">{{ roleName(p.true_role) }}</span>
-              <img v-if="!p.alive" src="../assets/shroud.png" alt="dead" class="dm-seat__shroud" />
-              <span class="dm-seat__num">{{ p.seat_number }}</span>
+            <div class="dm-seat__token-wrap">
+              <div class="dm-seat__token">
+                <img v-if="roleIcon(p.true_role)" :src="roleIcon(p.true_role)" :alt="roleName(p.true_role)" class="dm-seat__icon" />
+                <span v-else class="dm-seat__fallback">{{ roleName(p.true_role) }}</span>
+                <img v-if="!p.alive" src="../assets/shroud.png" alt="dead" class="dm-seat__shroud" />
+                <span class="dm-seat__num">{{ p.seat_number }}</span>
+              </div>
+              <!-- Visual status icon medallions on token rim (Poison / Drunk / Protected / Cursed / Marionette) -->
+              <div class="dm-seat__orb-badges" v-if="seatOrbBadges(p).length">
+                <span
+                  v-for="(ob, oi) in seatOrbBadges(p)"
+                  :key="oi"
+                  class="dm-seat__orb"
+                  :class="'orb--' + ob.kind"
+                  :title="ob.title"
+                >{{ ob.icon }}</span>
+              </div>
             </div>
             <div class="dm-seat__name">{{ p.name || (p.seat_number + '号') }}</div>
             <div class="dm-seat__role" :class="'team--' + p.team">
               {{ roleName(p.true_role) }}
             </div>
             <div class="dm-seat__tags">
-              <span v-if="p.true_role === 'drunk'" class="dm-tag is-drunk">醉→{{ roleName(p.role) }}</span>
-              <span v-if="p.is_poisoned" class="dm-tag is-poison">中毒</span>
-              <span v-if="p.is_protected" class="dm-tag is-protect">保护</span>
-              <span v-if="p.user_id === redHerringId" class="dm-tag is-rh">天敌</span>
+              <span v-if="p.true_role === 'drunk'" class="dm-tag is-drunk">🍺醉→{{ roleName(p.role) }}</span>
+              <span v-else-if="isSeatDrunk(p)" class="dm-tag is-drunk">🍺醉酒</span>
+              <span v-if="isSeatPoisoned(p)" class="dm-tag is-poison">🧪中毒</span>
+              <span v-if="isSeatProtected(p)" class="dm-tag is-protect">🛡️保护</span>
+              <span v-if="isSeatCursed(p)" class="dm-tag is-poison">🕯️诅咒</span>
+              <span v-if="isSeatMad(p)" class="dm-tag is-drunk">🌀疯狂</span>
+              <span v-if="isSeatMarionette(p)" class="dm-tag is-demon">🎭木偶→{{ roleName(p.role) }}</span>
+              <span v-if="isSeatPreached(p)" class="dm-tag is-drunk">🔕失能</span>
+              <span v-if="p.user_id === redHerringId" class="dm-tag is-rh">🔮天敌</span>
               <span v-if="p.user_id === demonId" class="dm-tag is-demon">恶魔</span>
               <span v-if="p.butler_master" class="dm-tag is-master">主:{{ seatOf(p.butler_master) }}号</span>
               <span
@@ -196,13 +218,20 @@
         </div>
       </div>
 
-      <!-- Demon Bluffs Bar -->
-      <div class="dm-bluffs" v-if="bluffRoles.length">
-        <span class="dm-bluffs__label">恶魔伪装：</span>
-        <span v-for="b in bluffRoles" :key="b" class="dm-bluffs__item">
-          <img v-if="roleIcon(b)" :src="roleIcon(b)" class="dm-bluffs__icon" :alt="roleName(b)" />
-          {{ roleName(b) }}
-        </span>
+      <!-- Demon Bluffs & Hidden Global DM Secrets Bar -->
+      <div class="dm-bluffs" v-if="bluffRoles.length || dmSecretHints.length">
+        <template v-if="bluffRoles.length">
+          <span class="dm-bluffs__label">恶魔伪装：</span>
+          <span v-for="b in bluffRoles" :key="b" class="dm-bluffs__item">
+            <img v-if="roleIcon(b)" :src="roleIcon(b)" class="dm-bluffs__icon" :alt="roleName(b)" />
+            {{ roleName(b) }}
+          </span>
+        </template>
+        <span
+          v-for="(hint, hi) in dmSecretHints"
+          :key="'sh-' + hi"
+          class="dm-bluffs__item is-secret"
+        >{{ hint }}</span>
       </div>
     </div>
 
@@ -380,7 +409,15 @@ const ROLE_META = [
   { id: "fanggu", name: "方古", type: "demon", teamLabel: "恶魔", edition: "snv" },
   { id: "vigormortis", name: "亡骨魔", type: "demon", teamLabel: "恶魔", edition: "snv" },
   { id: "nodashii", name: "诺-达鲺", type: "demon", teamLabel: "恶魔", edition: "snv" },
-  { id: "vortox", name: "涡流", type: "demon", teamLabel: "恶魔", edition: "snv" }
+  { id: "vortox", name: "涡流", type: "demon", teamLabel: "恶魔", edition: "snv" },
+  { id: "preacher", name: "传教士", type: "townsfolk", teamLabel: "镇民", edition: "exp" },
+  { id: "farmer", name: "农夫", type: "townsfolk", teamLabel: "镇民", edition: "exp" },
+  { id: "balloonist", name: "气球驾驶员", type: "townsfolk", teamLabel: "镇民", edition: "exp" },
+  { id: "cannibal", name: "食人族", type: "townsfolk", teamLabel: "镇民", edition: "exp" },
+  { id: "amnesiac", name: "失忆者", type: "townsfolk", teamLabel: "镇民", edition: "exp" },
+  { id: "marionette", name: "提线木偶", type: "minion", teamLabel: "爪牙", edition: "exp" },
+  { id: "mezepheles", name: "灵言师", type: "minion", teamLabel: "爪牙", edition: "exp" },
+  { id: "widow", name: "寡妇", type: "minion", teamLabel: "爪牙", edition: "exp" }
 ];
 const ROLE_MAP = Object.fromEntries(ROLE_META.map(r => [r.id, r]));
 
@@ -409,14 +446,68 @@ export default {
       return (this.edition && this.edition.id) || "tb";
     },
     currentEditionLabel() {
-      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵" };
+      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵", bc: "残环碎轨", ud: "死无定数", cf: "瓦釜雷鸣" };
       return m[this.currentEditionId] || this.currentEditionId;
     },
+    currentEditionRoleSet() {
+      const ed = this.$store.getters.editionsByKey && this.$store.getters.editionsByKey.get(this.currentEditionId);
+      if (ed && Array.isArray(ed.roles) && ed.roles.length) {
+        return new Set(ed.roles);
+      }
+      return null;
+    },
     currentEditionRoles() {
+      if (this.currentEditionRoleSet) {
+        return this.allRoles.filter(r => this.currentEditionRoleSet.has(r.id));
+      }
       return this.allRoles.filter(r => (r.edition || "tb") === this.currentEditionId);
     },
     otherEditionRoles() {
+      if (this.currentEditionRoleSet) {
+        return this.allRoles.filter(r => !this.currentEditionRoleSet.has(r.id));
+      }
       return this.allRoles.filter(r => (r.edition || "tb") !== this.currentEditionId);
+    },
+    bmrState() {
+      return (this.dmSnapshot && this.dmSnapshot.bmr) || null;
+    },
+    snvState() {
+      return (this.dmSnapshot && this.dmSnapshot.snv) || null;
+    },
+    expState() {
+      return (this.dmSnapshot && this.dmSnapshot.exp) || null;
+    },
+    noDashiiPoisonedSet() {
+      const out = new Set();
+      const players = this.seatedPlayers;
+      const ndIdx = players.findIndex(p => p && p.alive && p.true_role === "nodashii" && !p.is_poisoned);
+      if (ndIdx < 0 || players.length < 3) return out;
+      [-1, 1].forEach(dir => {
+        for (let step = 1; step < players.length; step++) {
+          const cand = players[(ndIdx + dir * step + players.length * 2) % players.length];
+          if (cand && this.roleType(cand.true_role) === "townsfolk") {
+            out.add(cand.user_id);
+            break;
+          }
+        }
+      });
+      return out;
+    },
+    dmSecretHints() {
+      const hints = [];
+      if (this.expState && this.expState.mezepheles_word) {
+        hints.push(`🗣️ 灵言密语：「${this.expState.mezepheles_word}」`);
+      }
+      if (this.expState && this.expState.amnesiac_ability_desc) {
+        hints.push(`❓ 失忆者能力：${this.expState.amnesiac_ability_desc}`);
+      }
+      if (this.snvState && this.snvState.good_twin_id) {
+        hints.push(`👯 善良双子：${this.seatOf(this.snvState.good_twin_id)}号`);
+      }
+      if (this.bmrState && this.bmrState.grandchild_id) {
+        hints.push(`👵 祖母孙子：${this.seatOf(this.bmrState.grandchild_id)}号`);
+      }
+      return hints;
     },
     isNight() {
       return this.phase === "night" || this.phase === "first_night";
@@ -517,6 +608,51 @@ export default {
     },
     roleName(id) {
       return (ROLE_MAP[id] && ROLE_MAP[id].name) || id || "未分配";
+    },
+    isSeatPoisoned(p) {
+      if (!p) return false;
+      if (p.is_poisoned) return true;
+      if (this.noDashiiPoisonedSet.has(p.user_id)) return true;
+      if (this.snvState && this.snvState.vigormortis_poisoned_ids && this.snvState.vigormortis_poisoned_ids[p.user_id]) return true;
+      if (this.snvState && this.snvState.snake_charmed_old_demon_id === p.user_id) return true;
+      if (this.bmrState && this.bmrState.pukka_poisoned_id === p.user_id) return true;
+      if (this.expState && this.expState.widow_poisoned_id === p.user_id) return true;
+      return false;
+    },
+    isSeatDrunk(p) {
+      if (!p) return false;
+      if (p.true_role === "drunk") return true;
+      if (this.bmrState && this.bmrState.drunk_turns && this.bmrState.drunk_turns[p.user_id] > 0) return true;
+      if (this.bmrState && this.bmrState.minstrel_drunk_active && p.true_role !== "minstrel") return true;
+      if (this.snvState && (this.snvState.sweetheart_drunk_id === p.user_id || this.snvState.philosopher_drunk_id === p.user_id)) return true;
+      return false;
+    },
+    isSeatProtected(p) {
+      if (!p) return false;
+      if (p.is_protected) return true;
+      if (this.bmrState && this.bmrState.da_protected_id === p.user_id) return true;
+      return false;
+    },
+    isSeatCursed(p) {
+      return !!(p && this.snvState && this.snvState.witch_cursed_id === p.user_id);
+    },
+    isSeatMad(p) {
+      return !!(p && this.snvState && this.snvState.cerenovus_target_id === p.user_id);
+    },
+    isSeatMarionette(p) {
+      return !!(p && (p.true_role === "marionette" || (this.expState && this.expState.marionette_id === p.user_id)));
+    },
+    isSeatPreached(p) {
+      return !!(p && this.expState && this.expState.preached_minions && this.expState.preached_minions[p.user_id]);
+    },
+    seatOrbBadges(p) {
+      const list = [];
+      if (this.isSeatPoisoned(p)) list.push({ kind: "poison", icon: "🧪", title: "中毒状态（能力失效/假信息）" });
+      if (this.isSeatDrunk(p)) list.push({ kind: "drunk", icon: "🍺", title: "醉酒状态（能力失效/假信息）" });
+      if (this.isSeatProtected(p)) list.push({ kind: "protect", icon: "🛡️", title: "受保护（免死）" });
+      if (this.isSeatCursed(p)) list.push({ kind: "curse", icon: "🕯️", title: "女巫诅咒" });
+      if (this.isSeatMarionette(p)) list.push({ kind: "marionette", icon: "🎭", title: "提线木偶" });
+      return list.slice(0, 3);
     },
     roleType(id) {
       return (ROLE_MAP[id] && ROLE_MAP[id].type) || "townsfolk";
@@ -885,7 +1021,49 @@ export default {
   &.is-selected .dm-seat__token {
     box-shadow: 0 0 0 3px $fabled, 0 0 14px rgba($fabled, 0.65);
   }
+  &.has-poison .dm-seat__token {
+    box-shadow: 0 0 0 2px #a855f7, 0 0 10px rgba(168, 85, 247, 0.7);
+  }
+  &.has-drunk .dm-seat__token {
+    box-shadow: 0 0 0 2px #f59e0b, 0 0 10px rgba(245, 158, 11, 0.65);
+  }
   &.is-dead { opacity: 0.62; }
+
+  &__token-wrap {
+    position: relative;
+    width: 52px;
+    height: 52px;
+  }
+
+  &__orb-badges {
+    position: absolute;
+    top: -6px;
+    right: -8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  &__orb {
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.62rem;
+    line-height: 1;
+    border: 1.5px solid rgba(255, 255, 255, 0.7);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+
+    &.orb--poison { background: #6b21a8; }
+    &.orb--drunk { background: #b45309; }
+    &.orb--protect { background: #1d4ed8; }
+    &.orb--curse { background: #991b1b; }
+    &.orb--marionette { background: #7f1d1d; }
+  }
 
   &__token {
     position: relative;

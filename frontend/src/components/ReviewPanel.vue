@@ -136,21 +136,28 @@
             :style="seatPositionStyle(idx, currentSnapshot.players.length)"
             @click="selectedUserId = p.user_id"
           >
-            <div class="review-seat__token">
-              <img
-                v-if="roleIcon(p.true_role)"
-                class="review-seat__icon"
-                :src="roleIcon(p.true_role)"
-                :alt="roleName(p.true_role)"
-              />
-              <span v-else class="review-seat__fallback">{{ roleName(p.true_role) }}</span>
-              <img
-                v-if="!p.alive && !showAllAlive"
-                class="review-seat__shroud"
-                src="../assets/shroud.png"
-                alt="dead"
-              />
-              <span class="review-seat__seat-num">{{ p.seat_number }}</span>
+            <div class="review-seat__token-wrap">
+              <div class="review-seat__token" :class="{ 'has-poison': p.is_poisoned, 'has-drunk': p.is_drunk }">
+                <img
+                  v-if="roleIcon(p.true_role)"
+                  class="review-seat__icon"
+                  :src="roleIcon(p.true_role)"
+                  :alt="roleName(p.true_role)"
+                />
+                <span v-else class="review-seat__fallback">{{ roleName(p.true_role) }}</span>
+                <img
+                  v-if="!p.alive && !showAllAlive"
+                  class="review-seat__shroud"
+                  src="../assets/shroud.png"
+                  alt="dead"
+                />
+                <span class="review-seat__seat-num">{{ p.seat_number }}</span>
+              </div>
+              <div class="review-seat__orbs" v-if="p.is_poisoned || p.is_drunk || p.is_protected">
+                <span v-if="p.is_poisoned" class="review-seat__orb orb--poison" title="中毒">🧪</span>
+                <span v-if="p.is_drunk" class="review-seat__orb orb--drunk" title="醉酒">🍺</span>
+                <span v-if="p.is_protected" class="review-seat__orb orb--protect" title="受保护">🛡️</span>
+              </div>
             </div>
             <div class="review-seat__name">{{ p.name }}</div>
             <div class="review-seat__role" :class="'team--' + p.team">
@@ -596,7 +603,15 @@ export default {
         fanggu: "方古",
         vigormortis: "亡骨魔",
         nodashii: "诺-达鲺",
-        vortox: "涡流"
+        vortox: "涡流",
+        preacher: "传教士",
+        farmer: "农夫",
+        balloonist: "气球驾驶员",
+        cannibal: "食人族",
+        amnesiac: "失忆者",
+        marionette: "提线木偶",
+        mezepheles: "灵言师",
+        widow: "寡妇"
       };
       if (map[roleId]) return map[roleId];
       const key = "roles." + roleId;
@@ -690,7 +705,7 @@ export default {
         const finalSnap = this.snapshots[this.snapshots.length - 1] || this.currentSnapshot;
         const players = (finalSnap && Array.isArray(finalSnap.players)) ? finalSnap.players : [];
         const executedVotes = this.voteHistory.filter(v => v && v.executed);
-        const editionMap = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵" };
+        const editionMap = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵", bc: "残环碎轨", ud: "死无定数", cf: "瓦釜雷鸣" };
         const edName = editionMap[this.report.edition] || this.report.edition || "血染钟楼";
         const isGoodWin = this.report.winner === "good";
 
@@ -1133,6 +1148,52 @@ export default {
     display: flex;
     gap: 10px;
     flex-wrap: wrap;
+  }
+}
+
+.review-seat__token-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.review-seat__token.has-poison {
+  box-shadow: 0 0 0 2px #a855f7, 0 0 10px rgba(168, 85, 247, 0.7);
+}
+
+.review-seat__token.has-drunk {
+  box-shadow: 0 0 0 2px #f59e0b, 0 0 10px rgba(245, 158, 11, 0.65);
+}
+
+.review-seat__orbs {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.review-seat__orb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.6rem;
+  border: 1.5px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6);
+
+  &.orb--poison { background: #6b21a8; }
+  &.orb--drunk { background: #b45309; }
+  &.orb--protect { background: #1d4ed8; }
+}
+
+.review-panel {
+  &__bluffs-noop {
+    display: none;
   }
 
   &__player-detail {

@@ -54,6 +54,27 @@ func (s *State) Reduce(event EventPayload) {
 				s.SnV = &snv
 			}
 		}
+	case "exp.state.patch":
+		if raw, ok := event.Payload["exp"]; ok && raw != "" {
+			var ex ExpState
+			if err := json.Unmarshal([]byte(raw), &ex); err == nil {
+				s.Exp = &ex
+			}
+		}
+	case "role.changed":
+		uid := event.Payload["user_id"]
+		if p, ok := s.Players[uid]; ok {
+			if event.Payload["role"] != "" {
+				p.Role = event.Payload["role"]
+			}
+			if event.Payload["true_role"] != "" {
+				p.TrueRole = event.Payload["true_role"]
+			}
+			if event.Payload["team"] != "" {
+				p.Team = event.Payload["team"]
+			}
+			s.Players[uid] = p
+		}
 	case "player.alignment.changed":
 		if p, ok := s.Players[event.Payload["user_id"]]; ok && event.Payload["team"] != "" {
 			p.Team = event.Payload["team"]
@@ -240,7 +261,7 @@ func (s *State) reduceRoomSettings(event EventPayload) {
 		}
 	}
 	if ds, ok := event.Payload["discussion_duration_sec"]; ok && ds != "" {
-		if parsed, err := json.Number(ds).Int64(); err == nil && parsed >= 0 && parsed <= 3600 {
+		if parsed, err := json.Number(ds).Int64(); err == nil && parsed >= -1 && parsed <= 3600 {
 			s.Config.DiscussionDurationSec = int(parsed)
 		}
 	}
@@ -298,14 +319,40 @@ func (s *State) reducePhaseNight() {
 	}
 }
 
+// EffectiveDiscussionDurationSec resolves the actual daytime discussion duration in seconds.
+// -1 means dynamic mode: 1 minute per alive player (clamped to 3..15 minutes).
+// 0 means unlimited (no automatic countdown).
+func (s State) EffectiveDiscussionDurationSec() int {
+	if s.Config.DiscussionDurationSec == -1 {
+		alive := 0
+		for _, p := range s.Players {
+			if !p.IsDM && p.Alive {
+				alive++
+			}
+		}
+		sec := alive * 60
+		if sec < 180 {
+			sec = 180
+		}
+		if sec > 900 {
+			sec = 900
+		}
+		return sec
+	}
+	if s.Config.DiscussionDurationSec > 0 {
+		return s.Config.DiscussionDurationSec
+	}
+	return 0
+}
+
 func (s *State) reducePhaseDay() {
 	s.Phase = PhaseDay
 	s.DayCount++
 	s.SubPhase = SubPhaseDiscussion
 	s.PendingRuling = nil
 	s.PhaseStartedAt = time.Now().UnixMilli()
-	if s.Config.DiscussionDurationSec > 0 {
-		s.PhaseEndsAt = time.Now().Add(time.Duration(s.Config.DiscussionDurationSec) * time.Second).UnixMilli()
+	if durSec := s.EffectiveDiscussionDurationSec(); durSec > 0 {
+		s.PhaseEndsAt = time.Now().Add(time.Duration(durSec) * time.Second).UnixMilli()
 	} else {
 		s.PhaseEndsAt = 0
 	}
@@ -767,6 +814,7 @@ func (s *State) reduceRoomReset() {
 	s.PendingRuling = nil
 	s.BMR = nil
 	s.SnV = nil
+	s.Exp = nil
 
 	for uid, p := range s.Players {
 		p.Role = ""

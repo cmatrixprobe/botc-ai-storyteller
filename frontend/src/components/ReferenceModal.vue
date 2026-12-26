@@ -31,6 +31,21 @@
           :class="{ active: activeEditionId === 'snv' }"
           @click="selectedEditionId = 'snv'"
         >梦殒春宵</button>
+        <button
+          class="ref-modal__tab"
+          :class="{ active: activeEditionId === 'bc' }"
+          @click="selectedEditionId = 'bc'"
+        >残环碎轨</button>
+        <button
+          class="ref-modal__tab"
+          :class="{ active: activeEditionId === 'ud' }"
+          @click="selectedEditionId = 'ud'"
+        >死无定数</button>
+        <button
+          class="ref-modal__tab"
+          :class="{ active: activeEditionId === 'cf' }"
+          @click="selectedEditionId = 'cf'"
+        >瓦釜雷鸣</button>
         <span class="ref-modal__tab-sep"></span>
         <button
           class="ref-modal__tab"
@@ -374,7 +389,7 @@ export default {
         { id: "philosopher", name: "哲学家", note: "（可选，每局一次）选 1 个善良角色获得其能力" },
         { id: "vortox", name: "邪恶阵营互认", note: "恶魔与爪牙相认，恶魔获得 3 个不在场伪装身份" },
         { id: "snakecharmer", name: "舞蛇人", note: "选 1 名存活玩家，若选中恶魔则互换角色与阵营" },
-        { id: "eviltwin", name: "镜像双子", note: "邪恶双子与善良双子互相得知对方身份" },
+        { id: "eviltwin", name: "镜像双子", note: "镜像双子与善良双子互相得知对方身份" },
         { id: "witch", name: "女巫", note: "选择 1 名玩家诅咒其明天的提名" },
         { id: "cerenovus", name: "洗脑师", note: "选择 1 名玩家和 1 个善良角色令其明天疯狂" },
         { id: "clockmaker", name: "钟表匠", note: "得知恶魔与最近爪牙的距离" },
@@ -418,33 +433,48 @@ export default {
     activeEditionId() {
       if (this.selectedEditionId) return this.selectedEditionId;
       const roomEd = this.$store.state.edition && this.$store.state.edition.id;
-      if (roomEd === "bmr" || roomEd === "snv") return roomEd;
+      if (["bmr", "snv", "bc", "ud", "cf"].includes(roomEd)) return roomEd;
       return "tb";
     },
     editionHeaderTitle() {
-      if (this.activeEditionId === "bmr") return "黯月初升 · 剧本速查";
-      if (this.activeEditionId === "snv") return "梦殒春宵 · 剧本速查";
-      return "暗流涌动 · 剧本速查";
+      const m = {
+        tb: "暗流涌动 · 剧本速查",
+        bmr: "黯月初升 · 剧本速查",
+        snv: "梦殒春宵 · 剧本速查",
+        bc: "残环碎轨（夯） · 剧本速查",
+        ud: "死无定数（顶级） · 剧本速查",
+        cf: "瓦釜雷鸣（顶级） · 剧本速查"
+      };
+      return m[this.activeEditionId] || "血染钟楼 · 剧本速查";
     },
     editionHeaderSubtitle() {
-      if (this.activeEditionId === "bmr") return "Bad Moon Rising（25 个基础角色）";
-      if (this.activeEditionId === "snv") return "Sects & Violets（25 个基础角色）";
-      return "Trouble Brewing（22 个基础角色）";
+      const m = {
+        tb: "Trouble Brewing（22 个基础角色）",
+        bmr: "Bad Moon Rising（25 个基础角色）",
+        snv: "Sects & Violets（25 个基础角色）",
+        bc: "Broken Circles（25 角色 · 传教士 / 农夫 / 灵言师）",
+        ud: "Uncertain Death（23 角色 · 提线木偶 / 诺-达鲺 / 普卡）",
+        cf: "Catfishing（25 角色 · 寡妇 / 气球驾驶员 / 食人族 / 失忆者）"
+      };
+      return m[this.activeEditionId] || "";
     },
     roleGroups() {
+      if (this.activeEditionId === "tb") return this.tbRoleGroups;
       if (this.activeEditionId === "bmr") return this.bmrRoleGroups;
       if (this.activeEditionId === "snv") return this.snvRoleGroups;
-      return this.tbRoleGroups;
+      return this.buildDynamicRoleGroups(this.activeEditionId);
     },
     firstNightOrder() {
+      if (this.activeEditionId === "tb") return this.tbFirstNightOrder;
       if (this.activeEditionId === "bmr") return this.bmrFirstNightOrder;
       if (this.activeEditionId === "snv") return this.snvFirstNightOrder;
-      return this.tbFirstNightOrder;
+      return this.buildDynamicNightOrder(this.activeEditionId, true);
     },
     otherNightOrder() {
+      if (this.activeEditionId === "tb") return this.tbOtherNightOrder;
       if (this.activeEditionId === "bmr") return this.bmrOtherNightOrder;
       if (this.activeEditionId === "snv") return this.snvOtherNightOrder;
-      return this.tbOtherNightOrder;
+      return this.buildDynamicNightOrder(this.activeEditionId, false);
     },
     totalRoleCount() {
       return this.roleGroups.reduce((sum, g) => sum + g.roles.length, 0);
@@ -454,6 +484,53 @@ export default {
     }
   },
   methods: {
+    buildDynamicRoleGroups(edId) {
+      const ed = this.$store.getters.editionsByKey && this.$store.getters.editionsByKey.get(edId);
+      const rolesMap = this.$store.getters.rolesByKey;
+      if (!ed || !Array.isArray(ed.roles) || !rolesMap) return [];
+      const all = ed.roles.map(id => rolesMap.get(id)).filter(Boolean);
+      const make = (type, label) => ({
+        type,
+        label,
+        roles: all.filter(r => r.team === type).map(r => {
+          const abKey = "roles." + r.id + "_ability";
+          return {
+            id: r.id,
+            name: this.roleName(r.id),
+            tag: r.firstNight && r.otherNight ? "每夜" : (r.firstNight ? "首夜" : (r.otherNight ? "他夜" : "被动/白天")),
+            ability: (this.$te && this.$te(abKey)) ? this.$t(abKey) : (r.ability || "")
+          };
+        })
+      });
+      return [
+        make("townsfolk", "镇民 Townsfolk"),
+        make("outsider", "外来者 Outsider"),
+        make("minion", "爪牙 Minion"),
+        make("demon", "恶魔 Demon")
+      ];
+    },
+    buildDynamicNightOrder(edId, isFirst) {
+      const ed = this.$store.getters.editionsByKey && this.$store.getters.editionsByKey.get(edId);
+      const rolesMap = this.$store.getters.rolesByKey;
+      if (!ed || !Array.isArray(ed.roles) || !rolesMap) return [];
+      const field = isFirst ? "firstNight" : "otherNight";
+      const list = ed.roles
+        .map(id => rolesMap.get(id))
+        .filter(r => r && r[field] > 0)
+        .sort((a, b) => a[field] - b[field])
+        .map(r => {
+          const abKey = "roles." + r.id + "_ability";
+          return {
+            id: r.id,
+            name: this.roleName(r.id),
+            note: (this.$te && this.$te(abKey)) ? this.$t(abKey) : (r.ability || "")
+          };
+        });
+      if (isFirst) {
+        list.unshift({ id: "imp", name: "邪恶阵营互认", note: "恶魔与爪牙相认（提线木偶除外，恶魔会单独得知提线木偶），恶魔获得 3 个伪装身份" });
+      }
+      return list;
+    },
     roleName(roleId) {
       const key = "roles." + roleId;
       if (this.$te && this.$te(key)) return this.$t(key);

@@ -93,7 +93,7 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		return viewer.UserID == payload["user_id"]
-	case "night.action.queued", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch":
+	case "night.action.queued", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch", "exp.state.patch":
 		// Internal/DM-only state events; players see projected effects only
 		return false
 	case "player.alignment.changed":
@@ -117,7 +117,7 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		sender := event.ActorUserID
 		recipient := payload["to_user_id"]
 		return viewer.UserID == sender || viewer.UserID == recipient
-	case "role.assigned":
+	case "role.assigned", "role.changed":
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		return viewer.UserID == payload["user_id"]
@@ -132,11 +132,15 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 }
 
 func sanitizePayload(event types.Event, viewer types.Viewer) json.RawMessage {
-	if !viewer.IsDM && event.EventType == "role.assigned" {
+	if !viewer.IsDM && (event.EventType == "role.assigned" || event.EventType == "role.changed") {
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		if viewer.UserID != payload["user_id"] {
 			return []byte(`{}`)
+		}
+		// Marionette believes they are a Good Townsfolk!
+		if payload["true_role"] == "marionette" {
+			payload["team"] = "good"
 		}
 		delete(payload, "true_role")
 		delete(payload, "is_demon")
@@ -170,9 +174,10 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 	cp := state.Copy()
 	if !viewer.IsDM && state.Phase != engine.PhaseEnded {
 		viewerPlayer, hasViewer := state.Players[viewer.UserID]
-		isEvilViewer := hasViewer && viewerPlayer.Team == "evil"
+		isMarionette := hasViewer && viewerPlayer.TrueRole == "marionette"
+		isEvilViewer := hasViewer && viewerPlayer.Team == "evil" && !isMarionette
 
-		// Evil team members always retain knowledge of their Demon & fellow Minions on reconnect/refresh.
+		// Evil team members (except Marionette!) retain knowledge of their Demon & fellow Minions.
 		if !isEvilViewer {
 			cp.DemonID = ""
 			cp.MinionIDs = nil
@@ -186,13 +191,18 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		cp.PendingRuling = nil
 		cp.BMR = nil
 		cp.SnV = nil
+		cp.Exp = nil
 		cp.RedHerringID = ""
 		cp.PendingDeaths = nil
 
 		for id, p := range cp.Players {
+			isTargetMarionette := p.TrueRole == "marionette"
 			p.TrueRole = ""
 			if id == viewer.UserID {
-				// FIX-5b: Keep own team info on reconnect
+				// Marionette believes they are Good!
+				if isTargetMarionette {
+					p.Team = "good"
+				}
 			} else {
 				p.Team = ""
 			}

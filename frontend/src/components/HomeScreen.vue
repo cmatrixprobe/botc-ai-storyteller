@@ -197,9 +197,7 @@ export default {
     recoverableLabel() {
       if (!this.recoverableRoom) return "";
       const r = this.recoverableRoom;
-      const roleHint = r.isDM ? "说书人" : (r.seatNumber > 0 ? `${r.seatNumber}号位` : "原座位");
-      const phaseHint = r.phase === "lobby" ? "大厅" : "对局中";
-      return `恢复房间 ${r.roomId}（${phaseHint}·${roleHint}）`;
+      return `回到房间 #${r.roomId}`;
     },
     statsButtonLabel() {
       if (!this.statsData) return "历史战绩";
@@ -261,7 +259,7 @@ export default {
       }
     },
     editionName(ed) {
-      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵" };
+      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵", bc: "残环碎轨", ud: "死无定数", cf: "瓦釜雷鸣" };
       return m[ed] || ed;
     },
     roomPhaseLabel(rm) {
@@ -415,9 +413,13 @@ export default {
     align-items: center;
     justify-content: center;
     gap: 8px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
 
     svg {
       font-size: 0.85rem;
+      flex-shrink: 0;
     }
   }
 

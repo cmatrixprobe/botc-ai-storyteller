@@ -18,10 +18,20 @@ const (
 	EditionTroubleBrewing Edition = "tb"
 	EditionBadMoonRising  Edition = "bmr"
 	EditionSectsAndViolet Edition = "snv"
+	EditionBrokenCircles  Edition = "bc"
+	EditionUncertainDeath Edition = "ud"
+	EditionCatfishing     Edition = "cf"
 )
 
 func SupportedEditions() []Edition {
-	return []Edition{EditionTroubleBrewing, EditionBadMoonRising, EditionSectsAndViolet}
+	return []Edition{
+		EditionTroubleBrewing,
+		EditionBadMoonRising,
+		EditionSectsAndViolet,
+		EditionBrokenCircles,
+		EditionUncertainDeath,
+		EditionCatfishing,
+	}
 }
 
 func NormalizeEdition(raw string) (Edition, error) {
@@ -71,6 +81,7 @@ type SetupResult struct {
 	RedHerringID   string                // Optional AI-selected red herring for fortune teller
 	GrandchildID   string                // Good player chosen as Grandmother's grandchild (BMR)
 	GoodTwinID     string                // Good player paired with Evil Twin (SnV)
+	MarionetteID   string                // Evil player neighboring Demon who thinks they are a Townsfolk (Exp)
 	BaronModified  bool                  // Whether baron/godfather/fanggu/vigormortis modified outsider count
 	JudgeReasoning string                // Optional AI Storyteller setup balance note
 }
@@ -159,12 +170,16 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 		return nil, fmt.Errorf("shuffling roles: %w", err)
 	}
 
+	// Official Marionette setup rule: Marionette MUST neighbor the Demon in seat order!
+	placeMarionetteAdjacentToDemon(shuffledRoles, seatOrder)
+
 	// Create assignments
 	assignments := make(map[string]Assignment)
 	var demonID string
 	var minionIDs []string
+	var marionetteID string
 
-	// First pass: identify evil team & demon role ID (needed for Lunatic)
+	// First pass: identify evil team & demon role ID (needed for Lunatic & Marionette)
 	var demonRoleID string
 	for i, userID := range userIDs {
 		role := shuffledRoles[i]
@@ -172,16 +187,22 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 			demonID = userID
 			demonRoleID = role.ID
 		} else if role.Type == RoleMinion {
-			minionIDs = append(minionIDs, userID)
+			if role.ID == "marionette" {
+				marionetteID = userID
+			} else {
+				minionIDs = append(minionIDs, userID)
+			}
 		}
 	}
 
-	// Handle drunk role
-	drunkRole := ""
+	// Pick an out-of-play Townsfolk perceived role for Marionette (distinct from Drunk)
 	inPlayIDs := make(map[string]bool, len(shuffledRoles))
 	for _, role := range shuffledRoles {
 		inPlayIDs[role.ID] = true
 	}
+
+	// Handle drunk role
+	drunkRole := ""
 	for _, role := range shuffledRoles {
 		if role.ID != "drunk" {
 			continue
@@ -212,6 +233,23 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 		break
 	}
 
+	marionettePerceived := ""
+	if marionetteID != "" {
+		var marCandidates []Role
+		for _, tf := range availableTownsfolk {
+			if !inPlayIDs[tf.ID] && tf.ID != drunkRole {
+				marCandidates = append(marCandidates, tf)
+			}
+		}
+		if len(marCandidates) == 0 {
+			marCandidates = availableTownsfolk
+		}
+		if len(marCandidates) > 0 {
+			mIdx, _ := randInt(len(marCandidates))
+			marionettePerceived = marCandidates[mIdx].ID
+		}
+	}
+
 	// Second pass: create assignments
 	for i, userID := range userIDs {
 		role := shuffledRoles[i]
@@ -237,9 +275,13 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 		if role.ID == "lunatic" && demonRoleID != "" {
 			assignment.PerceivedRole = demonRoleID
 		}
+		// Handle marionette (Exp: thinks they are an out-of-play Townsfolk, sits next to Demon)
+		if role.ID == "marionette" && marionettePerceived != "" {
+			assignment.PerceivedRole = marionettePerceived
+		}
 
-		// Evil team info
-		if role.Team == TeamEvil {
+		// Evil team info (Marionette does NOT receive evil team recognition)
+		if role.Team == TeamEvil && role.ID != "marionette" {
 			var teammates []string
 			if role.Type == RoleDemon {
 				teammates = minionIDs
@@ -352,9 +394,65 @@ func (sa *SetupAgent) GenerateAssignments(userIDs []string, seatOrder []int) (*S
 		RedHerringID:   redHerringID,
 		GrandchildID:   grandchildID,
 		GoodTwinID:     goodTwinID,
+		MarionetteID:   marionetteID,
 		BaronModified:  baronInPlay,
 		JudgeReasoning: judgeReasoning,
 	}, nil
+}
+
+// placeMarionetteAdjacentToDemon swaps shuffledRoles so that Marionette sits immediately next
+// to the Demon in circular seat order (official BotC setup requirement).
+func placeMarionetteAdjacentToDemon(shuffledRoles []Role, seatOrder []int) {
+	n := len(shuffledRoles)
+	if n < 3 {
+		return
+	}
+	demonIdx, marIdx := -1, -1
+	for i, r := range shuffledRoles {
+		if r.Type == RoleDemon {
+			demonIdx = i
+		} else if r.ID == "marionette" {
+			marIdx = i
+		}
+	}
+	if demonIdx < 0 || marIdx < 0 {
+		return
+	}
+	// Build seat-sorted index ring
+	ring := make([]int, n)
+	for i := 0; i < n; i++ {
+		ring[i] = i
+	}
+	if len(seatOrder) == n {
+		for i := 0; i < n; i++ {
+			for j := i + 1; j < n; j++ {
+				if seatOrder[ring[j]] < seatOrder[ring[i]] {
+					ring[i], ring[j] = ring[j], ring[i]
+				}
+			}
+		}
+	}
+	demonPos := -1
+	for pos, idx := range ring {
+		if idx == demonIdx {
+			demonPos = pos
+			break
+		}
+	}
+	if demonPos < 0 {
+		return
+	}
+	leftIdx := ring[(demonPos-1+n)%n]
+	rightIdx := ring[(demonPos+1)%n]
+	if marIdx == leftIdx || marIdx == rightIdx {
+		return
+	}
+	// Prefer a non-evil neighbor slot so another Minion isn't disturbed unnecessarily
+	targetIdx := rightIdx
+	if shuffledRoles[rightIdx].Team == TeamEvil && shuffledRoles[leftIdx].Team != TeamEvil {
+		targetIdx = leftIdx
+	}
+	shuffledRoles[marIdx], shuffledRoles[targetIdx] = shuffledRoles[targetIdx], shuffledRoles[marIdx]
 }
 
 // selectRandomRoles selects n random roles from the available pool.

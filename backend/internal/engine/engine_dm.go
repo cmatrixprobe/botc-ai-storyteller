@@ -140,6 +140,15 @@ func buildNightRulingDraft(state State, cmd types.CommandEnvelope, judge game.St
 		applyResolveEffects(&previewState, previewResolveEvents)
 
 		previewInfos := distributeNightInfoAuto(previewState, cmd, judge)
+		// Capture DreamerHistory generated during preview so dm_resolve_night commits the EXACT same pair!
+		previewAfterInfos := previewState.Copy()
+		applyEventsToState(&previewAfterInfos, previewInfos)
+		if previewAfterInfos.SnV != nil && len(previewAfterInfos.SnV.DreamerHistory) > 0 {
+			draft.PreviewDreamerHistory = make(map[string][2]string, len(previewAfterInfos.SnV.DreamerHistory))
+			for k, v := range previewAfterInfos.SnV.DreamerHistory {
+				draft.PreviewDreamerHistory[k] = v
+			}
+		}
 
 		vortoxActive := false
 		for _, pl := range previewState.Players {
@@ -380,12 +389,9 @@ func handleDMResolveNight(state State, cmd types.CommandEnvelope) ([]types.Event
 
 	// Run night resolution with DM's explicit Mayor bounce choice (via custom single-purpose judge adapter)
 	var resolveEvents []types.Event
-	switch state.Edition {
-	case string(game.EditionBadMoonRising):
-		resolveEvents = resolveNightBMR(state, cmd, nil)
-	case string(game.EditionSectsAndViolet):
-		resolveEvents = resolveNightSnV(state, cmd, nil)
-	default:
+	if state.Edition == string(game.EditionBadMoonRising) || state.Edition == string(game.EditionSectsAndViolet) || isMixedEditionBoard(state) {
+		resolveEvents = resolveNightAuto(state, cmd, nil)
+	} else {
 		dmJudge := &dmMayorOverrideJudge{bounceTarget: req.MayorBounceTarget}
 		resolveEvents = resolveNightWithJudge(state, cmd, dmJudge)
 	}
@@ -394,13 +400,21 @@ func handleDMResolveNight(state State, cmd types.CommandEnvelope) ([]types.Event
 	stateCopy := state.Copy()
 	applyResolveEffects(&stateCopy, resolveEvents)
 
-	if stateCopy.Edition == string(game.EditionBadMoonRising) || stateCopy.Edition == string(game.EditionSectsAndViolet) {
-		var edInfos []types.Event
-		if stateCopy.Edition == string(game.EditionBadMoonRising) {
-			edInfos = distributeNightInfoBMR(stateCopy, cmd, nil)
-		} else {
-			edInfos = distributeNightInfoSnV(stateCopy, cmd, nil)
+	// Seed DreamerHistory from PendingRuling preview so Night 1 delivered pair and Night 2 pair always match!
+	if state.PendingRuling != nil && len(state.PendingRuling.PreviewDreamerHistory) > 0 {
+		snv := ensureSnVState(&stateCopy)
+		if snv.DreamerHistory == nil {
+			snv.DreamerHistory = make(map[string][2]string, len(state.PendingRuling.PreviewDreamerHistory))
 		}
+		for k, v := range state.PendingRuling.PreviewDreamerHistory {
+			if _, exists := snv.DreamerHistory[k]; !exists {
+				snv.DreamerHistory[k] = v
+			}
+		}
+	}
+
+	if stateCopy.Edition == string(game.EditionBadMoonRising) || stateCopy.Edition == string(game.EditionSectsAndViolet) || isMixedEditionBoard(stateCopy) {
+		edInfos := distributeNightInfoAuto(stateCopy, cmd, nil)
 		for i, ev := range edInfos {
 			if ev.EventType != "night.info" {
 				continue

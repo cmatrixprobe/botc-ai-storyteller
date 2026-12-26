@@ -189,4 +189,16 @@ func (s *State) reduceBotTakenOver(event EventPayload) {
 			}
 		}
 	}
+	if s.Exp != nil {
+		s.Exp.MarionetteID = swapID(s.Exp.MarionetteID, botUID, targetUID)
+		s.Exp.PreachedTonightID = swapID(s.Exp.PreachedTonightID, botUID, targetUID)
+		s.Exp.WidowPoisonedID = swapID(s.Exp.WidowPoisonedID, botUID, targetUID)
+		s.Exp.WidowNotifiedGoodID = swapID(s.Exp.WidowNotifiedGoodID, botUID, targetUID)
+		s.Exp.MezephelesPendingID = swapID(s.Exp.MezephelesPendingID, botUID, targetUID)
+		s.Exp.MezephelesConvertedID = swapID(s.Exp.MezephelesConvertedID, botUID, targetUID)
+		s.Exp.FarmerConvertedID = swapID(s.Exp.FarmerConvertedID, botUID, targetUID)
+		s.Exp.CannibalLastExecID = swapID(s.Exp.CannibalLastExecID, botUID, targetUID)
+		s.Exp.BalloonistSeenIDs = swapIDSlice(s.Exp.BalloonistSeenIDs, botUID, targetUID)
+		swapBoolMapKey(s.Exp.PreachedMinions, botUID, targetUID)
+	}
 }

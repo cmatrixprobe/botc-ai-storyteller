@@ -152,10 +152,11 @@ export default {
     poolTabs() {
       return [
         { id: "current", label: `当前(${this.editionName})` },
-        { id: "all", label: "全部72角色混搭" },
+        { id: "all", label: "全部80角色混搭" },
         { id: "tb", label: "暗流" },
         { id: "bmr", label: "黯月" },
-        { id: "snv", label: "梦殒" }
+        { id: "snv", label: "梦殒" },
+        { id: "exp", label: "实验(+8)" }
       ];
     },
     activeJinxes() {
@@ -165,7 +166,7 @@ export default {
       return (this.edition && this.edition.id) || "tb";
     },
     editionName() {
-      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵" };
+      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵", bc: "残环碎轨", ud: "死无定数", cf: "瓦釜雷鸣" };
       return m[this.editionId] || this.editionId;
     },
     targetTotal() {
@@ -197,10 +198,17 @@ export default {
     },
     roleGroups() {
       const basePool = Array.isArray(this.allImplementedRoles) ? this.allImplementedRoles : [];
-      const activeEd = this.poolFilter === "current" ? this.editionId : this.poolFilter;
-      const all = activeEd === "all"
-        ? basePool
-        : basePool.filter(r => r && r.edition === activeEd);
+      const expSet = new Set(["preacher", "farmer", "balloonist", "cannibal", "amnesiac", "marionette", "mezepheles", "widow"]);
+      let all;
+      if (this.poolFilter === "current") {
+        all = this.currentRoles ? Array.from(this.currentRoles.values()) : [];
+      } else if (this.poolFilter === "all") {
+        all = basePool;
+      } else if (this.poolFilter === "exp") {
+        all = basePool.filter(r => r && expSet.has(r.id));
+      } else {
+        all = basePool.filter(r => r && r.edition === this.poolFilter);
+      }
       const make = (team, label) => ({
         team,
         label,

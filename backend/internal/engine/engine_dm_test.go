@@ -288,3 +288,78 @@ func TestResetRoomForRematchAndShuffleSeats(t *testing.T) {
 		t.Fatalf("expected PhaseFirstNight for Game 2, got %s", state.Phase)
 	}
 }
+
+func TestHumanDMNight1AndNight2DreamerConsistent(t *testing.T) {
+	st := NewState("dm-dreamer-consistency")
+	st.Edition = "snv"
+	st.Phase = PhaseFirstNight
+	st.NightCount = 1
+	st.Players["dm1"] = Player{UserID: "dm1", Name: "说书人", IsDM: true, Alive: true}
+	st.Players["p1"] = Player{UserID: "p1", Name: "筑梦师", SeatNumber: 1, Role: "dreamer", TrueRole: "dreamer", Team: "good", Alive: true}
+	st.Players["p2"] = Player{UserID: "p2", Name: "钟表匠", SeatNumber: 2, Role: "clockmaker", TrueRole: "clockmaker", Team: "good", Alive: true}
+	st.Players["p3"] = Player{UserID: "p3", Name: "方古", SeatNumber: 3, Role: "fanggu", TrueRole: "fanggu", Team: "evil", Alive: true}
+	st.SeatOrder = []string{"p1", "p2", "p3"}
+	st.DemonID = "p3"
+	st.BluffRoles = []string{"artist", "savant", "sage"}
+	st.SnV = &SnVState{}
+	st.NightActions = []NightAction{
+		{UserID: "p1", RoleID: "dreamer", Order: 1, Completed: true, TargetIDs: []string{"p2"}},
+	}
+
+	// Night 1: generate preview ruling draft for Human DM
+	cmd1 := types.CommandEnvelope{CommandID: "c1", RoomID: st.RoomID, Type: "ability.use", ActorUserID: "p1"}
+	pendingEv1 := buildNightRulingPendingEvent(st, cmd1, nil)
+	applyEventsToState(&st, []types.Event{pendingEv1})
+	if st.PendingRuling == nil || len(st.PendingRuling.InfoDrafts) == 0 {
+		t.Fatal("expected Night 1 PendingRuling with Dreamer InfoDraft")
+	}
+	night1DraftMsg := ""
+	for _, d := range st.PendingRuling.InfoDrafts {
+		if d.UserID == "p1" {
+			night1DraftMsg = d.SuggestedMessage
+		}
+	}
+	if night1DraftMsg == "" {
+		t.Fatal("missing Night 1 Dreamer SuggestedMessage")
+	}
+
+	// DM confirms Night 1 ruling (with no override, accepting draft)
+	resolveEvs, _, err := HandleCommand(st, types.CommandEnvelope{
+		CommandID: "dm-r1", RoomID: st.RoomID, Type: "dm_resolve_night", ActorUserID: "dm1",
+		Payload: []byte(`{"info_overrides":{}}`),
+	})
+	if err != nil {
+		t.Fatalf("Night 1 dm_resolve_night failed: %v", err)
+	}
+	night1DeliveredMsg := ""
+	for _, ev := range resolveEvs {
+		if ev.EventType == "night.info" {
+			var pl map[string]string
+			_ = json.Unmarshal(ev.Payload, &pl)
+			if pl["user_id"] == "p1" {
+				night1DeliveredMsg = pl["message"]
+			}
+		}
+	}
+	if night1DeliveredMsg != night1DraftMsg {
+		t.Fatalf("Night 1 delivered Dreamer msg (%q) != Night 1 DM draft (%q)", night1DeliveredMsg, night1DraftMsg)
+	}
+	applyEventsToState(&st, resolveEvs)
+
+	// Night 2: Dreamer checks the SAME target p2 again -> DM draft MUST match Night 1 exactly!
+	st.Phase = PhaseNight
+	st.NightCount = 2
+	st.NightActions = []NightAction{
+		{UserID: "p1", RoleID: "dreamer", Order: 1, Completed: true, TargetIDs: []string{"p2"}},
+	}
+	draft2 := buildNightRulingDraft(st, types.CommandEnvelope{CommandID: "c2", RoomID: st.RoomID, Type: "ability.use", ActorUserID: "p1"}, nil)
+	night2DraftMsg := ""
+	for _, d := range draft2.InfoDrafts {
+		if d.UserID == "p1" {
+			night2DraftMsg = d.SuggestedMessage
+		}
+	}
+	if night2DraftMsg != night1DraftMsg {
+		t.Fatalf("Night 2 DM Dreamer draft (%q) differed from Night 1 (%q)", night2DraftMsg, night1DraftMsg)
+	}
+}

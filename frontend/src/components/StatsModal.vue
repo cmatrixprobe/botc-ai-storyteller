@@ -351,19 +351,39 @@ export default {
     },
     serverEditionRows() {
       const b = this.serverSummary.by_edition || {};
-      return [
+      const base = [
         { id: "tb", name: "暗流涌动", matches: 0, good_wins: 0, evil_wins: 0, ...(b.tb || {}) },
         { id: "bmr", name: "黯月初升", matches: 0, good_wins: 0, evil_wins: 0, ...(b.bmr || {}) },
         { id: "snv", name: "梦殒春宵", matches: 0, good_wins: 0, evil_wins: 0, ...(b.snv || {}) }
       ];
+      [
+        { id: "bc", name: "残环碎轨" },
+        { id: "ud", name: "死无定数" },
+        { id: "cf", name: "瓦釜雷鸣" }
+      ].forEach(extra => {
+        if (b[extra.id] && b[extra.id].matches > 0) {
+          base.push({ ...extra, matches: 0, good_wins: 0, evil_wins: 0, ...b[extra.id] });
+        }
+      });
+      return base;
     },
     playerEditionRows() {
       const b = (this.selectedPlayer && this.selectedPlayer.by_edition) || {};
-      return [
+      const base = [
         { id: "tb", name: "暗流涌动", played: 0, wins: 0, ...(b.tb || {}) },
         { id: "bmr", name: "黯月初升", played: 0, wins: 0, ...(b.bmr || {}) },
         { id: "snv", name: "梦殒春宵", played: 0, wins: 0, ...(b.snv || {}) }
       ];
+      [
+        { id: "bc", name: "残环碎轨" },
+        { id: "ud", name: "死无定数" },
+        { id: "cf", name: "瓦釜雷鸣" }
+      ].forEach(extra => {
+        if (b[extra.id] && b[extra.id].played > 0) {
+          base.push({ ...extra, played: 0, wins: 0, ...b[extra.id] });
+        }
+      });
+      return base;
     },
     playerMatches() {
       if (this.selectedNick === "__all__") return [];
@@ -457,7 +477,7 @@ export default {
       }
     },
     editionName(ed) {
-      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵" };
+      const m = { tb: "暗流涌动", bmr: "黯月初升", snv: "梦殒春宵", bc: "残环碎轨", ud: "死无定数", cf: "瓦釜雷鸣" };
       return m[ed] || ed;
     },
     resultBadgeText(me) {

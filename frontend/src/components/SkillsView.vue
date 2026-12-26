@@ -12,9 +12,125 @@
         </span>
       </div>
 
-      <p class="skills-view__hint" v-if="!isTroubleBrewing && !isBadMoonRising && !isSectsAndViolets">
+      <p class="skills-view__hint" v-if="!isTroubleBrewing && !isBadMoonRising && !isSectsAndViolets && !isCuratedMixed">
         当前剧本暂无白天主动技能面板。
       </p>
+
+      <!-- Curated Mixed Editions (Broken Circles / Uncertain Death / Catfishing) -->
+      <template v-else-if="isCuratedMixed">
+        <!-- Amnesiac private ability guess (Catfishing / Mixed) -->
+        <div class="skills-view__bmr-block" v-if="canAmnesiac">
+          <p class="skills-view__hint">
+            <strong>失忆者猜测能力（每天一次）</strong>：结合每晚收到的神秘线索，私下向说书人猜测你的隐藏能力，获取「冷 / 温热 / 命中」反馈。
+          </p>
+          <input
+            v-model="amnesiacGuess"
+            class="skills-view__input"
+            placeholder="例如：每夜得知偶数座位的邪恶人数 / 存活外来者数量..."
+            :disabled="!isDaytime || !isMeAlive"
+            @keydown.enter="submitAmnesiacGuess"
+          />
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive || !amnesiacGuess.trim() }"
+            @click="submitAmnesiacGuess"
+          >
+            私下向说书人猜测能力
+          </button>
+        </div>
+
+        <!-- Savant (Catfishing) -->
+        <div class="skills-view__bmr-block" v-if="canSavant" style="margin-top: 12px;">
+          <p class="skills-view__hint">
+            <strong>博学者拜访说书人（每天一次）</strong>：私下获取 2 条陈述（1 真 1 假）。
+          </p>
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive }"
+            @click="submitSavant"
+          >
+            拜访说书人获取两条博学者信息
+          </button>
+        </div>
+
+        <!-- Artist (Broken Circles / Uncertain Death) -->
+        <div class="skills-view__bmr-block" v-if="canArtist" style="margin-top: 12px;">
+          <p class="skills-view__hint">
+            <strong>艺术家提问（每局一次）</strong>：私下向说书人提出任意是非问题。
+          </p>
+          <input
+            v-model="artistQuestion"
+            class="skills-view__input"
+            placeholder="例如：1号和2号中有恶魔吗？"
+            :disabled="!isDaytime || !isMeAlive"
+            @keydown.enter="submitArtist"
+          />
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive || !artistQuestion.trim() }"
+            @click="submitArtist"
+          >
+            私下向说书人提问
+          </button>
+        </div>
+
+        <!-- Gossip (Broken Circles) -->
+        <div class="skills-view__bmr-block" v-if="hasEditionRole('gossip')" style="margin-top: 12px;">
+          <p class="skills-view__hint">
+            <strong>造谣者公开发言（白天）</strong>：任意存活玩家可公开发表声明（真造谣者声明为真时当晚额外死 1 人）。
+          </p>
+          <input
+            v-model="gossipText"
+            class="skills-view__input"
+            placeholder="例如：3号是恶魔 / 场上有两对邪恶相邻..."
+            :disabled="!isDaytime || !isMeAlive"
+            @keydown.enter="submitGossip"
+          />
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive || !gossipText.trim() }"
+            @click="submitGossip"
+          >
+            公开发表造谣声明
+          </button>
+        </div>
+
+        <!-- Slayer (Broken Circles / Uncertain Death) -->
+        <div class="skills-view__bmr-block" v-if="hasEditionRole('slayer')" style="margin-top: 12px;">
+          <p class="skills-view__hint">
+            {{ $t('skills.slayerHint') }}
+          </p>
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !canUseSlayerAction || submitting }"
+            @click="toggleTargetPicker"
+          >
+            {{ actionLabel }}
+          </button>
+          <div class="skills-view__targets" v-if="showTargetPicker && canUseSlayerAction">
+            <span class="skills-view__target-title">{{ $t('skills.selectTarget') }}</span>
+            <div class="skills-view__target-grid" v-if="targetPlayers.length > 0">
+              <button
+                v-for="player in targetPlayers"
+                :key="'mx-' + player.id"
+                class="skills-view__target"
+                @click="useSlayerShot(player.seatIndex)"
+              >
+                {{ $t('square.seat', { n: player.seatIndex }) }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <p
+          class="skills-view__hint"
+          v-if="!canAmnesiac && !canSavant && !canArtist && !hasEditionRole('gossip') && !hasEditionRole('slayer')"
+        >
+          你的角色（{{ myRoleNameCN }}）暂无白天主动技能，请按夜晚提示行动。
+        </p>
+
+        <p class="skills-view__error" v-if="errorMessage">{{ errorMessage }}</p>
+      </template>
 
       <!-- Sects & Violets daytime skills: Savant, Artist, Juggler, Klutz (+ optional public bluff toggle) -->
       <template v-else-if="isSectsAndViolets">
@@ -220,6 +336,7 @@ export default {
       errorMessage: "",
       gossipText: "",
       artistQuestion: "",
+      amnesiacGuess: "",
       jugglerSeat: 0,
       jugglerRole: "",
       jugglerGuesses: []
@@ -255,6 +372,9 @@ export default {
     canKlutz() {
       return this.myRoleId === "klutz" || this.myAbilityRole === "klutz";
     },
+    canAmnesiac() {
+      return this.myRoleId === "amnesiac";
+    },
     ...mapState("players", ["myRole", "players"]),
     ...mapState("game", ["phase"]),
     isTroubleBrewing() {
@@ -265,6 +385,9 @@ export default {
     },
     isSectsAndViolets() {
       return !!this.edition && this.edition.id === "snv";
+    },
+    isCuratedMixed() {
+      return !!this.edition && ["bc", "ud", "cf"].includes(this.edition.id);
     },
     allPlayersSorted() {
       return [...this.players].sort((a, b) => a.seatIndex - b.seatIndex);
@@ -299,7 +422,8 @@ export default {
       return reminders.includes("slayer_claim_used");
     },
     canUseSlayerAction() {
-      return this.isTroubleBrewing && this.isDaytime && this.isMeAlive && !this.submitting && !this.hasUsedSlayerSkill;
+      const slayerInEdition = this.isTroubleBrewing || this.hasEditionRole("slayer");
+      return slayerInEdition && this.isDaytime && this.isMeAlive && !this.submitting && !this.hasUsedSlayerSkill;
     },
     targetPlayers() {
       return [...this.players]
@@ -339,6 +463,19 @@ export default {
         this.artistQuestion = "";
       } catch (error) {
         this.errorMessage = error && error.message ? error.message : "提问失败";
+      }
+    },
+    hasEditionRole(roleId) {
+      return !!(this.edition && Array.isArray(this.edition.roles) && this.edition.roles.includes(roleId));
+    },
+    async submitAmnesiacGuess() {
+      if (!this.isDaytime || !this.isMeAlive || !this.amnesiacGuess.trim()) return;
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendAmnesiacGuess", this.amnesiacGuess.trim());
+        this.amnesiacGuess = "";
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "猜测提交失败";
       }
     },
     addJugglerGuess() {

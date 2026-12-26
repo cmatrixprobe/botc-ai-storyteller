@@ -20,7 +20,10 @@ export const IMPLEMENTED_ROLE_IDS = new Set([
   "juggler", "sage",
   "mutant", "sweetheart", "barber", "klutz",
   "eviltwin", "witch", "cerenovus", "pithag",
-  "fanggu", "vigormortis", "nodashii", "vortox"
+  "fanggu", "vigormortis", "nodashii", "vortox",
+  // Experimental (8 — powering Broken Circles, Uncertain Death & Catfishing)
+  "preacher", "farmer", "balloonist", "cannibal", "amnesiac",
+  "marionette", "mezepheles", "widow"
 ]);
 
 export const JINX_RULES = [
@@ -78,7 +81,7 @@ export const JINX_RULES = [
   {
     a: "mastermind",
     b: "eviltwin",
-    reason: "主谋在场且恶魔被处决进入额外一天时，邪恶双子的存活胜负判定仍同时生效。"
+    reason: "主谋在场且恶魔被处决进入额外一天时，镜像双子的存活胜负判定仍同时生效。"
   },
   {
     a: "barber",
@@ -94,6 +97,41 @@ export const JINX_RULES = [
     a: "exorcist",
     b: "pukka",
     reason: "驱魔人选中普卡的当晚，普卡无法下毒且原本昨晚被下毒的玩家当晚不会死亡。"
+  },
+  {
+    a: "marionette",
+    b: "lunatic",
+    reason: "疯子不会被当作提线木偶的邻座恶魔，真恶魔仍按规则与提线木偶相邻。"
+  },
+  {
+    a: "marionette",
+    b: "balloonist",
+    reason: "若提线木偶在场，气球驾驶员的外来者修正仍按标准 +0 或 +1 执行。"
+  },
+  {
+    a: "pithag",
+    b: "marionette",
+    reason: "麻脸巫婆不能创造提线木偶；若试图把玩家变成提线木偶则无事发生。"
+  },
+  {
+    a: "cannibal",
+    b: "butler",
+    reason: "若食人族获得了管家的能力，食人族也会得知自己正在执行管家规则。"
+  },
+  {
+    a: "cannibal",
+    b: "juggler",
+    reason: "若杂耍艺人在首日猜测后于当天被处决，食人族当晚也能得知其猜对的数量。"
+  },
+  {
+    a: "preacher",
+    b: "vigormortis",
+    reason: "若传教士选中已被亡骨魔杀死且保留能力的爪牙，该爪牙仍会立刻失去能力。"
+  },
+  {
+    a: "widow",
+    b: "spy",
+    reason: "寡妇与间谍同场时各自独立查看魔典，寡妇的中毒效果仍正常生效。"
   }
 ].filter(r => !r.skip);
 
