@@ -161,6 +161,7 @@ export default {
         if (!this.isTextInput(document.activeElement)) {
           this.keyboardOpen = false;
           this.viewportHeightPx = 0;
+          try { window.scrollTo(0, 0); } catch (_e) { /* ignore */ }
         }
       }, 120);
     },
@@ -253,12 +254,24 @@ body {
   color: white;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   font-family: "Roboto Condensed", sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   padding: 0;
   margin: 0;
   overflow: hidden;
+}
+
+/* iOS Home Screen standalone PWA cold-start fix:
+   100% / 100dvh omits the ~59px Dynamic Island/status-bar inset and leaves a dead bottom strip;
+   100vh in standalone mode lets WebKit expand the full layout viewport edge-to-edge. */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html,
+  body {
+    height: 100vh;
+    min-height: 100vh;
+  }
 }
 
 @import "media";
@@ -311,8 +324,6 @@ ul {
 }
 
 #app {
-  position: fixed;
-  inset: 0;
   width: 100%;
   height: 100%;
   display: flex;

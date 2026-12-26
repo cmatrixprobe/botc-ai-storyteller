@@ -1,6 +1,6 @@
 // Lightweight Network-First Service Worker for BOTC AI Storyteller PWA.
 // Guarantees Android/Desktop PWA installability while ALWAYS fetching the freshest NAS build.
-const CACHE_NAME = "botc-pwa-v3";
+const CACHE_NAME = "botc-pwa-v4";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
