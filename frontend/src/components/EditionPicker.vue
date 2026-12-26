@@ -18,11 +18,6 @@
           :alt="ed.name"
         />
         <span class="edition-picker__name">{{ editionName(ed.id) }}</span>
-        <span
-          v-if="ed.tier"
-          class="edition-picker__tier"
-          :class="ed.tier === '夯' ? 'is-hang' : 'is-top'"
-        >{{ ed.tier }}</span>
       </button>
     </div>
   </div>
@@ -40,11 +35,9 @@ export default {
       return this.edition ? this.edition.id : '';
     },
     editions() {
-      const tierMap = { bc: "夯", ud: "顶级", cf: "顶级", snv: "顶级" };
       return this.editionList.map(e => ({
         id: e.id,
         name: e.name,
-        tier: e.tier || tierMap[e.id] || "",
         logo: e.logo || null
       }));
     }
@@ -103,26 +96,6 @@ export default {
 
     &:active {
       transform: scale(0.97);
-    }
-  }
-
-  &__tier {
-    font-size: 0.6rem;
-    font-weight: 700;
-    padding: 0 6px;
-    border-radius: 999px;
-    line-height: 1.45;
-
-    &.is-hang {
-      background: rgba($demon, 0.35);
-      border: 1px solid rgba($demon, 0.75);
-      color: #ffb8b8;
-    }
-
-    &.is-top {
-      background: rgba($fabled, 0.22);
-      border: 1px solid rgba($fabled, 0.6);
-      color: #ffe399;
     }
   }
 
