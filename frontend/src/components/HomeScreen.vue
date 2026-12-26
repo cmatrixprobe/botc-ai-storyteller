@@ -89,7 +89,7 @@
         @click="showInstallModal = true"
       >
         <font-awesome-icon icon="mobile-alt" />
-        安装手机 App（自动更新）
+        安装手机 App
       </button>
     </div>
 
@@ -210,9 +210,6 @@ export default {
           return `历史战绩 · 主持 ${player.dm_games} 局`;
         }
         return `历史战绩 · ${player.played}局 ${player.win_rate}%胜率`;
-      }
-      if (this.statsData.total_matches > 0) {
-        return `历史战绩 · 共 ${this.statsData.total_matches} 局`;
       }
       return "历史战绩";
     }
