@@ -49,6 +49,22 @@ class WebSocketManager {
     this._pingInterval = 25000;
     this._roomId = null;
     this._pendingRequests = {};
+    this._bindForegroundResume();
+  }
+
+  _bindForegroundResume() {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const onResume = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (!this._roomId) return;
+      // iOS PWA / Safari silently freezes WebSockets when backgrounded; immediately resync state & revive socket
+      this._fetchRoomState();
+      if (!this._socket || this._socket.readyState !== WebSocket.OPEN) {
+        this.connect(this._roomId, { preserveSeq: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onResume);
+    window.addEventListener('pageshow', onResume);
   }
 
   connect(roomId, { preserveSeq = false } = {}) {
@@ -142,7 +158,9 @@ class WebSocketManager {
       case 'subscribed':
         this._store.commit('setReconnecting', false);
         this._fetchRoomState();
-        this.send('join', { name: apiService.displayName || 'Player' });
+        if (!this._store.state.game.phase || this._store.state.game.phase === 'lobby') {
+          this.send('join', { name: apiService.displayName || 'Player' });
+        }
         setTimeout(() => this._fetchRoomState(), 400);
         break;
       case 'pong':

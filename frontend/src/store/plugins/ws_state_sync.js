@@ -152,12 +152,14 @@ function syncOwnRole(playersMap, store) {
 function syncVoteState(roomState, store) {
   const nomination = roomState.nomination;
   const playersMap = roomState.players || {};
-  if (!nomination || nomination.resolved || roomState.phase !== 'nomination') {
+  // Backend keeps state.Phase = "day" during active nominations & voting (with sub_phase = "defense" | "voting")
+  const inDayOrVote = roomState.phase === 'day' || roomState.phase === 'nomination' || roomState.phase === 'voting';
+  if (!nomination || nomination.resolved || !inDayOrVote) {
     store.commit('vote/endVote');
     return;
   }
 
-  const alivePlayers = Object.values(playersMap).filter(player => player && player.alive).length;
+  const alivePlayers = Object.values(playersMap).filter(player => player && !player.is_dm && player.alive).length;
   const rawVoteOrder = Array.isArray(nomination.vote_order) ? nomination.vote_order : [];
   const voteOrder = rawVoteOrder
     .map(userId => playersMap[userId] && playersMap[userId].seat_number ? playersMap[userId].seat_number : 0)
@@ -189,7 +191,7 @@ function syncVoteState(roomState, store) {
     nomineeSeat: nomination.nominee_seat || 0,
     nominatorId: nomination.nominator || '',
     nomineeId: nomination.nominee || '',
-    requiredMajority: Math.ceil(alivePlayers / 2),
+    requiredMajority: nomination.threshold || Math.ceil(alivePlayers / 2),
     voteOrder,
     subPhase,
     currentVoterSeatIndex,

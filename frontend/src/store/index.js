@@ -27,6 +27,7 @@ import websocket from "./plugins/websocket";
 
 // Services
 import apiService, { parseRoomHash } from "../services/ApiService";
+import { syncRoomState } from "./plugins/ws_state_sync";
 
 // Game data
 import editionJSON from "../editions.json";
@@ -213,19 +214,21 @@ export default new Vuex.Store({
       await dispatch('ensureAuth');
       const data = await apiService.createRoom();
       apiService.saveRoomSession(data.room_id);
-      commit('setRoomId', data.room_id);
       commit('setInviteToken', data.invite_token || '');
       commit('setIsRoomOwner', true);
-      await dispatch('refreshAssistantAvailability');
       commit('ui/setScreen', 'lobby');
+      commit('setRoomId', data.room_id);
+      dispatch('refreshAssistantAvailability');
       return data;
     },
 
     /**
      * Join an existing room via REST API (with JWT auth or room-scoped QR invite token).
-     * If this device already has a seat in an in-progress match, auto-restores its session.
+     * Fetches authoritative room state BEFORE connecting WS so spectators & reconnecting
+     * players land directly on GameScreen/EndScreen with zero race back to LobbyScreen.
      */
-    async joinRoom({ commit, dispatch }, target) {
+    async joinRoom(context, target) {
+      const { commit, dispatch } = context;
       let code = '';
       let inviteToken = '';
       if (target && typeof target === 'object') {
@@ -241,28 +244,39 @@ export default new Vuex.Store({
       const res = await apiService.joinRoom(code);
       const resolvedRoomId = (res && res.room_id) || code;
       apiService.saveRoomSession(resolvedRoomId);
-      commit('setRoomId', resolvedRoomId);
       commit('setInviteToken', (res && res.invite_token) || inviteToken || '');
       commit('setIsRoomOwner', false);
-      await dispatch('refreshAssistantAvailability');
-      commit('ui/setScreen', 'lobby');
+      try {
+        const initialState = await apiService.getRoomState(resolvedRoomId);
+        syncRoomState(initialState, { state: context.state, getters: context.getters, commit });
+      } catch (_e) {
+        commit('ui/setScreen', 'lobby');
+      }
+      commit('setRoomId', resolvedRoomId);
+      dispatch('refreshAssistantAvailability');
     },
 
     /**
      * Explicitly recover a previously saved room session (e.g. after mobile Safari killed the tab).
      */
-    async rejoinSavedRoom({ commit, dispatch }, session) {
+    async rejoinSavedRoom(context, session) {
+      const { commit, dispatch } = context;
       if (!session || !session.roomId || !session.token || !session.userId) return;
       apiService.adoptSession(session);
       commit('setPlayerId', session.userId);
       const res = await apiService.joinRoom(session.roomId);
       const resolvedRoomId = (res && res.room_id) || session.roomId;
       apiService.saveRoomSession(resolvedRoomId);
-      commit('setRoomId', resolvedRoomId);
       commit('setInviteToken', (res && res.invite_token) || '');
       commit('setIsRoomOwner', false);
-      await dispatch('refreshAssistantAvailability');
-      commit('ui/setScreen', 'lobby');
+      try {
+        const initialState = await apiService.getRoomState(resolvedRoomId);
+        syncRoomState(initialState, { state: context.state, getters: context.getters, commit });
+      } catch (_e) {
+        commit('ui/setScreen', 'lobby');
+      }
+      commit('setRoomId', resolvedRoomId);
+      dispatch('refreshAssistantAvailability');
     },
 
     async refreshAssistantAvailability({ commit }) {

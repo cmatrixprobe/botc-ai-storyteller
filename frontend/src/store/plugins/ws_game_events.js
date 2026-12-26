@@ -10,6 +10,7 @@ import i18n from "../../i18n";
 import { syncRoomState } from "./ws_state_sync";
 
 let _dmRefreshTimer = null;
+let _voteCloseTimer = null;
 function scheduleDMRefresh(store) {
   if (!store.state.isDM || !store.state.roomId) return;
   clearTimeout(_dmRefreshTimer);
@@ -439,6 +440,8 @@ function addPhaseTimeline(phase, store) {
 }
 
 function handleNominationCreated(d, store) {
+  clearTimeout(_voteCloseTimer);
+  _voteCloseTimer = null;
   const nominatorSeat = parseInt(d.nominator_seat, 10) || 0;
   const nomineeSeat = parseInt(d.nominee_seat, 10) || 0;
   const alivePlayers = store.state.players.players.filter(p => p.isAlive);
@@ -499,9 +502,12 @@ function handleNominationResolved(d, store) {
   store.commit('vote/setVotePending', false);
   store.commit('vote/setResult', result);
 
-  // Auto-close VoteOverlay after 3 seconds
-  setTimeout(() => {
-    store.commit('vote/endVote');
+  // Auto-close VoteOverlay after 3 seconds (only if no newer nomination started meanwhile)
+  clearTimeout(_voteCloseTimer);
+  _voteCloseTimer = setTimeout(() => {
+    if (store.state.vote.subPhase === 'resolved') {
+      store.commit('vote/endVote');
+    }
   }, 3000);
 
   const yesCount = parseInt(d.votes_for, 10) || parseInt(d.yes_votes, 10) || store.state.vote.currentYesCount;

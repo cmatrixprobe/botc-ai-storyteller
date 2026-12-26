@@ -285,13 +285,12 @@ export default {
   left: 0;
   right: 0;
   bottom: calc(56px + env(safe-area-inset-bottom, 0px)); // above bottom nav on mobile
-  max-height: calc(100dvh - 110px);
+  max-height: calc(100% - 110px - env(safe-area-inset-top, 0px));
   overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  background: rgba(0, 0, 0, 0.92);
+  background: rgba(0, 0, 0, 0.94);
   border-top: 2px solid rgba($demon, 0.5);
   padding: 14px 18px;
-  z-index: 110;
+  z-index: 140;
   backdrop-filter: blur(10px);
 
   @media screen and (min-width: 1200px) {
