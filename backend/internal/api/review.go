@@ -576,6 +576,16 @@ func capturePhaseSnapshot(
 			roleType = string(r.Type)
 		}
 		isDrunk := p.TrueRole == "drunk"
+		isPoisoned := p.IsPoisoned
+		if state.Edition == string(game.EditionSectsAndViolet) {
+			// Sects & Violets keeps some malfunction state dynamically (No Dashii neighbours,
+			// Vigormortis-poisoned, Snake-Charmed ex-Demon, Sweetheart/Philosopher drunk), so the
+			// static IsPoisoned flag alone under-reports poison in the post-game review.
+			if snvPoisoned, snvDrunk := engine.SnVMalfunctionStatus(state, uid); snvPoisoned || snvDrunk {
+				isPoisoned = isPoisoned || snvPoisoned
+				isDrunk = isDrunk || snvDrunk
+			}
+		}
 		isDemon := uid == state.DemonID
 		isRedHerring := uid == state.RedHerringID
 		butlerMasterSeat := 0
@@ -597,7 +607,7 @@ func capturePhaseSnapshot(
 				Kind: "drunk",
 			})
 		}
-		if p.IsPoisoned {
+		if isPoisoned {
 			reminders = append(reminders, ReviewReminder{Text: "中毒", Kind: "poison"})
 		}
 		if p.IsProtected {
@@ -649,7 +659,7 @@ func capturePhaseSnapshot(
 			RoleType:        roleType,
 			Team:            p.Team,
 			Alive:           p.Alive,
-			IsPoisoned:      p.IsPoisoned,
+			IsPoisoned:      isPoisoned,
 			IsDrunk:         isDrunk,
 			IsProtected:     p.IsProtected,
 			IsDemon:         isDemon,

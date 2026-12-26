@@ -114,6 +114,33 @@ func isSnVMalfunctioning(state State, userID string) bool {
 	return false
 }
 
+// SnVMalfunctionStatus reports whether a player is currently malfunctioning in Sects & Violets
+// and of which kind, including dynamic sources (No Dashii neighbours, Vigormortis-poisoned,
+// Snake-Charmed ex-Demon). Used by post-game review so poison/drunk is not only the static flag.
+func SnVMalfunctionStatus(state State, userID string) (poisoned bool, drunk bool) {
+	if state.SnV != nil {
+		if state.SnV.SweetheartDrunkID == userID || state.SnV.PhilosopherDrunkID == userID {
+			return false, true
+		}
+	}
+	p, ok := state.Players[userID]
+	if !ok {
+		return false, false
+	}
+	if p.IsPoisoned {
+		return true, false
+	}
+	if state.SnV != nil {
+		if state.SnV.SnakeCharmedOldDemonID == userID || state.SnV.VigormortisPoisonedIDs[userID] {
+			return true, false
+		}
+	}
+	if p.TrueRole != "nodashii" && noDashiiPoisonedSet(state)[userID] {
+		return true, false
+	}
+	return false, false
+}
+
 // === SNV DAYTIME COMMANDS ===
 
 // handleSavantVisit lets Savant (or Philosopher-Savant) receive 2 private statements (1 true, 1 false; both false under Vortox).
@@ -947,7 +974,9 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 	// 8. Juggler (night 2): count how many Day 1 guesses were correct
 	if !isFirstNight && snv.JugglerUserID != "" && len(snv.JugglerGuesses) > 0 && !snv.JugglerScored {
 		snv.JugglerScored = true
-		if jp, exists := state.Players[snv.JugglerUserID]; exists && jp.Alive {
+		// BOTC rule: a dead Juggler still learns how many Day 1 guesses were correct,
+		// so do not gate this info on the Juggler being alive.
+		if _, exists := state.Players[snv.JugglerUserID]; exists {
 			correct := 0
 			for _, g := range snv.JugglerGuesses {
 				if tp, ok := state.Players[g.UserID]; ok && tp.TrueRole == g.RoleID {
