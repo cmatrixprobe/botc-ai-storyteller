@@ -219,9 +219,12 @@ func (s *State) reducePlayerLeft(event EventPayload) {
 func (s *State) reduceSeatClaimed(event EventPayload) {
 	if p, ok := s.Players[event.Actor]; ok {
 		if sn, snOk := event.Payload["seat_number"]; snOk {
-			if parsed, err := json.Number(sn).Int64(); err == nil {
+			if parsed, err := json.Number(sn).Int64(); err == nil && parsed > 0 {
 				p.SeatNumber = int(parsed)
 				s.Players[event.Actor] = p
+				sort.SliceStable(s.SeatOrder, func(i, j int) bool {
+					return s.Players[s.SeatOrder[i]].SeatNumber < s.Players[s.SeatOrder[j]].SeatNumber
+				})
 			}
 		}
 	}

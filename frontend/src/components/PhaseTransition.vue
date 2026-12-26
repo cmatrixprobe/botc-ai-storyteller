@@ -25,11 +25,18 @@ export default {
     return {
       showing: false,
       currentPhase: '',
+      pendingPhase: '',
       dismissTimer: null
     };
   },
   computed: {
+    ...mapState(["isDM", "seatIndex"]),
     ...mapState("game", ["phase", "dayCount"]),
+    ...mapState("night", { nightStep: "step" }),
+    isNightCardBlocking() {
+      if (this.isDM || this.seatIndex < 1) return false;
+      return ['role_reveal', 'team_reveal', 'woken', 'result'].includes(this.nightStep);
+    },
     phaseClass() {
       if (['night', 'first_night'].includes(this.currentPhase)) return 'night';
       if (this.currentPhase === 'day') return 'day';
@@ -53,8 +60,26 @@ export default {
   },
   watch: {
     phase(newPhase, oldPhase) {
-      if (newPhase && newPhase !== oldPhase && newPhase !== 'lobby') {
-        this.showTransition(newPhase);
+      if (!newPhase || newPhase === oldPhase || newPhase === 'lobby') return;
+      // Don't slam the black curtain on top of first-night role reveal
+      if (newPhase === 'first_night' && this.isNightCardBlocking) {
+        return;
+      }
+      // Defer Dawn / phase banner while the player is still reading Night Info / Role / Evil Team card
+      if (this.isNightCardBlocking) {
+        this.pendingPhase = newPhase;
+        return;
+      }
+      this.pendingPhase = '';
+      this.showTransition(newPhase);
+    },
+    isNightCardBlocking(blocking) {
+      if (!blocking && this.pendingPhase) {
+        const next = this.pendingPhase;
+        this.pendingPhase = '';
+        if (next === this.phase) {
+          this.showTransition(next);
+        }
       }
     }
   },
@@ -65,7 +90,7 @@ export default {
       this.showing = true;
       this.dismissTimer = setTimeout(() => {
         this.showing = false;
-      }, 2000);
+      }, 1500);
     },
     onTransitionEnd() {
       // Cleanup

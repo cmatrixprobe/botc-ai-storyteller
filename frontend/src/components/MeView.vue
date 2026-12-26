@@ -4,7 +4,7 @@
 <template>
   <div class="me-view">
     <!-- Privacy veil toggle bar (prevents shoulder-surfing during in-person/LAN games) -->
-    <div class="me-view__privacy-bar" v-if="myRole">
+    <div class="me-view__privacy-bar" v-if="hasMyRole">
       <span class="me-view__privacy-hint">{{ identityHidden ? '底牌已遮盖（防偷窥）' : '我的身份底牌' }}</span>
       <button
         type="button"
@@ -19,7 +19,7 @@
 
     <!-- Role card (covered when privacy veil is on) -->
     <div
-      v-if="myRole && identityHidden"
+      v-if="hasMyRole && identityHidden"
       class="me-view__veil"
       @click="identityHidden = false"
     >
@@ -29,7 +29,7 @@
 
     <template v-else>
       <!-- Role card -->
-      <div class="me-view__role-card" v-if="myRole">
+      <div class="me-view__role-card" v-if="hasMyRole">
         <div class="me-view__role-header" :class="'team-' + myRole.team">
           <img
             v-if="roleIcon"
@@ -39,7 +39,7 @@
           />
           <div class="me-view__role-info">
             <h3 class="me-view__role-name">{{ roleDisplayName }}</h3>
-            <span class="me-view__role-team">{{ $t('teams.' + myRole.team) }}</span>
+            <span class="me-view__role-team" v-if="myRole.team">{{ $t('teams.' + myRole.team) }}</span>
           </div>
         </div>
         <div class="me-view__ability">
@@ -48,9 +48,11 @@
         </div>
       </div>
 
-      <!-- No role yet -->
+      <!-- No role yet / Spectator / DM hint -->
       <div class="me-view__no-role" v-else>
-        <p>{{ $t('me.noRole') }}</p>
+        <p v-if="isDM">当前为真人说书人（上帝视角，无玩家身份底牌）</p>
+        <p v-else-if="seatIndex < 1">当前为观战模式（未入座，无身份底牌）。如果你原本在这局有座位，请退出后用原设备点首页「恢复房间」或重新扫码回到原座位。</p>
+        <p v-else>{{ $t('me.noRole') }}</p>
       </div>
 
       <!-- Evil Teammates (visible throughout the game for Demon & Minions) -->
@@ -128,10 +130,14 @@ export default {
     };
   },
   computed: {
+    ...mapState(["isDM", "seatIndex"]),
     ...mapState("players", ["myRole", "bluffs", "players"]),
     ...mapState("night", ["teamRecognition"]),
     ...mapState("game", ["dayCount"]),
     ...mapState("ui", ["notes"]),
+    hasMyRole() {
+      return !!(this.myRole && this.myRole.roleId);
+    },
     quickPhaseChips() {
       const d = Math.max(1, this.dayCount || 1);
       return [`N${d}`, `D${d}`, '双跳', '已查好', '疑毒/醉'];

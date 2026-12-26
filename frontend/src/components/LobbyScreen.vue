@@ -390,7 +390,7 @@ export default {
       this.$store.commit("sendCommand", { type: "leave_dm", data: {} });
     },
     seatDown(seatIndex) {
-      if (this.isDM || this.isSeated) return;
+      if (this.isDM || seatIndex === this.seatIndex) return;
       this.$store.dispatch("seatDown", seatIndex);
     },
     confirmLeaveSeat() {

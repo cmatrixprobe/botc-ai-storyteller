@@ -256,13 +256,19 @@ export default new Vuex.Store({
       await dispatch('ensureAuth', inviteToken ? { roomId: code, inviteToken } : null);
       const res = await apiService.joinRoom(code);
       const resolvedRoomId = (res && res.room_id) || code;
-      apiService.saveRoomSession(resolvedRoomId);
       commit('setInviteToken', (res && res.invite_token) || inviteToken || '');
       commit('setIsRoomOwner', false);
       try {
         const initialState = await apiService.getRoomState(resolvedRoomId);
+        // Only persist room session when in lobby or actually seated/DM, so spectating never overwrites a seated token
+        const isSeatedOrLobby = !initialState || initialState.phase === 'lobby' ||
+          !!(initialState.players && initialState.players[apiService.userId]);
+        if (isSeatedOrLobby) {
+          apiService.saveRoomSession(resolvedRoomId);
+        }
         syncRoomState(initialState, { state: context.state, getters: context.getters, commit });
       } catch (_e) {
+        apiService.saveRoomSession(resolvedRoomId);
         commit('ui/setScreen', 'lobby');
       }
       commit('setRoomId', resolvedRoomId);
@@ -302,12 +308,10 @@ export default new Vuex.Store({
     },
 
     /**
-     * Claim a seat in the lobby.
+     * Claim or directly switch to an empty seat in the lobby.
      * Backend command: "claim_seat" with { seat_number: "N" }
      */
     seatDown({ commit }, seatIndex) {
-      commit('setSeatIndex', seatIndex);
-      commit('players/markMe', seatIndex);
       commit('sendCommand', {
         type: 'claim_seat',
         data: { seat_number: String(seatIndex) }

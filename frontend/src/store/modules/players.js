@@ -68,7 +68,11 @@ const mutations = {
     }
   },
   setMyRole(state, role) {
-    const reminders = Array.isArray(role && role.reminders) ? [...role.reminders] : [];
+    if (!role || !role.roleId) {
+      state.myRole = null;
+      return;
+    }
+    const reminders = Array.isArray(role.reminders) ? [...role.reminders] : [];
     state.myRole = {
       isPoisoned: false,
       ...role,

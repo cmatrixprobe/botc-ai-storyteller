@@ -440,3 +440,37 @@ func TestAudit_RematchClearsAllEditionStates(t *testing.T) {
 		t.Fatalf("reset_room did not cleanly reset player state: %+v", st.Players["u1"])
 	}
 }
+
+// 11. Lobby direct seat switching updates SeatOrder and rejects occupied seats
+func TestAudit_LobbyDirectSeatSwitch(t *testing.T) {
+	st := NewState("audit-seat-switch")
+	st.Phase = PhaseLobby
+	st.MaxPlayers = 7
+	st.Players["u1"] = Player{UserID: "u1", Name: "P1", SeatNumber: 1, Alive: true}
+	st.Players["u2"] = Player{UserID: "u2", Name: "P2", SeatNumber: 6, Alive: true}
+	st.SeatOrder = []string{"u1", "u2"}
+
+	// u2 cannot steal u1's occupied seat 1
+	if _, _, err := HandleCommand(st, makeCmd("audit-seat-switch", "u2", "claim_seat", map[string]string{"seat_number": "1"})); err == nil {
+		t.Fatal("expected claiming occupied seat 1 to fail")
+	}
+
+	// u2 switches directly from seat 6 -> seat 2
+	evs, _, err := HandleCommand(st, makeCmd("audit-seat-switch", "u2", "claim_seat", map[string]string{"seat_number": "2"}))
+	if err != nil {
+		t.Fatalf("direct seat switch failed: %v", err)
+	}
+	applyEventsToState(&st, evs)
+	if st.Players["u2"].SeatNumber != 2 {
+		t.Fatalf("expected u2 at seat 2, got %d", st.Players["u2"].SeatNumber)
+	}
+	// u1 switches from seat 1 -> seat 5 -> SeatOrder must reorder to [u2(2), u1(5)]
+	evs2, _, err := HandleCommand(st, makeCmd("audit-seat-switch", "u1", "claim_seat", map[string]string{"seat_number": "5"}))
+	if err != nil {
+		t.Fatalf("u1 seat switch failed: %v", err)
+	}
+	applyEventsToState(&st, evs2)
+	if len(st.SeatOrder) != 2 || st.SeatOrder[0] != "u2" || st.SeatOrder[1] != "u1" {
+		t.Fatalf("expected SeatOrder re-sorted to [u2, u1], got %+v", st.SeatOrder)
+	}
+}

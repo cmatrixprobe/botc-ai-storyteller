@@ -190,15 +190,16 @@ class ApiService {
   }
 
   /**
-   * When a freshly opened tab (e.g. mobile Safari killed background tab) opens an active
-   * room link, check if this device already holds a seat in that in-progress game and
-   * automatically restore the original token/userId.
-   * Leaves lobby multi-tab testing unaffected (in lobby, a fresh tab gets a new identity).
+   * When a freshly opened tab (e.g. mobile Safari/PWA killed background tab) opens an active
+   * room link OR taps an active room on HomeScreen, check if this device already holds a seat
+   * in that in-progress game and automatically restore the original token/userId (even if
+   * App.vue already created a fresh anonymous session on startup).
+   * Leaves lobby multi-tab testing unaffected (in lobby, a fresh tab keeps its new identity).
    */
   async tryRestoreInGameSession(roomId) {
-    if (this._token) return false;
     const saved = this.getSavedRoomSession(roomId);
     if (!saved) return false;
+    if (this._token && this._userId === saved.userId) return true;
     try {
       const resp = await fetch(`${API_BASE}/v1/rooms/${encodeURIComponent(saved.roomId)}/state`, {
         headers: {

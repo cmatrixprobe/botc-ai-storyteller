@@ -137,14 +137,7 @@ function syncOwnRole(playersMap, store) {
       reminders: Array.isArray(meData.reminders) ? meData.reminders : []
     });
   } else if (!meData || !meData.role) {
-    store.commit('players/setMyRole', {
-      roleId: '',
-      roleName: '',
-      team: '',
-      ability: '',
-      isPoisoned: false,
-      reminders: []
-    });
+    store.commit('players/setMyRole', null);
     store.commit('players/setBluffs', []);
   }
 }

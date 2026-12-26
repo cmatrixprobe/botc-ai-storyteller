@@ -191,9 +191,7 @@ export function processGameEvent(pe, store) {
       store.commit('night/clearNightInfoHistory');
       store.commit('night/clearGrimoireHistory');
       store.commit('vote/endVote');
-      store.commit('players/setMyRole', {
-        roleId: '', roleName: '', team: '', ability: '', isPoisoned: false, reminders: []
-      });
+      store.commit('players/setMyRole', null);
       store.commit('players/setBluffs', []);
       store.commit('setPendingRuling', null);
       store.commit('setCustomRoles', []);
@@ -401,11 +399,15 @@ function handlePlayerLeft(pe, d, store) {
 function handleSeatClaimed(pe, d, store) {
   const seatNum = parseInt(d.seat_number, 10) || 0;
   const actorId = pe.actor_user_id || '';
-  if (!actorId) return;
+  if (!actorId || seatNum < 1) return;
   const oldEntry = store.state.players.players.find(p => p.id === actorId);
+  const keptName = (oldEntry && oldEntry.name) || '';
   if (oldEntry && oldEntry.seatIndex !== seatNum) store.commit('players/removePlayer', oldEntry.seatIndex);
-  store.commit('players/seatPlayer', { id: actorId, seatIndex: seatNum });
-  if (actorId === apiService.userId) store.commit('setSeatIndex', seatNum);
+  store.commit('players/seatPlayer', { id: actorId, seatIndex: seatNum, name: keptName });
+  if (actorId === apiService.userId) {
+    store.commit('setSeatIndex', seatNum);
+    store.commit('players/markMe', seatNum);
+  }
 }
 
 function handleRoleAssigned(d, store) {
@@ -454,7 +456,13 @@ function handlePhaseDay(d, store) {
 
   const nightDeaths = parseNightDeaths(d);
   const announcement = buildMorningAnnouncement(nightDeaths);
-  soundService.speak(`第${newDayCount}天天亮了。${announcement}`);
+  const speechText = `第${newDayCount}天天亮了。${announcement}`;
+  if (store._pendingNightReset) {
+    // Player is still reading their night info / role reveal card — speak dawn after they click Confirm
+    store._pendingMorningSpeech = speechText;
+  } else {
+    soundService.speak(speechText);
+  }
   store.commit('chat/addPublicMessage', {
     seatIndex: -1,
     text: announcement,

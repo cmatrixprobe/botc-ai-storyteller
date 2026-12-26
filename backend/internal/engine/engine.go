@@ -308,6 +308,13 @@ func handleClaimSeat(state State, cmd types.CommandEnvelope) ([]types.Event, *ty
 	if state.Phase != PhaseLobby {
 		return nil, nil, fmt.Errorf("cannot claim seat after game started")
 	}
+	p, exists := state.Players[cmd.ActorUserID]
+	if !exists {
+		return nil, nil, fmt.Errorf("player not in room")
+	}
+	if p.IsDM {
+		return nil, nil, fmt.Errorf("Storyteller cannot sit in a player seat")
+	}
 
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
@@ -315,6 +322,22 @@ func handleClaimSeat(state State, cmd types.CommandEnvelope) ([]types.Event, *ty
 	seatNum := payload["seat_number"]
 	if seatNum == "" {
 		return nil, nil, fmt.Errorf("seat_number required")
+	}
+	parsed, err := json.Number(seatNum).Int64()
+	if err != nil || parsed < 1 {
+		return nil, nil, fmt.Errorf("invalid seat_number")
+	}
+	maxSeats := state.MaxPlayers
+	if maxSeats < 5 {
+		maxSeats = 15
+	}
+	if int(parsed) > maxSeats {
+		return nil, nil, fmt.Errorf("seat_number exceeds room capacity (%d)", maxSeats)
+	}
+	for uid, other := range state.Players {
+		if !other.IsDM && other.SeatNumber == int(parsed) && uid != cmd.ActorUserID {
+			return nil, nil, fmt.Errorf("seat %d is already occupied", parsed)
+		}
 	}
 
 	return []types.Event{newEvent(cmd, "seat.claimed", map[string]string{"seat_number": seatNum})}, acceptedResult(cmd.CommandID), nil

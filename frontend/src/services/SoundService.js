@@ -17,6 +17,9 @@ class SoundService {
     this.ttsEnabled = true;
     this.ttsRate = 1.0;
     this._preloaded = false;
+    this._ttsUnlocked = false;
+    this._activeUtterance = null;
+    this._speakTimer = null;
   }
 
   preload() {
@@ -37,7 +40,49 @@ class SoundService {
       }
     }
 
+    this._installIOSAudioUnlock();
     this._preloaded = true;
+  }
+
+  /**
+   * iOS Safari / standalone PWA blocks Web Audio & speechSynthesis from async WebSocket
+   * callbacks until unlocked inside a user tap, and re-suspends when returning from background.
+   */
+  _installIOSAudioUnlock() {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const unlock = () => {
+      try {
+        if (this._audioCtx && this._audioCtx.state === "suspended") {
+          this._audioCtx.resume().catch(() => {});
+        }
+      } catch (_e) { /* ignore */ }
+      if (!this._ttsUnlocked && window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined") {
+        try {
+          const synth = window.speechSynthesis;
+          if (synth.paused) synth.resume();
+          const primer = new SpeechSynthesisUtterance(" ");
+          primer.lang = "zh-CN";
+          primer.volume = 0;
+          primer.rate = 2;
+          synth.speak(primer);
+          this._ttsUnlocked = true;
+        } catch (_e) { /* ignore */ }
+      }
+    };
+    ["touchstart", "pointerdown", "click"].forEach(evt => {
+      window.addEventListener(evt, unlock, { passive: true });
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        // Re-arm gesture unlock after iOS background suspension
+        this._ttsUnlocked = false;
+        try {
+          if (window.speechSynthesis && window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
+        } catch (_e) { /* ignore */ }
+      }
+    });
   }
 
   play(name) {
@@ -116,6 +161,9 @@ class SoundService {
   }
 
   stopSpeaking() {
+    clearTimeout(this._speakTimer);
+    this._speakTimer = null;
+    this._activeUtterance = null;
     try {
       if (typeof window !== "undefined" && window.speechSynthesis) {
         window.speechSynthesis.cancel();
@@ -125,6 +173,10 @@ class SoundService {
 
   /**
    * AI Storyteller Chinese TTS narration via Web Speech API (zero backend cost).
+   * Hardened for iOS 16–18 Safari / standalone PWA:
+   * - Delays speak() 80ms after cancel() so WebKit's async cancel IPC doesn't swallow the new utterance
+   * - Retains strong reference to active utterance to prevent Safari GC cutoff
+   * - Prefers local zh-CN voices & resumes paused speech daemon
    */
   speak(text) {
     if (this.muted || !this.ttsEnabled || !text) return;
@@ -133,16 +185,45 @@ class SoundService {
         return;
       }
       const synth = window.speechSynthesis;
-      synth.cancel();
-      const utter = new SpeechSynthesisUtterance(String(text));
-      utter.lang = "zh-CN";
-      utter.rate = this.ttsRate || 1.0;
-      utter.volume = Math.min(1, Math.max(0.2, this.volume * 1.4));
-      const voices = synth.getVoices ? synth.getVoices() : [];
-      const zhVoice = voices.find(v => v.lang && v.lang.toLowerCase().startsWith("zh-cn"))
-        || voices.find(v => v.lang && v.lang.toLowerCase().startsWith("zh"));
-      if (zhVoice) utter.voice = zhVoice;
-      synth.speak(utter);
+      clearTimeout(this._speakTimer);
+
+      const needCancel = synth.speaking || synth.pending || synth.paused;
+      if (needCancel) {
+        synth.cancel();
+      }
+
+      const doSpeak = () => {
+        try {
+          if (synth.paused) synth.resume();
+          const utter = new SpeechSynthesisUtterance(String(text));
+          utter.lang = "zh-CN";
+          utter.rate = this.ttsRate || 1.0;
+          utter.volume = Math.min(1, Math.max(0.3, this.volume * 1.6));
+          const voices = synth.getVoices ? synth.getVoices() : [];
+          const zhVoices = voices.filter(v => v && v.lang && v.lang.toLowerCase().startsWith("zh"));
+          const preferred = zhVoices.find(v => v.lang.toLowerCase().startsWith("zh-cn") && v.localService)
+            || zhVoices.find(v => v.lang.toLowerCase().startsWith("zh-cn"))
+            || zhVoices.find(v => v.localService)
+            || zhVoices[0];
+          if (preferred) utter.voice = preferred;
+          // Hold strong ref until utterance ends to prevent iOS Safari GC interruption
+          this._activeUtterance = utter;
+          utter.onend = () => {
+            if (this._activeUtterance === utter) this._activeUtterance = null;
+          };
+          utter.onerror = () => {
+            if (this._activeUtterance === utter) this._activeUtterance = null;
+          };
+          synth.speak(utter);
+          if (synth.paused) synth.resume();
+        } catch (_e) { /* ignore speech errors */ }
+      };
+
+      if (needCancel) {
+        this._speakTimer = setTimeout(doSpeak, 80);
+      } else {
+        doSpeak();
+      }
     } catch (_e) { /* ignore autoplay/speech errors */ }
   }
 }

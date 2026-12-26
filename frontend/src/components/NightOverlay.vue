@@ -173,6 +173,7 @@
 
 <script>
 import { mapState, mapGetters } from "vuex";
+import soundService from "../services/SoundService";
 
 export default {
   name: "NightOverlay",
@@ -306,6 +307,10 @@ export default {
       if (this.$store._pendingNightReset && !this.$store.state.night.pendingPrompt) {
         this.$store._pendingNightReset = false;
         this.$store.commit("night/reset");
+        if (this.$store._pendingMorningSpeech) {
+          soundService.speak(this.$store._pendingMorningSpeech);
+          this.$store._pendingMorningSpeech = "";
+        }
         return;
       }
       this.$store.commit("night/setStep", "sleeping");
@@ -325,6 +330,10 @@ export default {
       if (this.$store._pendingNightReset || !isNightPhase) {
         this.$store._pendingNightReset = false;
         this.$store.commit("night/reset");
+        if (this.$store._pendingMorningSpeech) {
+          soundService.speak(this.$store._pendingMorningSpeech);
+          this.$store._pendingMorningSpeech = "";
+        }
         return;
       }
       this.$store.commit("night/closePanel");
@@ -335,6 +344,10 @@ export default {
       if (this.$store._pendingNightReset) {
         this.$store._pendingNightReset = false;
         this.$store.commit("night/reset");
+        if (this.$store._pendingMorningSpeech) {
+          soundService.speak(this.$store._pendingMorningSpeech);
+          this.$store._pendingMorningSpeech = "";
+        }
       }
     },
     requestHostSkipNight() {
