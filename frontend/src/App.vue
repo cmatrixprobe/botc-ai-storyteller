@@ -190,6 +190,27 @@ body {
 
 @import "media";
 
+/* 移动端防缩放：双击底部导航/输入框都不应触发页面缩放 */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+* {
+  /* manipulation 允许滚动和双指缩放，但禁用双击放大 */
+  touch-action: manipulation;
+}
+
+@media (max-width: 768px) {
+  input,
+  textarea,
+  select,
+  button {
+    /* iOS Safari 在输入控件字号 < 16px 时会自动放大页面 */
+    font-size: 16px;
+  }
+}
+
 * {
   box-sizing: border-box;
   position: relative;

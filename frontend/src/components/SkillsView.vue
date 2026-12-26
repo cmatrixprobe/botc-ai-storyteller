@@ -18,8 +18,11 @@
 
       <!-- Sects & Violets daytime skills: Savant, Artist, Juggler, Klutz -->
       <template v-else-if="isSectsAndViolets">
+        <p class="skills-view__hint" v-if="!canSavant && !canArtist && !canJuggler && !canKlutz">
+          你的角色（{{ myRoleNameCN }}）没有白天主动技能，请按说书人给你的夜晚提示行动。
+        </p>
         <!-- 1. Savant -->
-        <div class="skills-view__bmr-block">
+        <div class="skills-view__bmr-block" v-if="canSavant">
           <p class="skills-view__hint">
             <strong>博学者拜访说书人（每天一次）</strong>：仅博学者（或获得该能力的哲学家）可私下获取 2 条陈述（1真1假；涡流在场时全假）。
           </p>
@@ -33,7 +36,7 @@
         </div>
 
         <!-- 2. Artist -->
-        <div class="skills-view__bmr-block" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+        <div class="skills-view__bmr-block" v-if="canArtist" style=" margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
           <p class="skills-view__hint">
             <strong>艺术家提问（每局一次）</strong>：向 AI 说书人私下提出任意一个是非问题，AI 对照魔典立刻回答「是 / 否」。
           </p>
@@ -54,7 +57,7 @@
         </div>
 
         <!-- 3. Juggler -->
-        <div class="skills-view__bmr-block" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+        <div class="skills-view__bmr-block" v-if="canJuggler" style=" margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
           <p class="skills-view__hint">
             <strong>杂耍艺人公开猜测（首日最多 5 人）</strong>：添加「座位 + 猜测角色」后公开宣布，真杂耍艺人今晚得知猜对几个。
           </p>
@@ -86,7 +89,7 @@
         </div>
 
         <!-- 4. Klutz -->
-        <div class="skills-view__bmr-block" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
+        <div class="skills-view__bmr-block" v-if="canKlutz" style=" margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
           <p class="skills-view__hint">
             <strong>呆瓜死后指认</strong>：死亡后公开选 1 名存活玩家（若真呆瓜选到邪恶玩家则善良立即失败）。
           </p>
@@ -194,15 +197,24 @@
 
         <p class="skills-view__error" v-if="errorMessage">{{ errorMessage }}</p>
       </template>
+
+      <!-- 我的信息记录：夜里与白天技能获得的信息汇总，避免忘记 -->
+      <div class="skills-view__infolog">
+        <p class="skills-view__hint"><strong>我的信息记录（本局）</strong></p>
+        <NightInfoLog />
+        <p class="skills-view__subhint" v-if="!hasNightInfo">还没有收到过任何信息。</p>
+      </div>
     </div>
   </div>
 </template>
 
 <script>
 import { mapState } from "vuex";
+import NightInfoLog from "./NightInfoLog.vue";
 
 export default {
   name: "SkillsView",
+  components: { NightInfoLog },
   data() {
     return {
       showTargetPicker: false,
@@ -217,6 +229,40 @@ export default {
   },
   computed: {
     ...mapState(["edition"]),
+    ...mapState("night", ["nightInfoHistory", "grimoireHistory"]),
+    myRoleId() {
+      return (this.myRole && this.myRole.roleId) || "";
+    },
+    myAbilityRole() {
+      const r = this.myRole || {};
+      return (
+        r.abilityRole ||
+        r.ability_role ||
+        r.philosopherAbilityRole ||
+        r.philosopher_ability_role ||
+        ""
+      );
+    },
+    myRoleNameCN() {
+      return this.myRoleId ? this.roleLabelCN(this.myRoleId) : "观众";
+    },
+    canSavant() {
+      return this.myRoleId === "savant" || this.myAbilityRole === "savant";
+    },
+    canArtist() {
+      return this.myRoleId === "artist" || this.myAbilityRole === "artist";
+    },
+    canJuggler() {
+      return this.myRoleId === "juggler" || this.myAbilityRole === "juggler";
+    },
+    canKlutz() {
+      return this.myRoleId === "klutz" || this.myAbilityRole === "klutz";
+    },
+    hasNightInfo() {
+      const info = (this.nightInfoHistory || []).filter(e => e && e.infoType !== "grimoire");
+      const grim = this.grimoireHistory || [];
+      return info.length > 0 || grim.length > 0;
+    },
     ...mapState("players", ["myRole", "players"]),
     ...mapState("game", ["phase"]),
     isTroubleBrewing() {
