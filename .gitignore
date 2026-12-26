@@ -50,6 +50,8 @@ android/.gradle/
 android/build/
 android/app/build/
 dist-apk/
+frontend/public/download/*.apk
+frontend/public/download/version.json
 backend/*.py
 backend/*.json
 backend/tools/

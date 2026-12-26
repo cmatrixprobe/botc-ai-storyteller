@@ -55,20 +55,22 @@
           </p>
         </div>
 
-        <!-- Android APK native shell download -->
+        <!-- Android APK native shell download (hosted directly on your NAS!) -->
         <div class="inst-card" v-if="!isIOS">
-          <div class="inst-card__title">Android 原生安装包（.apk）</div>
+          <div class="inst-card__title">
+            Android 原生安装包（.apk）
+            <span v-if="apkVersion" class="inst-ver">v{{ apkVersion }}</span>
+          </div>
           <p class="inst-card__text">
-            支持后台防熄屏、原生 WebRTC 语音麦克风放行、自动检测新版 APK 与自定义服务器地址；游戏界面实时加载 NAS，升级服务端无需重装！
+            由你的 NAS 本地高速直连提供下载（不走 GitHub），支持屏幕常亮防熄屏、原生 WebRTC 语音放行、应用内自动检测更新；玩法与剧本随 NAS 自动热更新无需重装！
           </p>
           <a
             class="button inst-action-btn"
             :href="apkDownloadUrl"
-            target="_blank"
-            rel="noopener noreferrer"
+            download="botc-ai-storyteller.apk"
           >
             <font-awesome-icon icon="download" />
-            下载最新 Android APK
+            {{ apkVersion ? `从 NAS 高速下载 APK (v${apkVersion})` : '从 NAS 高速下载最新 Android APK' }}
           </a>
         </div>
       </div>
@@ -77,7 +79,7 @@
 </template>
 
 <script>
-const APK_RELEASE_URL = "https://github.com/cmatrixprobe/botc-ai-storyteller/releases/latest/download/botc-ai-storyteller.apk";
+const LOCAL_APK_URL = "/download/botc-ai-storyteller.apk";
 
 export default {
   name: "InstallAppModal",
@@ -87,17 +89,28 @@ export default {
       isWechat: /MicroMessenger/i.test(ua),
       isIOS: /iPad|iPhone|iPod/i.test(ua) && !window.MSStream,
       hasNativePrompt: !!window.__botcInstallPrompt,
-      apkDownloadUrl: APK_RELEASE_URL
+      apkDownloadUrl: LOCAL_APK_URL,
+      apkVersion: ""
     };
   },
   mounted() {
     this._onReady = () => { this.hasNativePrompt = !!window.__botcInstallPrompt; };
     window.addEventListener("botc-install-ready", this._onReady);
+    this.loadApkVersion();
   },
   beforeDestroy() {
     if (this._onReady) window.removeEventListener("botc-install-ready", this._onReady);
   },
   methods: {
+    async loadApkVersion() {
+      try {
+        const res = await fetch("/download/version.json", { cache: "no-store" });
+        if (!res.ok) return;
+        const info = await res.json();
+        if (info && info.version) this.apkVersion = String(info.version);
+        if (info && info.apk_url) this.apkDownloadUrl = String(info.apk_url);
+      } catch (_e) { /* optional */ }
+    },
     async triggerPwaInstall() {
       const prompt = window.__botcInstallPrompt;
       if (!prompt) return;
@@ -172,8 +185,17 @@ export default {
   &.is-primary { border-color: rgba($townsfolk, 0.55); background: rgba($townsfolk, 0.1); }
   &.is-warn { border-color: rgba($fabled, 0.55); background: rgba($fabled, 0.1); }
 
-  &__title { font-size: 0.86rem; font-weight: 700; margin-bottom: 6px; }
+  &__title { font-size: 0.86rem; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
   &__text { margin: 0; font-size: 0.78rem; line-height: 1.6; opacity: 0.85; }
+}
+
+.inst-ver {
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba($fabled, 0.22);
+  color: $fabled;
 }
 
 .inst-action-btn {

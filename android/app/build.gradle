@@ -5,15 +5,17 @@ plugins {
 def appVersionCode = (project.findProperty("versionCode") ?: System.getenv("APP_VERSION_CODE") ?: "1").toInteger()
 def appVersionName = (project.findProperty("versionName") ?: System.getenv("APP_VERSION_NAME") ?: "1.0.0").toString()
 def defaultServerUrl = (project.findProperty("serverUrl") ?: System.getenv("DEFAULT_SERVER_URL") ?: "https://nas.liushenghan.com:8443").toString()
+def ksPath = System.getenv("KEYSTORE_FILE")
+def hasReleaseKeystore = ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()
 
 android {
     namespace 'com.botc.aistoryteller'
-    compileSdk 34
+    compileSdk 35
 
     defaultConfig {
         applicationId "com.botc.aistoryteller"
         minSdk 24
-        targetSdk 34
+        targetSdk 35
         versionCode appVersionCode
         versionName appVersionName
 
@@ -25,10 +27,14 @@ android {
         buildConfig true
     }
 
-    signingConfigs {
-        release {
-            def ksPath = System.getenv("KEYSTORE_FILE")
-            if (ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()) {
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    if (hasReleaseKeystore) {
+        signingConfigs {
+            release {
                 storeFile file(ksPath)
                 storePassword System.getenv("KEYSTORE_PASSWORD") ?: "botc-release"
                 keyAlias System.getenv("KEY_ALIAS") ?: "botc"
@@ -41,11 +47,7 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            if (signingConfigs.release.storeFile != null) {
-                signingConfig signingConfigs.release
-            } else {
-                signingConfig signingConfigs.debug
-            }
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
         }
     }
 

@@ -257,6 +257,11 @@ public class MainActivity extends AppCompatActivity {
 
     private void checkAppUpdate(boolean showLatestToast) {
         ioPool.execute(() -> {
+            // 1. Primary: check NAS self-hosted /download/version.json (fast, direct in China, zero GitHub dependency)
+            if (tryCheckNasUpdate(showLatestToast)) {
+                return;
+            }
+            // 2. Fallback: GitHub Releases API
             HttpURLConnection conn = null;
             try {
                 URL url = new URL("https://api.github.com/repos/" + BuildConfig.GITHUB_REPO + "/releases/latest");
@@ -309,6 +314,50 @@ public class MainActivity extends AppCompatActivity {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    private boolean tryCheckNasUpdate(boolean showLatestToast) {
+        HttpURLConnection conn = null;
+        try {
+            String base = trimTrailingSlash(getServerUrl());
+            URL url = new URL(base + "/download/version.json");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            if (conn.getResponseCode() != 200) {
+                return false;
+            }
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+            JSONObject info = new JSONObject(sb.toString());
+            String remoteVer = normalizeVersion(info.optString("version", ""));
+            int remoteCode = info.optInt("version_code", 0);
+            String apkPath = info.optString("apk_url", "/download/botc-ai-storyteller.apk");
+            String apkUrl = apkPath.startsWith("http://") || apkPath.startsWith("https://")
+                    ? apkPath
+                    : base + (apkPath.startsWith("/") ? apkPath : "/" + apkPath);
+            String notes = info.optString("notes", "").trim();
+
+            boolean newer = (remoteCode > BuildConfig.VERSION_CODE)
+                    || isNewerVersion(remoteVer, normalizeVersion(BuildConfig.VERSION_NAME));
+            if (newer) {
+                final String finalVer = remoteVer;
+                final String finalUrl = apkUrl;
+                final String finalNotes = notes;
+                mainHandler.post(() -> showUpdateDialog(finalVer, finalNotes, finalUrl));
+            } else if (showLatestToast) {
+                mainHandler.post(() -> Toast.makeText(this, "当前已是最新版本 (v" + BuildConfig.VERSION_NAME + ")", Toast.LENGTH_SHORT).show());
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private void showUpdateDialog(String remoteVer, String notes, String apkUrl) {

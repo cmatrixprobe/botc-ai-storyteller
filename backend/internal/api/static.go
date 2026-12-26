@@ -113,9 +113,13 @@ func (s *Server) mountStaticSPA(r *chi.Mux) {
 
 		if relPath != "" {
 			if info, statErr := os.Stat(fullPath); statErr == nil && !info.IsDir() {
-				// Long-lived cache for hashed build assets (js/css/img/fonts), no-cache for SW / manifest / index.html
-				if cleanPath == "/sw.js" || cleanPath == "/static/manifest.json" {
+				// Long-lived cache for hashed build assets; no-cache for SW / manifest / NAS-hosted APK updates
+				if cleanPath == "/sw.js" || cleanPath == "/static/manifest.json" || strings.HasPrefix(cleanPath, "/download/") {
 					w.Header().Set("Cache-Control", "no-cache")
+					if strings.HasSuffix(cleanPath, ".apk") {
+						w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+						w.Header().Set("Content-Disposition", `attachment; filename="botc-ai-storyteller.apk"`)
+					}
 				} else if strings.HasPrefix(cleanPath, "/js/") || strings.HasPrefix(cleanPath, "/css/") ||
 					strings.HasPrefix(cleanPath, "/img/") || strings.HasPrefix(cleanPath, "/fonts/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

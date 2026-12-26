@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
@@ -33,13 +33,100 @@ jobs:
       - name: Run Go tests
         run: go test ./...
 
-  build-and-push:
-    name: Build Multi-Arch Image (amd64 + arm64)
-    needs: test-backend
+  build-android-apk:
+    name: Build Signed Android APK (for NAS Hosting)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Ensure Android SDK 35 & Accept Licenses
+        run: |
+          SDK_MGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MGR" ]; then
+            yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+            "$SDK_MGR" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          fi
+
+      - name: Prepare Release Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          K_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          K_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/botc-release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/botc-release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${K_ALIAS:-botc}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${K_PASS:-$KS_PASS}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore "$RUNNER_TEMP/botc-release.jks" \
+              -alias botc \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass botc-release -keypass botc-release \
+              -dname "CN=BOTC AI Storyteller, O=BOTC, C=CN"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/botc-release.jks" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=botc-release" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=botc" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=botc-release" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Signed Release APK & Version Manifest
+        working-directory: android
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
+          DEFAULT_SERVER_URL: https://nas.liushenghan.com:8443
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace
+          mkdir -p ../dist-download
+          cp app/build/outputs/apk/release/app-release.apk ../dist-download/botc-ai-storyteller.apk
+          cat > ../dist-download/version.json <<EOF
+          {
+            "version": "${APP_VERSION_NAME}",
+            "version_code": ${APP_VERSION_CODE},
+            "apk_url": "/download/botc-ai-storyteller.apk",
+            "notes": "内置 WebRTC 实时语音房、小黑屋私聊、三大剧本与 AI/真人双说书人（NAS 本地直连自动更新）"
+          }
+          EOF
+          ls -lh ../dist-download/
+
+      - name: Upload NAS Download Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nas-android-download
+          path: dist-download/
+
+  build-and-push:
+    name: Build Multi-Arch NAS Image (with Local APK)
+    needs: [test-backend, build-android-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Embed Built Android APK into NAS Static Assets (/download/)
+        uses: actions/download-artifact@v4
+        with:
+          name: nas-android-download
+          path: frontend/public/download
+
+      - name: Verify Embedded APK Files
+        run: ls -lh frontend/public/download/
 
       - name: Set up QEMU (for arm64 NAS build)
         uses: docker/setup-qemu-action@v3
