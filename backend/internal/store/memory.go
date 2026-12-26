@@ -25,6 +25,9 @@ type memBackend struct {
 	events       map[string][]StoredEvent         // roomID -> ordered events
 	dedup        map[dedupKey]DedupRecord
 	snapshots    map[string][]Snapshot // roomID -> ordered snapshots
+	// persistDir, when non-empty, enables disk mirroring of this in-memory backend
+	// (see memory_disk.go) so active rooms survive a process restart.
+	persistDir string
 }
 
 func newMemBackend() *memBackend {
@@ -48,6 +51,7 @@ func (m *memBackend) createUser(u User) error {
 	}
 	m.usersByID[u.ID] = u
 	m.usersByEmail[u.Email] = u
+	m.persistMetaLocked()
 	return nil
 }
 
@@ -80,6 +84,7 @@ func (m *memBackend) createRoom(r Room) error {
 	if _, ok := m.sequences[r.ID]; !ok {
 		m.sequences[r.ID] = 1
 	}
+	m.persistMetaLocked()
 	return nil
 }
 
@@ -133,6 +138,7 @@ func (m *memBackend) addRoomMember(rm RoomMember) error {
 		m.members[rm.RoomID] = make(map[string]RoomMember)
 	}
 	m.members[rm.RoomID][rm.UserID] = rm
+	m.persistMetaLocked()
 	return nil
 }
 
@@ -239,6 +245,10 @@ func (m *memBackend) appendEvents(roomID string, events []StoredEvent, dedup *De
 	}
 	if snap != nil {
 		m.snapshots[roomID] = append(m.snapshots[roomID], *snap)
+	}
+	m.persistEventsLocked(roomID, events, snap)
+	if dedup != nil {
+		m.persistMetaLocked()
 	}
 	return nil
 }

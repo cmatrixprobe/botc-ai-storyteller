@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -69,8 +70,24 @@ func main() {
 
 	var st *store.Store
 	if cfg.DBDSN == "" || cfg.DBDSN == "memory" {
-		st = store.NewMemory()
-		logger.Info("using in-memory store (zero-dependency LAN/local mode)")
+		// Mirror the in-memory store to DATA_DIR/store so an in-progress game
+		// survives a container restart (event log + snapshots are replayed on load).
+		if cfg.DataDir != "" {
+			storeDir := filepath.Join(cfg.DataDir, "store")
+			var initErr error
+			st, initErr = store.NewMemoryWithDisk(storeDir)
+			if initErr != nil {
+				logger.Warn("cannot init disk mirror, falling back to pure memory",
+					zap.String("dir", storeDir), zap.Error(initErr))
+				st = nil
+			} else {
+				logger.Info("using in-memory store mirrored to disk", zap.String("dir", storeDir))
+			}
+		}
+		if st == nil {
+			st = store.NewMemory()
+			logger.Info("using in-memory store (zero-dependency LAN/local mode)")
+		}
 	} else {
 		db, err := store.ConnectMySQL(cfg.DBDSN)
 		if err != nil {
