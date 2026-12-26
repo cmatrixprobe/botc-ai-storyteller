@@ -3,6 +3,7 @@ package engine
 
 import (
 	"encoding/json"
+	"sort"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
@@ -143,6 +144,167 @@ func distributeNightInfoAuto(state State, cmd types.CommandEnvelope, judge game.
 			}
 		}
 		out = append(out, ev)
+	}
+	return out
+}
+
+// resolveMixedExecutionAndDusk handles dusk execution & win checks for cross-edition mixed boards
+// combining TB + BMR + SnV roles cleanly regardless of room.Edition.
+func resolveMixedExecutionAndDusk(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, bool) {
+	_, hasBMR, hasSnV := detectPresentEditions(state)
+	var events []types.Event
+
+	if hasBMR {
+		bmrEvs, ended := resolveBMRExecutionAndDusk(state, cmd, judge)
+		events = append(events, bmrEvs...)
+		if ended {
+			return events, true
+		}
+		applyEventsToState(&state, bmrEvs)
+		if hasSnV {
+			// Apply SnV-specific dusk rules (Vortox no-exec Evil win, EvilTwin, Sweetheart, Barber)
+			// without re-executing OnTheBlock (already resolved by BMR above).
+			snvCopy := state.Copy()
+			snvCopy.OnTheBlock = nil
+			snvEvs, snvEnded := resolveSnVExecutionAndDusk(snvCopy, cmd)
+			events = append(events, snvEvs...)
+			if snvEnded {
+				return events, true
+			}
+		}
+		return events, false
+	}
+
+	if hasSnV {
+		return resolveSnVExecutionAndDusk(state, cmd)
+	}
+
+	return nil, false
+}
+
+// buildMixedNightOrder builds the unified night wake queue across all 72 TB/BMR/SnV roles,
+// honoring BMR (Zombuul fake-dead, Po 3-kill charge, Godfather/Professor/Courtier/Assassin)
+// and SnV (Vigormortis dead-kept Minions, Philosopher gained ability, Seamstress/Juggler/Sage).
+func buildMixedNightOrder(state State, firstNight bool) []NightAction {
+	bmr := state.BMR
+	if bmr == nil {
+		bmr = &BMRState{}
+	}
+	snv := state.SnV
+	if snv == nil {
+		snv = &SnVState{}
+	}
+
+	hasDeadPlayer := false
+	for _, p := range state.Players {
+		if !p.IsDM && !p.Alive {
+			hasDeadPlayer = true
+			break
+		}
+	}
+
+	type entry struct {
+		uid        string
+		roleID     string
+		order      int
+		seat       int
+		actionType game.ActionType
+	}
+	var list []entry
+
+	for uid, p := range state.Players {
+		if p.IsDM {
+			continue
+		}
+		canWake := p.Alive ||
+			(p.TrueRole == "zombuul" && bmr.ZombuulFakeDead) ||
+			snv.VigormortisKeptMinions[uid]
+		if !canWake {
+			continue
+		}
+
+		effectiveRoleID := p.TrueRole
+		if (p.TrueRole == "drunk" || p.TrueRole == "lunatic") && p.Role != "" {
+			effectiveRoleID = p.Role
+		}
+		if p.TrueRole == "philosopher" && snv.PhilosopherUsed && snv.PhilosopherAbilityRole != "" {
+			effectiveRoleID = snv.PhilosopherAbilityRole
+		}
+
+		// Per-role skip guards matching BMR & SnV native builders
+		if effectiveRoleID == "courtier" && bmr.CourtierUsed {
+			continue
+		}
+		if effectiveRoleID == "professor" && (bmr.ProfessorUsed || firstNight || !hasDeadPlayer) {
+			continue
+		}
+		if effectiveRoleID == "assassin" && (bmr.AssassinUsed || firstNight) {
+			continue
+		}
+		if effectiveRoleID == "godfather" && !firstNight && !bmr.OutsiderExecutedToday {
+			continue
+		}
+		if effectiveRoleID == "zombuul" && !firstNight && bmr.DiedToday {
+			continue
+		}
+		if effectiveRoleID == "seamstress" && snv.SeamstressUsed {
+			continue
+		}
+		if effectiveRoleID == "philosopher" && snv.PhilosopherUsed {
+			continue
+		}
+		if effectiveRoleID == "juggler" && (firstNight || len(snv.JugglerGuesses) == 0 || snv.JugglerScored) {
+			continue
+		}
+		if effectiveRoleID == "sage" || effectiveRoleID == "ravenkeeper" {
+			continue
+		}
+
+		role := game.GetRoleByID(effectiveRoleID)
+		if role == nil {
+			continue
+		}
+		order := role.OtherNightOrder
+		actType := role.NightActionType
+		if firstNight {
+			order = role.FirstNightOrder
+			actType = role.FirstNightActionType
+		}
+		if effectiveRoleID == "po" && !firstNight && bmr.PoCharged {
+			actType = game.ActionSelectThree
+		}
+		if order <= 0 || actType == "" || actType == game.ActionNoAction {
+			continue
+		}
+
+		list = append(list, entry{
+			uid:        uid,
+			roleID:     effectiveRoleID,
+			order:      order,
+			seat:       p.SeatNumber,
+			actionType: actType,
+		})
+	}
+
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].order != list[j].order {
+			return list[i].order < list[j].order
+		}
+		if list[i].seat != list[j].seat {
+			return list[i].seat < list[j].seat
+		}
+		return list[i].uid < list[j].uid
+	})
+
+	out := make([]NightAction, 0, len(list))
+	for _, e := range list {
+		out = append(out, NightAction{
+			UserID:     e.uid,
+			RoleID:     e.roleID,
+			Order:      e.order,
+			ActionType: string(e.actionType),
+			Completed:  e.actionType == game.ActionInfo,
+		})
 	}
 	return out
 }

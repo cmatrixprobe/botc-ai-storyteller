@@ -1200,6 +1200,26 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 			return nil, nil, fmt.Errorf("can only advance to night from day phase (current: %s)", state.Phase)
 		}
 
+		if isMixedEditionBoard(state) {
+			duskEvents, ended := resolveMixedExecutionAndDusk(state, cmd, judge)
+			events = append(events, duskEvents...)
+			if ended {
+				return events, acceptedResult(cmd.CommandID), nil
+			}
+			applyEventsToState(&state, duskEvents)
+
+			nightStart := []types.Event{
+				newEvent(cmd, "poison.cleared", nil),
+				newEvent(cmd, "phase.night", nil),
+			}
+			events = append(events, nightStart...)
+			applyEventsToState(&state, nightStart)
+
+			queuedOtherNight := buildMixedNightOrder(state, false)
+			events = append(events, emitQueuedNightOrAutoDawn(state, cmd, judge, queuedOtherNight)...)
+			break
+		}
+
 		if state.Edition == string(game.EditionBadMoonRising) {
 			duskEvents, ended := resolveBMRExecutionAndDusk(state, cmd, judge)
 			events = append(events, duskEvents...)
