@@ -316,6 +316,21 @@ func (h *HistoryStore) RecordFromState(roomID string, endSeq int64, st engine.St
 	return &cp, true, err
 }
 
+// FindLatestByRoomID returns the most recent persisted MatchRecord for roomID, if any.
+func (h *HistoryStore) FindLatestByRoomID(roomID string) (MatchRecord, bool) {
+	if h == nil || roomID == "" {
+		return MatchRecord{}, false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, m := range h.matches {
+		if m.RoomID == roomID {
+			return m, true
+		}
+	}
+	return MatchRecord{}, false
+}
+
 // Query computes leaderboard, server summary, and filtered matches.
 func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsResponse {
 	nickFilter := strings.TrimSpace(nickname)

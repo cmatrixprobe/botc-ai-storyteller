@@ -1196,6 +1196,10 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 		events = append(events, finalizeNightFromCompletionsWithJudge(state, cmd, timeoutEvents, judge)...)
 
 	case "night":
+		if state.Phase != PhaseDay && state.Phase != PhaseNomination {
+			return nil, nil, fmt.Errorf("can only advance to night from day phase (current: %s)", state.Phase)
+		}
+
 		if state.Edition == string(game.EditionBadMoonRising) {
 			duskEvents, ended := resolveBMRExecutionAndDusk(state, cmd, judge)
 			events = append(events, duskEvents...)
@@ -1204,19 +1208,15 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 			}
 			applyEventsToState(&state, duskEvents)
 
-			events = append(events, newEvent(cmd, "poison.cleared", nil))
-			events = append(events, newEvent(cmd, "phase.night", nil))
+			nightStart := []types.Event{
+				newEvent(cmd, "poison.cleared", nil),
+				newEvent(cmd, "phase.night", nil),
+			}
+			events = append(events, nightStart...)
+			applyEventsToState(&state, nightStart)
 
 			queuedOtherNight := buildBMRNightOrder(state, false)
-			for _, action := range queuedOtherNight {
-				events = append(events, newEvent(cmd, "night.action.queued", map[string]string{
-					"user_id":     action.UserID,
-					"role_id":     action.RoleID,
-					"order":       fmt.Sprintf("%d", action.Order),
-					"action_type": action.ActionType,
-				}))
-			}
-			events = append(events, buildFirstPrompt(cmd, queuedOtherNight)...)
+			events = append(events, emitQueuedNightOrAutoDawn(state, cmd, judge, queuedOtherNight)...)
 			break
 		}
 
@@ -1228,19 +1228,15 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 			}
 			applyEventsToState(&state, duskEvents)
 
-			events = append(events, newEvent(cmd, "poison.cleared", nil))
-			events = append(events, newEvent(cmd, "phase.night", nil))
+			nightStart := []types.Event{
+				newEvent(cmd, "poison.cleared", nil),
+				newEvent(cmd, "phase.night", nil),
+			}
+			events = append(events, nightStart...)
+			applyEventsToState(&state, nightStart)
 
 			queuedOtherNight := buildSnVNightOrder(state, false)
-			for _, action := range queuedOtherNight {
-				events = append(events, newEvent(cmd, "night.action.queued", map[string]string{
-					"user_id":     action.UserID,
-					"role_id":     action.RoleID,
-					"order":       fmt.Sprintf("%d", action.Order),
-					"action_type": action.ActionType,
-				}))
-			}
-			events = append(events, buildFirstPrompt(cmd, queuedOtherNight)...)
+			events = append(events, emitQueuedNightOrAutoDawn(state, cmd, judge, queuedOtherNight)...)
 			break
 		}
 
@@ -1268,11 +1264,14 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 		}
 
 		// Clear poison at dusk (official rule: poisoned "tonight and tomorrow day")
-		events = append(events, newEvent(cmd, "poison.cleared", nil))
-		events = append(events, newEvent(cmd, "phase.night", nil))
+		nightStart := []types.Event{
+			newEvent(cmd, "poison.cleared", nil),
+			newEvent(cmd, "phase.night", nil),
+		}
+		events = append(events, nightStart...)
+		applyEventsToState(&state, nightStart)
 
 		// FIX-4: Generate night.action.queued events for nights 2+
-		// Build assignments from current state for night order generation
 		assignments := make(map[string]game.Assignment)
 		for uid, p := range state.Players {
 			if p.Alive && !p.IsDM {
@@ -1286,21 +1285,8 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 		}
 		allRoles := game.GetAllRoles()
 		nightActions := game.GenerateNightOrder(allRoles, assignments, false)
-		for _, action := range nightActions {
-			actionType := ""
-			if r := game.GetRoleByID(action.RoleID); r != nil {
-				actionType = string(r.NightActionType)
-			}
-			events = append(events, newEvent(cmd, "night.action.queued", map[string]string{
-				"user_id":     action.UserID,
-				"role_id":     action.RoleID,
-				"order":       fmt.Sprintf("%d", action.Order),
-				"action_type": actionType,
-			}))
-		}
-		// Prompt first actionable player for nights 2+
 		queuedOtherNight := buildEngineNightActions(nightActions, false)
-		events = append(events, buildFirstPrompt(cmd, queuedOtherNight)...)
+		events = append(events, emitQueuedNightOrAutoDawn(state, cmd, judge, queuedOtherNight)...)
 
 	case "nomination":
 
@@ -1317,6 +1303,47 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 	events = append(events, winEvents...)
 
 	return events, acceptedResult(cmd.CommandID), nil
+}
+
+// emitQueuedNightOrAutoDawn emits night.action.queued events and wakes the first actionable player.
+// If NO uncompleted night actions exist (e.g. SnV Evil Twin endgame after Demon execution, or BMR
+// Mastermind extra night with no waking roles), immediately resolves the empty night and dawns to Day
+// so the room never stalls in PhaseNight.
+func emitQueuedNightOrAutoDawn(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge, queued []NightAction) []types.Event {
+	events := make([]types.Event, 0, len(queued)+4)
+	for _, action := range queued {
+		events = append(events, newEvent(cmd, "night.action.queued", map[string]string{
+			"user_id":     action.UserID,
+			"role_id":     action.RoleID,
+			"order":       fmt.Sprintf("%d", action.Order),
+			"action_type": action.ActionType,
+		}))
+	}
+	prompts := buildFirstPrompt(cmd, queued)
+	if len(prompts) > 0 {
+		events = append(events, prompts...)
+		return events
+	}
+
+	working := state.Copy()
+	applyEventsToState(&working, events)
+	if hasHumanDM(working) {
+		events = append(events, buildNightRulingPendingEvent(working, cmd, judge))
+		return events
+	}
+
+	resolveEvents := resolveNightAuto(working, cmd, judge)
+	events = append(events, resolveEvents...)
+
+	resolvedState := working.Copy()
+	applyResolveEffects(&resolvedState, resolveEvents)
+
+	infoEvents := distributeNightInfoAuto(resolvedState, cmd, judge)
+	events = append(events, infoEvents...)
+
+	events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(resolvedState, resolveEvents)))
+	events = append(events, checkWinCondition(resolvedState, cmd)...)
+	return events
 }
 
 func handleWriteEvent(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {

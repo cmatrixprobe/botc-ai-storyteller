@@ -13,6 +13,7 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/projection"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/stats"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/store"
 )
 
@@ -190,7 +191,11 @@ func (s *Server) fetchReview(w http.ResponseWriter, r *http.Request) {
 
 // fetchStatsReview allows anyone authorized for /v1/stats/history (valid passcode or JWT)
 // to re-open the full God-view Grimoire review of any ALREADY-ENDED room persisted on disk.
-// Strictly blocks in-progress rooms (403) so hidden roles can never leak mid-game.
+// - Strictly blocks rooms that have NEVER finished a match (403) so live roles cannot leak.
+// - If a room finished a match and later clicked "Rematch" (room.reset), serves the latest
+//   completed game segment up to its game.ended event (never leaking the live rematch).
+// - If the raw event log was cleaned/missing (legacy matches), synthesizes a clean Grimoire
+//   summary report from match_history.json so old matches can still be viewed & poster-exported.
 func (s *Server) fetchStatsReview(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeStatsRequest(r) {
 		http.Error(w, "访问口令错误或未填写", http.StatusForbidden)
@@ -199,12 +204,21 @@ func (s *Server) fetchStatsReview(w http.ResponseWriter, r *http.Request) {
 	roomID := chi.URLParam(r, "room_id")
 	events, err := s.store.LoadEventsUpTo(r.Context(), roomID, 0)
 	if err != nil || len(events) == 0 {
+		if s.history != nil {
+			if rec, ok := s.history.FindLatestByRoomID(roomID); ok {
+				report := buildReviewFromMatchRecord(rec)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(report)
+				return
+			}
+		}
 		http.Error(w, "该对局的完整事件记录已清理或不存在", http.StatusNotFound)
 		return
 	}
 
 	finalState := engine.NewState(roomID)
-	for _, e := range events {
+	lastEndedIdx := -1
+	for i, e := range events {
 		var payload map[string]string
 		_ = json.Unmarshal([]byte(e.PayloadJSON), &payload)
 		finalState.Reduce(engine.EventPayload{
@@ -213,15 +227,90 @@ func (s *Server) fetchStatsReview(w http.ResponseWriter, r *http.Request) {
 			Actor:   e.ActorUserID,
 			Payload: payload,
 		})
-	}
-	if finalState.Phase != engine.PhaseEnded {
-		http.Error(w, "该房间尚未结束，暂不可查看上帝视角复盘", http.StatusForbidden)
-		return
+		if e.EventType == "game.ended" {
+			lastEndedIdx = i
+		}
 	}
 
-	report := buildReviewReport(roomID, events)
+	reviewEvents := events
+	if finalState.Phase != engine.PhaseEnded {
+		if lastEndedIdx >= 0 {
+			// Room finished a match earlier and was later reset for rematch; safely review that finished match!
+			reviewEvents = events[:lastEndedIdx+1]
+		} else {
+			http.Error(w, "该房间尚未结束，暂不可查看上帝视角复盘", http.StatusForbidden)
+			return
+		}
+	}
+
+	report := buildReviewReport(roomID, reviewEvents)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(report)
+}
+
+func buildReviewFromMatchRecord(rec stats.MatchRecord) ReviewReport {
+	players := make([]ReviewPlayerSnapshot, 0, len(rec.Players))
+	finalDemonID := ""
+	for _, p := range rec.Players {
+		if p.IsDM {
+			continue
+		}
+		roleType := "townsfolk"
+		isDemon := false
+		if r := game.GetRoleByID(p.TrueRole); r != nil {
+			roleType = string(r.Type)
+			isDemon = r.Type == game.RoleDemon
+		}
+		if isDemon {
+			finalDemonID = p.UserID
+		}
+		perceived := p.PerceivedRole
+		if perceived == "" {
+			perceived = p.TrueRole
+		}
+		players = append(players, ReviewPlayerSnapshot{
+			UserID:        p.UserID,
+			SeatNumber:    p.SeatNumber,
+			Name:          p.Nickname,
+			TrueRole:      p.TrueRole,
+			PerceivedRole: perceived,
+			RoleType:      roleType,
+			Team:          p.Team,
+			Alive:         p.Alive,
+			IsDrunk:       p.TrueRole == "drunk",
+			IsDemon:       isDemon,
+			StReminders:   []ReviewReminder{},
+		})
+	}
+	sort.Slice(players, func(i, j int) bool {
+		return players[i].SeatNumber < players[j].SeatNumber
+	})
+	return ReviewReport{
+		RoomID:       rec.RoomID,
+		Edition:      rec.Edition,
+		Winner:       rec.Winner,
+		WinReason:    rec.WinReason,
+		Recap:        "（该历史对局的完整分夜事件流已过期，以下为历史战绩档案还原的终局魔典，仍支持生成战报长图。）",
+		BluffRoles:   []string{},
+		FinalDemonID: finalDemonID,
+		Snapshots: []ReviewPhaseSnapshot{
+			{
+				ID:         "final",
+				Label:      "终局魔典",
+				Phase:      "ended",
+				NightCount: rec.NightCount,
+				DayCount:   rec.DayCount,
+				Summary:    rec.WinReason,
+				DemonID:    finalDemonID,
+				BluffRoles: []string{},
+				Players:    players,
+			},
+		},
+		NightLogs:   []ReviewNightLog{},
+		VoteHistory: []ReviewVoteRecord{},
+		SlayerShots: []ReviewSlayerShot{},
+		AIDecisions: []engine.AIDecisionEntry{},
+	}
 }
 
 func buildReviewReport(roomID string, events []store.StoredEvent) ReviewReport {

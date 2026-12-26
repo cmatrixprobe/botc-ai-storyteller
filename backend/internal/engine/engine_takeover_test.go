@@ -75,3 +75,55 @@ func TestMixedEditionBoardDetection(t *testing.T) {
 		t.Fatal("TB + SnV board should be detected as mixed")
 	}
 }
+
+func TestAdvancePhaseNightRejectsDoubleCallDuringNight(t *testing.T) {
+	st := NewState("night-guard")
+	st.Phase = PhaseNight
+	st.OwnerID = "owner-1"
+	st.Players["owner-1"] = Player{UserID: "owner-1", SeatNumber: 1, Alive: true}
+
+	_, _, err := HandleCommand(st, types.CommandEnvelope{
+		CommandID:   "c-dbl",
+		RoomID:      "night-guard",
+		Type:        "advance_phase",
+		ActorUserID: "owner-1",
+		Payload:     json.RawMessage(`{"phase":"night"}`),
+	})
+	if err == nil {
+		t.Fatal("expected advance_phase(night) during PhaseNight to be rejected")
+	}
+}
+
+func TestSnVEmptyNightAutoAdvancesToDay(t *testing.T) {
+	// Reproduce R8 Evil Twin endgame: Fang Gu is executed on Day 3 while Evil Twin + Good Twin
+	// remain alive, leaving ZERO roles with an other-night action. Night must auto-dawn to Day!
+	st := NewState("snv-empty-night")
+	st.Edition = "snv"
+	st.Phase = PhaseDay
+	st.DayCount = 3
+	st.NightCount = 3
+	st.OwnerID = "u1"
+	st.Players["u1"] = Player{UserID: "u1", Name: "GoodTwin", SeatNumber: 1, Role: "artist", TrueRole: "artist", Team: "good", Alive: true}
+	st.Players["u2"] = Player{UserID: "u2", Name: "EvilTwin", SeatNumber: 2, Role: "eviltwin", TrueRole: "eviltwin", Team: "evil", Alive: true}
+	st.Players["u3"] = Player{UserID: "u3", Name: "Savant", SeatNumber: 3, Role: "savant", TrueRole: "savant", Team: "good", Alive: true}
+	st.Players["u4"] = Player{UserID: "u4", Name: "FangGu", SeatNumber: 4, Role: "fanggu", TrueRole: "fanggu", Team: "evil", Alive: true}
+	st.SeatOrder = []string{"u1", "u2", "u3", "u4"}
+	st.DemonID = "u4"
+	st.OnTheBlock = &OnTheBlockInfo{UserID: "u4", SeatNumber: 4, VotesFor: 3}
+	st.SnV = &SnVState{GoodTwinID: "u1", EvilTwinID: "u2"}
+
+	evs, _, err := HandleCommand(st, types.CommandEnvelope{
+		CommandID:   "c-dusk",
+		RoomID:      "snv-empty-night",
+		Type:        "advance_phase",
+		ActorUserID: "u1",
+		Payload:     json.RawMessage(`{"phase":"night"}`),
+	})
+	if err != nil {
+		t.Fatalf("advance_phase failed: %v", err)
+	}
+	applyEventsToState(&st, evs)
+	if st.Phase != PhaseDay || st.DayCount != 4 {
+		t.Fatalf("expected empty SnV night to auto-dawn to Day 4, got phase=%s day=%d", st.Phase, st.DayCount)
+	}
+}
