@@ -87,12 +87,32 @@ func (m *Manager) AddBots(ctx context.Context, req AddBotsRequest, dispatcher Co
 		existingPlayers = provider.GetState().Players
 	}
 
-	for i := 0; i < req.Count; i++ {
-		nameIdx := existing + i
-		name := BotNames[nameIdx%len(BotNames)]
-		if nameIdx >= len(BotNames) {
-			name = fmt.Sprintf("%s_%d", name, nameIdx/len(BotNames))
+	// Collect already-occupied display names so kicking/restarting never produces duplicate "Alice" bots
+	usedNames := make(map[string]bool, len(existingPlayers)+req.Count)
+	for _, p := range existingPlayers {
+		if p.Name != "" {
+			usedNames[p.Name] = true
 		}
+	}
+	pickUniqueBotName := func(fallbackIdx int) string {
+		for _, candidate := range BotNames {
+			if !usedNames[candidate] {
+				usedNames[candidate] = true
+				return candidate
+			}
+		}
+		for suffix := 2; suffix < 100; suffix++ {
+			candidate := fmt.Sprintf("%s_%d", BotNames[fallbackIdx%len(BotNames)], suffix)
+			if !usedNames[candidate] {
+				usedNames[candidate] = true
+				return candidate
+			}
+		}
+		return fmt.Sprintf("Bot_%d", fallbackIdx+1)
+	}
+
+	for i := 0; i < req.Count; i++ {
+		name := pickUniqueBotName(existing + i)
 
 		botID := fmt.Sprintf("bot-%s", uuid.NewString()[:8])
 		b := NewBot(BotConfig{

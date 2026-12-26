@@ -134,6 +134,21 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 		return nil, nil, fmt.Errorf("cannot join after game started")
 	}
 
+	// Enforce MaxPlayers seat capacity so seated count never exceeds room limit (e.g. 9/7)
+	maxPlayers := state.MaxPlayers
+	if maxPlayers <= 0 {
+		maxPlayers = 15
+	}
+	seatedCount := 0
+	for _, p := range state.Players {
+		if !p.IsDM {
+			seatedCount++
+		}
+	}
+	if seatedCount >= maxPlayers {
+		return nil, nil, fmt.Errorf("房间座位已满（%d/%d），请房主调大人数上限后再加入", seatedCount, maxPlayers)
+	}
+
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
 
@@ -317,6 +332,20 @@ func handleRoomSettings(state State, cmd types.CommandEnvelope) ([]types.Event, 
 		eventPayload["edition"] = string(edition)
 	}
 	if mp, ok := payload["max_players"]; ok {
+		if parsed, err := json.Number(mp).Int64(); err == nil {
+			seatedCount := 0
+			for _, p := range state.Players {
+				if !p.IsDM {
+					seatedCount++
+				}
+			}
+			if int(parsed) < 5 || int(parsed) > 15 {
+				return nil, nil, fmt.Errorf("人数上限需在 5~15 之间")
+			}
+			if int(parsed) < seatedCount {
+				return nil, nil, fmt.Errorf("当前已有 %d 人入座，请先踢出多余玩家再调小人数上限", seatedCount)
+			}
+		}
 		eventPayload["max_players"] = mp
 	}
 	if ds, ok := payload["discussion_duration_sec"]; ok {

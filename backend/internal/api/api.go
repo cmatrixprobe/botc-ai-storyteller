@@ -658,6 +658,31 @@ func (s *Server) addBots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Cap bots added to the actual remaining open seats so rapid double-clicks never exceed MaxPlayers
+	st := ra.GetState()
+	if st.Phase != engine.PhaseLobby {
+		http.Error(w, "游戏已开始，无法添加机器人", http.StatusBadRequest)
+		return
+	}
+	maxP := st.MaxPlayers
+	if maxP <= 0 {
+		maxP = 7
+	}
+	seated := 0
+	for _, p := range st.Players {
+		if !p.IsDM {
+			seated++
+		}
+	}
+	remaining := maxP - seated
+	if remaining <= 0 {
+		http.Error(w, "房间座位已满", http.StatusBadRequest)
+		return
+	}
+	if req.Count > remaining {
+		req.Count = remaining
+	}
+
 	botIDs, err := s.botMgr.AddBots(r.Context(), bot.AddBotsRequest{
 		RoomID:      roomID,
 		Count:       req.Count,

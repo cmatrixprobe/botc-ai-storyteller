@@ -94,8 +94,9 @@
             <span class="lobby-label">人数</span>
             <button
               class="lobby-counter-btn"
-              :disabled="seatCount <= 5"
+              :disabled="seatCount <= Math.max(5, playerCount)"
               @click="adjustSeatCount(-1)"
+              :title="seatCount <= playerCount ? '请先踢出多余玩家再调小人数上限' : ''"
             >−</button>
             <span class="lobby-counter-val">{{ seatCount }}</span>
             <button
@@ -400,7 +401,8 @@ export default {
     },
     adjustSeatCount(delta) {
       const newCount = this.seatCount + delta;
-      if (newCount < 5 || newCount > 15) return;
+      const minAllowed = Math.max(5, this.playerCount);
+      if (newCount < minAllowed || newCount > 15) return;
       this.$store.commit("setSeatCount", newCount);
       this.$store.dispatch("updateRoomSettings", { max_players: String(newCount) });
     },

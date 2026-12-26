@@ -5,18 +5,18 @@
 <template>
   <div class="player-grid">
     <div class="player-grid__header">
-      {{ $t('lobby.seatedPlayers', { count: seatedCount, total: seatCount }) }}
+      {{ $t('lobby.seatedPlayers', { count: seatedCount, total: displayTotal }) }}
     </div>
     <div class="player-grid__slots">
       <LobbyPlayerSlot
-        v-for="seat in seatCount"
+        v-for="seat in displayTotal"
         :key="seat"
         :seatIndex="seat"
         :playerName="seatPlayerName(seat)"
         :isOccupied="isSeatOccupied(seat)"
         :isMe="isSeatMe(seat)"
         :isOwner="isSeatOwner(seat)"
-        :canKick="isRoomOwner && isSeatOccupied(seat) && !isSeatMe(seat)"
+        :canKick="(isRoomOwner || isDM) && isSeatOccupied(seat) && !isSeatMe(seat)"
         @click="onSlotClick"
         @kick="onKickSeat"
       />
@@ -32,11 +32,18 @@ export default {
   name: "LobbyPlayerGrid",
   components: { LobbyPlayerSlot },
   computed: {
-    ...mapState(["seatCount", "seatIndex", "isRoomOwner"]),
+    ...mapState(["seatCount", "seatIndex", "isRoomOwner", "isDM"]),
     ...mapState("players", ["players"]),
     ...mapGetters("players", ["playerCount"]),
     seatedCount() {
       return this.playerCount;
+    },
+    displayTotal() {
+      let maxSeat = this.seatCount || 7;
+      (this.players || []).forEach(p => {
+        if (p && p.seatIndex > maxSeat) maxSeat = p.seatIndex;
+      });
+      return maxSeat;
     }
   },
   methods: {
