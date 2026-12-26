@@ -77,14 +77,6 @@
 
       <button
         class="button home-screen__btn"
-        @click="showQrScanner = true"
-      >
-        <font-awesome-icon icon="qrcode" />
-        扫码加入房间
-      </button>
-
-      <button
-        class="button home-screen__btn"
         @click="showStatsModal = true"
       >
         <font-awesome-icon icon="book-open" />
@@ -98,14 +90,6 @@
       >
         <font-awesome-icon icon="mobile-alt" />
         安装手机 App（自动更新）
-      </button>
-
-      <button
-        class="button home-screen__btn"
-        @click="openFeedback"
-      >
-        <font-awesome-icon icon="comment-dots" />
-        意见反馈 / 报 Bug
       </button>
     </div>
 
@@ -150,11 +134,12 @@
       @close="showInstallModal = false"
     />
 
-    <!-- Join Room Bottom Sheet -->
+    <!-- Join Room Bottom Sheet (room code + QR scan entry) -->
     <JoinRoomSheet
       v-if="showJoinSheet"
       @close="showJoinSheet = false"
       @join="joinRoom"
+      @scan-qr="openQrScanner"
     />
 
     <!-- In-App Camera / Gallery QR Scanner -->
@@ -326,12 +311,13 @@ export default {
         this.loading = false;
       }
     },
+    openQrScanner() {
+      this.showJoinSheet = false;
+      this.showQrScanner = true;
+    },
     onQrScanned(parsed) {
       this.showQrScanner = false;
       this.joinRoom(parsed);
-    },
-    openFeedback() {
-      this.$store.commit("ui/openModal", { modal: "feedback" });
     },
     joinInvitedRoom() {
       this.joinRoom({

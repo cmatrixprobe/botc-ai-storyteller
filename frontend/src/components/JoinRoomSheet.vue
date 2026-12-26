@@ -31,6 +31,19 @@
         >
           {{ $t('home.joinRoom') }}
         </button>
+
+        <div class="join-sheet__divider">
+          <span>或</span>
+        </div>
+
+        <button
+          type="button"
+          class="button join-sheet__scan"
+          @click="$emit('scan-qr')"
+        >
+          <font-awesome-icon icon="qrcode" />
+          扫码加入房间（支持相册识别）
+        </button>
       </div>
     </transition>
   </div>
@@ -64,14 +77,16 @@ export default {
     }
   },
   mounted() {
-    // Animate in
+    // Animate in; auto-focus only on desktop so mobile users can see both input and QR scan button
     this.$nextTick(() => {
       this.visible = true;
-      this.$nextTick(() => {
-        if (this.$refs.input) {
-          this.$refs.input.focus();
-        }
-      });
+      if (typeof window !== "undefined" && window.innerWidth > 768) {
+        this.$nextTick(() => {
+          if (this.$refs.input) {
+            this.$refs.input.focus();
+          }
+        });
+      }
     });
   }
 };
@@ -99,7 +114,7 @@ export default {
   background: rgba(20, 20, 30, 0.95);
   border-top-left-radius: 20px;
   border-top-right-radius: 20px;
-  padding: 16px 24px 40px;
+  padding: 16px 24px calc(32px + env(safe-area-inset-bottom, 0px));
   border-top: 2px solid rgba(255, 255, 255, 0.15);
 
   &__handle {
@@ -159,6 +174,33 @@ export default {
     width: 100%;
     font-size: 1rem;
     padding: 4px 0;
+  }
+
+  &__divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 14px 0;
+    font-size: 0.75rem;
+    opacity: 0.45;
+
+    &:before,
+    &:after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: rgba(255, 255, 255, 0.2);
+    }
+  }
+
+  &__scan {
+    width: 100%;
+    font-size: 0.92rem;
+    padding: 4px 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
   }
 }
 
