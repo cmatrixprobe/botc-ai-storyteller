@@ -26,7 +26,8 @@ const state = () => ({
     locale: 'zh',
     reducedMotion: false
   },
-  notes: '' // player general notes
+  notes: '', // player general notes
+  identityHidden: false // global privacy veil for both MeView & tabletop PlayerNode (Feedback #4)
 });
 
 const mutations = {
@@ -60,6 +61,12 @@ const mutations = {
   },
   setNotes(state, notes) {
     state.notes = notes;
+  },
+  setIdentityHidden(state, hidden) {
+    state.identityHidden = !!hidden;
+  },
+  toggleIdentityHidden(state) {
+    state.identityHidden = !state.identityHidden;
   },
   showToast(state, payload) {
     const msg = typeof payload === 'string' ? payload : (payload && payload.message) || '';

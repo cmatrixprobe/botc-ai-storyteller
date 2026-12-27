@@ -396,9 +396,12 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		s.sendError(reqID, "internal", "cannot rebuild room state")
 		return
 	}
-	// Paginate historical catch-up cleanly across >200 event games without ever blocking on dead clients
+	// Paginate historical catch-up cleanly across >200 event games without ever blocking on dead clients.
+	// When LastSeq == 0, scope chat/gameplay replay to the latest match (skip chat from games before the last room.reset/game.started).
 	afterSeq := payload.LastSeq
 	runningState := baseState
+	var replayBatches [][]store.StoredEvent
+	lastMatchBoundarySeq := int64(0)
 	for {
 		batch, err := s.store.LoadEventsAfter(ctx, payload.RoomID, afterSeq, wsHistoryBatch)
 		if err != nil {
@@ -408,8 +411,26 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		if len(batch) == 0 {
 			break
 		}
+		if payload.LastSeq == 0 {
+			for _, e := range batch {
+				if e.EventType == "room.reset" || e.EventType == "game.started" {
+					lastMatchBoundarySeq = e.Seq
+				}
+			}
+		}
+		replayBatches = append(replayBatches, batch)
+		afterSeq = batch[len(batch)-1].Seq
+		if len(batch) < wsHistoryBatch {
+			break
+		}
+	}
+	for _, batch := range replayBatches {
 		evList := storedEventsToEvents(batch)
 		for _, pe := range projection.ProjectEventStream(runningState, evList, s.userID) {
+			if lastMatchBoundarySeq > 0 && pe.Seq < lastMatchBoundarySeq &&
+				(pe.EventType == "public.chat" || pe.EventType == "whisper.sent" || pe.EventType == "evil_team.chat") {
+				continue
+			}
 			b, _ := json.Marshal(WSMessage{Type: "event", Payload: mustMarshal(pe)})
 			if !s.enqueue(b) {
 				return
@@ -425,10 +446,6 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 				Actor:   e.ActorUserID,
 				Payload: pl,
 			})
-			afterSeq = e.Seq
-		}
-		if len(batch) < wsHistoryBatch {
-			break
 		}
 	}
 	if !s.sendRaw(WSMessage{Type: "subscribed", RequestID: reqID, Payload: json.RawMessage(`{"status":"ok"}`)}) {

@@ -556,6 +556,10 @@ func GenerateNightOrder(roles []Role, assignments map[string]Assignment, firstNi
 		if (assignment.TrueRole == "drunk" || assignment.TrueRole == "lunatic" || assignment.TrueRole == "marionette") && assignment.PerceivedRole != "" {
 			effectiveRoleID = assignment.PerceivedRole
 		}
+		// 守鸦人 / 贤者属于「夜死触发」角色，绝不能在恶魔结算前被静态队列唤醒，统一由结算层二段唤醒触发。
+		if effectiveRoleID == "ravenkeeper" || effectiveRoleID == "sage" {
+			continue
+		}
 		role := GetRoleByID(effectiveRoleID)
 		if role == nil {
 			continue

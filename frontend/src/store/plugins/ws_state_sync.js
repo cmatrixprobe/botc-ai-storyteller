@@ -4,6 +4,7 @@
 // [OUT] store modules（通过 store.commit 更新状态）
 // [POS] 初次连接或重连后同步完整游戏状态
 import apiService from "../../services/ApiService";
+import i18n from "../../i18n";
 
 const _roomMaxSeq = {};
 
@@ -101,6 +102,20 @@ export function syncRoomState(state, store) {
   syncVoteState(state, store);
   syncOwnRole(state.players, store);
   syncEvilTeamInfo(state, store);
+
+  // Feedback #3: Restore NightOverlay when player reloads / reconnects via REST during first_night or night
+  // (e.g. WeChat / mobile refresh for passive roles like Undertaker on First Night).
+  const mySeat = store.state && store.state.seatIndex;
+  const nightStep = store.state && store.state.night && store.state.night.step;
+  if (!isMeDM && mySeat >= 1) {
+    if (state.phase === 'first_night' && nightStep === 'idle') {
+      store.commit('night/showRoleReveal');
+    } else if (state.phase === 'night' && nightStep === 'idle') {
+      store.commit('night/setStep', 'sleeping');
+    } else if ((state.phase === 'day' || state.phase === 'nomination' || state.phase === 'voting') && nightStep === 'sleeping') {
+      store.commit('night/reset');
+    }
+  }
 }
 
 function syncEvilTeamInfo(state, store) {
@@ -155,11 +170,17 @@ function syncOwnRole(playersMap, store) {
   const meData = playersMap[apiService.userId];
   if (meData && meData.role) {
     const roleData = store.getters.rolesByKey.get(meData.role);
+    const localRoleName = i18n.te('roles.' + meData.role)
+      ? i18n.t('roles.' + meData.role)
+      : (roleData ? roleData.name : meData.role);
+    const localAbility = i18n.te('roles.' + meData.role + '_ability')
+      ? i18n.t('roles.' + meData.role + '_ability')
+      : (roleData ? roleData.ability : '');
     store.commit('players/setMyRole', {
       roleId: meData.role,
-      roleName: roleData ? roleData.name : meData.role,
+      roleName: localRoleName,
       team: meData.team || '',
-      ability: roleData ? roleData.ability : '',
+      ability: localAbility,
       philosopherAbilityRole: meData.philosopher_ability_role || '',
       isPoisoned: false,
       reminders: Array.isArray(meData.reminders) ? meData.reminders : []

@@ -88,6 +88,14 @@
             <font-awesome-icon icon="bolt" />
             <span>{{ isTargetProxied ? '解除该玩家的 AI 临时托管' : '开启 AI 临时托管（暂离不卡局）' }}</span>
           </button>
+          <button
+            class="action-sheet__action manage"
+            v-if="canTransferOwner"
+            @click="confirmTransferOwner"
+          >
+            <font-awesome-icon icon="crown" />
+            <span>将房主转让给该玩家</span>
+          </button>
 
           <button
             class="action-sheet__action clear"
@@ -241,6 +249,9 @@ export default {
     canToggleTargetProxy() {
       return this.canManageRoom && this.targetPlayer && !this.isTargetBot && this.phase !== "lobby" && this.phase !== "ended";
     },
+    canTransferOwner() {
+      return !!(this.isRoomOwner && this.targetPlayer && !this.targetPlayer.isMe && !this.isTargetBot);
+    },
     canInviteCabin() {
       return !!(
         this.roomId &&
@@ -299,6 +310,21 @@ export default {
     },
     clearAnnotation() {
       this.$store.commit("annotations/clearAnnotation", this.targetSeatIndex);
+    },
+    confirmTransferOwner() {
+      if (!this.canTransferOwner) return;
+      const target = this.targetPlayer;
+      const label = target.name ? `${target.seatIndex}号 (${target.name})` : `${target.seatIndex}号玩家`;
+      this.close();
+      this.$store.commit("ui/openModal", {
+        modal: "confirm",
+        data: {
+          message: `确定要将房主权限转让给「${label}」吗？`,
+          onConfirm: () => {
+            this.$store.dispatch("transferOwner", target.id);
+          }
+        }
+      });
     },
     hasTag(tag) {
       return !!(this.annotation && Array.isArray(this.annotation.tags) && this.annotation.tags.includes(tag));

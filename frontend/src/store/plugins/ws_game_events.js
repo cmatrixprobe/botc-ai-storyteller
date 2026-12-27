@@ -60,6 +60,20 @@ export function processGameEvent(pe, store) {
     case 'player.left':
       handlePlayerLeft(pe, eventData, store);
       break;
+    case 'owner.changed': {
+      const newOwnerId = eventData.new_owner || '';
+      const newOwnerName = eventData.new_owner_name || '新房主';
+      if (newOwnerId) {
+        store.commit('setIsRoomOwner', newOwnerId === apiService.userId);
+        store.commit('ui/showToast', {
+          message: newOwnerId === apiService.userId
+            ? '你已成为新房主！'
+            : `房主已转让给 ${newOwnerName}`,
+          type: 'info'
+        });
+      }
+      break;
+    }
     case 'bot.taken_over': {
       const seatNum = parseInt(eventData.seat_number, 10) || 0;
       const targetName = eventData.target_name || `${seatNum}号玩家`;
@@ -190,6 +204,9 @@ export function processGameEvent(pe, store) {
       store.commit('night/setTeamRecognition', null);
       store.commit('night/clearNightInfoHistory');
       store.commit('night/clearGrimoireHistory');
+      store.commit('chat/reset');
+      store.commit('timeline/clear');
+      store.commit('annotations/clearAll');
       store.commit('vote/endVote');
       store.commit('players/setMyRole', null);
       store.commit('players/setBluffs', []);
@@ -229,6 +246,8 @@ export function processGameEvent(pe, store) {
       break;
     case 'game.started':
       store.commit('ui/setScreen', 'game');
+      store.commit('chat/reset');
+      store.commit('timeline/clear');
       store.commit('night/clearNightInfoHistory');
       store.commit('night/clearGrimoireHistory');
       _processedSeqs.clear();

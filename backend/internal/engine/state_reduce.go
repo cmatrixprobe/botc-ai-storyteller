@@ -21,6 +21,10 @@ func (s *State) Reduce(event EventPayload) {
 		s.reducePlayerJoined(event)
 	case "player.left":
 		s.reducePlayerLeft(event)
+	case "owner.changed":
+		if newOwner := event.Payload["new_owner"]; newOwner != "" {
+			s.OwnerID = newOwner
+		}
 	case "bot.taken_over":
 		s.reduceBotTakenOver(event)
 	case "player.renamed":

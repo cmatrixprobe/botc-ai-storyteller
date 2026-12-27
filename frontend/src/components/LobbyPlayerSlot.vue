@@ -13,6 +13,12 @@
     @click="handleClick"
   >
     <button
+      v-if="canTransferOwner"
+      class="player-slot__transfer"
+      title="将房主转让给该玩家"
+      @click.stop="$emit('transfer-owner', seatIndex)"
+    >👑</button>
+    <button
       v-if="canKick"
       class="player-slot__kick"
       title="移出该玩家"
@@ -39,7 +45,8 @@ export default {
     isOccupied: { type: Boolean, default: false },
     isMe: { type: Boolean, default: false },
     isOwner: { type: Boolean, default: false },
-    canKick: { type: Boolean, default: false }
+    canKick: { type: Boolean, default: false },
+    canTransferOwner: { type: Boolean, default: false }
   },
   computed: {
     displayLabel() {
@@ -94,6 +101,30 @@ export default {
   &.is-me {
     border-color: $townsfolk;
     background: rgba($townsfolk, 0.1);
+  }
+
+  &__transfer {
+    position: absolute;
+    top: -6px;
+    left: -6px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1px solid rgba(251, 191, 36, 0.7);
+    background: rgba(24, 18, 8, 0.92);
+    font-size: 0.65rem;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    z-index: 2;
+
+    &:hover {
+      background: rgba(251, 191, 36, 0.25);
+      transform: scale(1.08);
+    }
   }
 
   &__number {

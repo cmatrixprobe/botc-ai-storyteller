@@ -9,9 +9,12 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
 
 // isMinionPreached reports whether a Minion has permanently lost their ability to Preacher.
@@ -349,4 +352,33 @@ func buildUnifiedGrimoireJSON(state State) string {
 	})
 	raw, _ := json.Marshal(map[string]interface{}{"players": players})
 	return string(raw)
+}
+
+// handleTransferOwner lets the current room owner transfer host privileges to another human player in the room.
+func handleTransferOwner(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+	if cmd.ActorUserID != state.OwnerID {
+		return nil, nil, fmt.Errorf("只有当前房主可以转让房主权限")
+	}
+	var payload map[string]string
+	_ = json.Unmarshal(cmd.Payload, &payload)
+	targetID := strings.TrimSpace(payload["target_user_id"])
+	if targetID == "" || targetID == cmd.ActorUserID {
+		return nil, nil, fmt.Errorf("请选择另一名玩家作为新房主")
+	}
+	if strings.HasPrefix(targetID, "bot-") {
+		return nil, nil, fmt.Errorf("不能将房主转让给机器人")
+	}
+	target, ok := state.Players[targetID]
+	if !ok {
+		return nil, nil, fmt.Errorf("目标玩家不在房间内")
+	}
+	targetName := target.Name
+	if targetName == "" {
+		targetName = fmt.Sprintf("%d号玩家", target.SeatNumber)
+	}
+	return []types.Event{newEvent(cmd, "owner.changed", map[string]string{
+		"old_owner":      state.OwnerID,
+		"new_owner":      targetID,
+		"new_owner_name": targetName,
+	})}, acceptedResult(cmd.CommandID), nil
 }

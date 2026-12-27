@@ -1012,3 +1012,99 @@ func TestRegression_ButlerSequentialVotingAndDeadOrPoisonedButler(t *testing.T) 
 		t.Fatalf("poisoned Butler must have no voting restriction: %v", err)
 	}
 }
+
+func TestRegression_TB_RavenkeeperNotWokenWhenNotKilledAndSingleWakeWhenKilled(t *testing.T) {
+	// 1. Pure TB entering Night 2 via advance_phase: Ravenkeeper MUST NOT be statically queued!
+	st := NewState("reg-tb-rk")
+	st.Edition = "tb"
+	st.Phase = PhaseDay
+	st.DayCount = 1
+	st.OwnerID = "rk"
+	st.Players["rk"] = Player{UserID: "rk", Name: "RK", SeatNumber: 1, Role: "ravenkeeper", TrueRole: "ravenkeeper", Team: "good", Alive: true}
+	st.Players["ch"] = Player{UserID: "ch", Name: "Chef", SeatNumber: 2, Role: "chef", TrueRole: "chef", Team: "good", Alive: true}
+	st.Players["g3"] = Player{UserID: "g3", Name: "Soldier", SeatNumber: 3, Role: "soldier", TrueRole: "soldier", Team: "good", Alive: true}
+	st.Players["m1"] = Player{UserID: "m1", Name: "Baron", SeatNumber: 4, Role: "baron", TrueRole: "baron", Team: "evil", Alive: true}
+	st.Players["imp"] = Player{UserID: "imp", Name: "Imp", SeatNumber: 5, Role: "imp", TrueRole: "imp", Team: "evil", Alive: true}
+	st.SeatOrder = []string{"rk", "ch", "g3", "m1", "imp"}
+	st.DemonID = "imp"
+
+	evs, _, err := HandleCommand(st, regCmd(st.RoomID, "rk", "advance_phase", map[string]string{"phase": "night"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyEventsToState(&st, evs)
+	for _, a := range st.NightActions {
+		if a.RoleID == "ravenkeeper" {
+			t.Fatalf("TB Night 2 must NOT statically queue Ravenkeeper before Demon kills! actions=%+v", st.NightActions)
+		}
+	}
+
+	// Sub-case A: Imp kills Chef (NOT Ravenkeeper) -> dawns directly with Ravenkeeper NEVER woken!
+	stA := st.Copy()
+	eA, _, err := HandleCommand(stA, regCmd(stA.RoomID, "imp", "ability.use", map[string]string{"targets": `["ch"]`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyEventsToState(&stA, eA)
+	if stA.Phase != PhaseDay || stA.AwaitingRavenkeeper || !stA.Players["rk"].Alive {
+		t.Fatalf("expected direct dawn without waking surviving Ravenkeeper, phase=%s awaiting=%v rk.Alive=%v", stA.Phase, stA.AwaitingRavenkeeper, stA.Players["rk"].Alive)
+	}
+
+	// Sub-case B: Imp kills Ravenkeeper -> wakes Ravenkeeper ONCE via Phase-2 wake, returns target role, then dawns with [1]!
+	stB := st.Copy()
+	eB1, _, err := HandleCommand(stB, regCmd(stB.RoomID, "imp", "ability.use", map[string]string{"targets": `["rk"]`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyEventsToState(&stB, eB1)
+	if !stB.AwaitingRavenkeeper || stB.RavenkeeperPendingID != "rk" || stB.Phase != PhaseNight {
+		t.Fatalf("expected single Phase-2 Ravenkeeper wake, awaiting=%v pending=%q phase=%s", stB.AwaitingRavenkeeper, stB.RavenkeeperPendingID, stB.Phase)
+	}
+	eB2, _, err := HandleCommand(stB, regCmd(stB.RoomID, "rk", "ability.use", map[string]string{"targets": `["imp"]`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rkInfos := 0
+	dayDeaths := ""
+	for _, ev := range eB2 {
+		var pl map[string]string
+		_ = json.Unmarshal(ev.Payload, &pl)
+		if ev.EventType == "night.info" && pl["role_id"] == "ravenkeeper" {
+			rkInfos++
+		}
+		if ev.EventType == "phase.day" {
+			dayDeaths = pl["night_deaths"]
+		}
+	}
+	applyEventsToState(&stB, eB2)
+	if rkInfos != 1 || stB.Phase != PhaseDay || dayDeaths != "[1]" {
+		t.Fatalf("expected exactly 1 Ravenkeeper info & dawn with [1], infos=%d phase=%s dayDeaths=%q", rkInfos, stB.Phase, dayDeaths)
+	}
+}
+
+func TestRegression_TransferOwner(t *testing.T) {
+	st := NewState("reg-owner")
+	st.Phase = PhaseLobby
+	st.OwnerID = "u1"
+	st.Players["u1"] = Player{UserID: "u1", Name: "房主甲", SeatNumber: 1, Alive: true}
+	st.Players["u2"] = Player{UserID: "u2", Name: "真人乙", SeatNumber: 2, Alive: true}
+	st.Players["bot-1"] = Player{UserID: "bot-1", Name: "Alice", SeatNumber: 3, Alive: true}
+
+	// Non-owner cannot transfer
+	if _, _, err := HandleCommand(st, regCmd(st.RoomID, "u2", "transfer_owner", map[string]string{"target_user_id": "u2"})); err == nil {
+		t.Fatal("non-owner must not be allowed to transfer ownership")
+	}
+	// Cannot transfer to a bot
+	if _, _, err := HandleCommand(st, regCmd(st.RoomID, "u1", "transfer_owner", map[string]string{"target_user_id": "bot-1"})); err == nil {
+		t.Fatal("must not allow transferring ownership to a bot")
+	}
+	// Owner transfers to human u2 -> OwnerID becomes u2
+	evs, _, err := HandleCommand(st, regCmd(st.RoomID, "u1", "transfer_owner", map[string]string{"target_user_id": "u2"}))
+	if err != nil {
+		t.Fatalf("transfer_owner failed: %v", err)
+	}
+	applyEventsToState(&st, evs)
+	if st.OwnerID != "u2" {
+		t.Fatalf("expected OwnerID=u2, got %q", st.OwnerID)
+	}
+}

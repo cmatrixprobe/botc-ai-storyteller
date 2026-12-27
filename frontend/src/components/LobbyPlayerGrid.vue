@@ -17,8 +17,10 @@
         :isMe="isSeatMe(seat)"
         :isOwner="isSeatOwner(seat)"
         :canKick="(isRoomOwner || isDM) && isSeatOccupied(seat) && !isSeatMe(seat)"
+        :canTransferOwner="canTransferSeatOwner(seat)"
         @click="onSlotClick"
         @kick="onKickSeat"
+        @transfer-owner="onTransferOwnerSeat"
       />
     </div>
   </div>
@@ -58,6 +60,17 @@ export default {
       const p = this.players.find(pl => pl.seatIndex === seatIndex);
       if (p && p.id) {
         this.$emit("kick-player", p.id);
+      }
+    },
+    canTransferSeatOwner(seat) {
+      if (!this.isRoomOwner || this.isSeatMe(seat)) return false;
+      const p = this.players.find(pl => pl.seatIndex === seat);
+      return !!(p && p.id && !String(p.id).startsWith("bot-"));
+    },
+    onTransferOwnerSeat(seatIndex) {
+      const p = this.players.find(pl => pl.seatIndex === seatIndex);
+      if (p && p.id) {
+        this.$emit("transfer-owner", p.id);
       }
     },
     isSeatMe(seat) {

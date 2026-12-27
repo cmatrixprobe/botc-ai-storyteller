@@ -65,6 +65,8 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		return handleSetName(state, cmd)
 	case "kick_player":
 		return handleKickPlayer(state, cmd)
+	case "transfer_owner":
+		return handleTransferOwner(state, cmd)
 	case "takeover_bot":
 		return handleTakeoverBot(state, cmd)
 	case "shuffle_seats":

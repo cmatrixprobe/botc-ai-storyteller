@@ -81,6 +81,7 @@
         @seat-down="seatDown"
         @leave-seat="confirmLeaveSeat"
         @kick-player="kickPlayer"
+        @transfer-owner="confirmTransferOwner"
       />
 
       <div class="lobby-spectators" v-if="spectatorCount > 0">
@@ -383,6 +384,20 @@ export default {
         data: {
           message: `确定要将「${label}」移出当前房间吗？`,
           onConfirm: sendKick
+        }
+      });
+    },
+    confirmTransferOwner(userId) {
+      if (!this.isRoomOwner || !userId) return;
+      const pl = (this.$store.state.players.players || []).find(p => p.id === userId);
+      const label = (pl && pl.name) ? `${pl.seatIndex}号 (${pl.name})` : (pl ? `${pl.seatIndex}号玩家` : "该玩家");
+      this.$store.commit("ui/openModal", {
+        modal: "confirm",
+        data: {
+          message: `确定要将房主转让给「${label}」吗？`,
+          onConfirm: () => {
+            this.$store.dispatch("transferOwner", userId);
+          }
         }
       });
     },

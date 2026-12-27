@@ -125,8 +125,7 @@ export default {
   data() {
     return {
       notesText: '',
-      saveDebounce: null,
-      identityHidden: false
+      saveDebounce: null
     };
   },
   computed: {
@@ -135,6 +134,14 @@ export default {
     ...mapState("night", ["teamRecognition"]),
     ...mapState("game", ["dayCount"]),
     ...mapState("ui", ["notes"]),
+    identityHidden: {
+      get() {
+        return !!this.$store.state.ui.identityHidden;
+      },
+      set(val) {
+        this.$store.commit("ui/setIdentityHidden", !!val);
+      }
+    },
     hasMyRole() {
       return !!(this.myRole && this.myRole.roleId);
     },

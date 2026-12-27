@@ -213,11 +213,19 @@ export default {
     },
     myRoleName() {
       const r = this.$store.state.players.myRole;
-      return r ? r.roleName : '';
+      if (!r) return '';
+      if (r.roleId && this.$te('roles.' + r.roleId)) {
+        return this.$t('roles.' + r.roleId);
+      }
+      return r.roleName || '';
     },
     myRoleAbility() {
       const r = this.$store.state.players.myRole;
-      return r ? r.ability : '';
+      if (!r) return '';
+      if (r.roleId && this.$te('roles.' + r.roleId + '_ability')) {
+        return this.$t('roles.' + r.roleId + '_ability');
+      }
+      return r.ability || '';
     },
     myRoleIcon() {
       const r = this.$store.state.players.myRole;

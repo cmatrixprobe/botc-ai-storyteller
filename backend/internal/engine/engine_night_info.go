@@ -53,16 +53,13 @@ func distributeNightInfoWithJudge(state State, cmd types.CommandEnvelope, judge 
 			continue
 		}
 
-		// 当夜死亡玩家不再获得信息结算；守鸦人是唯一例外。
-		if action.RoleID != "ravenkeeper" && isPlayerDeadInState(action.UserID, state) {
+		// 守鸦人由结算后二段唤醒（resolveRavenkeeperWakeAndChain）独立处理，不在此重复分发
+		if action.RoleID == "ravenkeeper" {
 			continue
 		}
-
-		// 守鸦人特殊处理：只有今晚死亡才获得信息
-		if action.RoleID == "ravenkeeper" {
-			if !isPlayerDeadInState(action.UserID, state) {
-				continue
-			}
+		// 当夜死亡玩家不再获得信息结算
+		if isPlayerDeadInState(action.UserID, state) {
+			continue
 		}
 
 		infoEvents := generateRoleInfo(agent, ctx, action, isFirstNight, state, cmd)

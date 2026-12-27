@@ -132,11 +132,57 @@
         <p class="skills-view__error" v-if="errorMessage">{{ errorMessage }}</p>
       </template>
 
-      <!-- Sects & Violets daytime skills: Savant, Artist, Juggler, Klutz (+ optional public bluff toggle) -->
+      <!-- Sects & Violets daytime skills: Savant, Artist, Juggler, Klutz (+ cross-edition Slayer/Gossip/Amnesiac if mixed in) -->
       <template v-else-if="isSectsAndViolets">
-        <p class="skills-view__hint" v-if="!canSavant && !canArtist && !canJuggler && !canKlutz && !showBluffSkills">
+        <p class="skills-view__hint" v-if="!canSavant && !canArtist && !canJuggler && !canKlutz && !canSlayer && !canAmnesiac && !showBluffSkills">
           你的角色（{{ myRoleNameCN }}）没有白天主动技能，请按说书人给你的夜晚提示行动。
         </p>
+        <!-- Cross-edition Slayer mixed into SnV custom board (Feedback #6) -->
+        <div class="skills-view__bmr-block" v-if="canSlayer" style="margin-bottom: 12px;">
+          <p class="skills-view__hint">
+            {{ $t('skills.slayerHint') }}
+          </p>
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !canUseSlayerAction || submitting }"
+            @click="toggleTargetPicker"
+          >
+            {{ actionLabel }}
+          </button>
+          <div class="skills-view__targets" v-if="showTargetPicker && canUseSlayerAction">
+            <span class="skills-view__target-title">{{ $t('skills.selectTarget') }}</span>
+            <div class="skills-view__target-grid" v-if="targetPlayers.length > 0">
+              <button
+                v-for="player in targetPlayers"
+                :key="'snv-sl-' + player.id"
+                class="skills-view__target"
+                @click="useSlayerShot(player.seatIndex)"
+              >
+                {{ $t('square.seat', { n: player.seatIndex }) }}
+              </button>
+            </div>
+          </div>
+        </div>
+        <!-- Cross-edition Amnesiac mixed into SnV custom board -->
+        <div class="skills-view__bmr-block" v-if="canAmnesiac" style="margin-bottom: 12px;">
+          <p class="skills-view__hint">
+            <strong>失忆者猜测能力（每天一次）</strong>：结合每晚收到的神秘线索，私下向说书人猜测你的隐藏能力。
+          </p>
+          <input
+            v-model="amnesiacGuess"
+            class="skills-view__input"
+            placeholder="例如：每夜得知偶数座位的邪恶人数..."
+            :disabled="!isDaytime || !isMeAlive"
+            @keydown.enter="submitAmnesiacGuess"
+          />
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !isDaytime || !isMeAlive || !amnesiacGuess.trim() }"
+            @click="submitAmnesiacGuess"
+          >
+            私下向说书人猜测能力
+          </button>
+        </div>
         <div v-if="!canJuggler || !canKlutz" class="skills-view__bluff-bar">
           <button class="skills-view__bluff-btn" @click="showBluffSkills = !showBluffSkills">
             <font-awesome-icon icon="theater-masks" />
@@ -231,8 +277,33 @@
         <p class="skills-view__error" v-if="errorMessage">{{ errorMessage }}</p>
       </template>
 
-      <!-- Bad Moon Rising daytime skills: Gossip statement & Moonchild death pick -->
+      <!-- Bad Moon Rising daytime skills: Gossip statement & Moonchild death pick (+ cross-edition Slayer/Savant/Artist if mixed in) -->
       <template v-else-if="isBadMoonRising">
+        <div class="skills-view__bmr-block" v-if="canSlayer" style="margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.1);">
+          <p class="skills-view__hint">
+            {{ $t('skills.slayerHint') }}
+          </p>
+          <button
+            class="skills-view__action"
+            :class="{ disabled: !canUseSlayerAction || submitting }"
+            @click="toggleTargetPicker"
+          >
+            {{ actionLabel }}
+          </button>
+          <div class="skills-view__targets" v-if="showTargetPicker && canUseSlayerAction">
+            <span class="skills-view__target-title">{{ $t('skills.selectTarget') }}</span>
+            <div class="skills-view__target-grid" v-if="targetPlayers.length > 0">
+              <button
+                v-for="player in targetPlayers"
+                :key="'bmr-sl-' + player.id"
+                class="skills-view__target"
+                @click="useSlayerShot(player.seatIndex)"
+              >
+                {{ $t('square.seat', { n: player.seatIndex }) }}
+              </button>
+            </div>
+          </div>
+        </div>
         <div class="skills-view__bmr-block">
           <p class="skills-view__hint">
             <strong>造谣者公开发言（白天）</strong>：任意存活玩家皆可公开发表一条声明（真造谣者若声明为真，当晚 AI 说书人会结算一名玩家死亡）。
@@ -375,6 +446,9 @@ export default {
     canAmnesiac() {
       return this.myRoleId === "amnesiac" || this.myAbilityRole === "amnesiac";
     },
+    canSlayer() {
+      return this.myRoleId === "slayer" || this.myAbilityRole === "slayer";
+    },
     ...mapState("players", ["myRole", "players"]),
     ...mapState("game", ["phase"]),
     isTroubleBrewing() {
@@ -422,8 +496,8 @@ export default {
       return reminders.includes("slayer_claim_used");
     },
     canUseSlayerAction() {
-      const slayerInEdition = this.isTroubleBrewing || this.hasEditionRole("slayer");
-      return slayerInEdition && this.isDaytime && this.isMeAlive && !this.submitting && !this.hasUsedSlayerSkill;
+      const slayerAllowed = this.canSlayer || this.isTroubleBrewing || this.hasEditionRole("slayer");
+      return slayerAllowed && this.isDaytime && this.isMeAlive && !this.submitting && !this.hasUsedSlayerSkill;
     },
     targetPlayers() {
       return [...this.players]

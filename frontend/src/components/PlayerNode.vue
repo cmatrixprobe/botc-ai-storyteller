@@ -119,6 +119,7 @@ export default {
   },
   computed: {
     ...mapState(["proxyUserIds"]),
+    ...mapState("ui", ["identityHidden"]),
     ...mapState("players", ["myRole"]),
     ...mapState("night", ["step", "targets", "selectedTargets", "teamRecognition"]),
     ...mapState("vote", { voteIsActive: "isActive", voteSubPhase: "subPhase", voteList: "votes", voteOnTheBlock: "onTheBlock" }),
@@ -186,6 +187,7 @@ export default {
       return n.length > 6 ? n.slice(0, 6) + '…' : n;
     },
     evilTeammateKind() {
+      if (this.identityHidden) return '';
       if (this.isMe || !this.myRole || this.myRole.team !== 'evil' || !this.teamRecognition) return '';
       if (this.teamRecognition.demonId && this.player.id === this.teamRecognition.demonId) return 'demon';
       if (Array.isArray(this.teamRecognition.minionIds) && this.teamRecognition.minionIds.includes(this.player.id)) return 'minion';
@@ -203,13 +205,14 @@ export default {
       return this.annotation && this.annotation.note;
     },
     showRoleIcon() {
-      if (this.isMe && this.myRole) return true;
+      if (this.isMe && this.myRole) return !this.identityHidden;
       if (this.annotation && this.annotation.guessedRoleId) return true;
       if (this.evilTeammateKind === 'demon') return true;
       return false;
     },
     roleIconSrc() {
       if (this.isMe && this.myRole) {
+        if (this.identityHidden) return '';
         try {
           return require(`../assets/icons/${this.myRole.roleId}.png`);
         } catch (e) {
@@ -234,6 +237,7 @@ export default {
     },
     roleLabel() {
       if (this.isMe && this.myRole) {
+        if (this.identityHidden) return '?';
         const key = 'roles.' + this.myRole.roleId;
         return this.$te(key) ? this.$t(key) : this.myRole.roleName;
       }
@@ -245,7 +249,7 @@ export default {
       return '?';
     },
     teamColor() {
-      if (this.isMe && this.myRole) return this.myRole.team;
+      if (this.isMe && this.myRole) return this.identityHidden ? '' : this.myRole.team;
       if (this.evilTeammateKind) return this.evilTeammateKind;
       if (this.annotation && this.annotation.guessedTeam) return this.annotation.guessedTeam;
       return '';

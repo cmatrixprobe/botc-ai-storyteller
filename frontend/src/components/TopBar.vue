@@ -53,6 +53,16 @@
     </div>
     <div class="top-bar__right">
       <button
+        class="top-bar__ref-btn"
+        :class="{ 'is-open': identityHidden }"
+        v-if="showPrivacyToggle"
+        @click="toggleIdentityHidden"
+        :title="identityHidden ? '已隐藏桌面与底牌身份，点击恢复显示' : '一键隐藏桌面与底牌身份（防旁人偷窥）'"
+      >
+        <font-awesome-icon :icon="identityHidden ? 'eye-slash' : 'eye'" />
+        <span class="top-bar__ref-text">{{ identityHidden ? '已隐藏' : '藏身份' }}</span>
+      </button>
+      <button
         class="top-bar__ref-btn top-bar__voice-btn"
         :class="{ 'is-live': inVoice, 'is-open': voicePanelOpen }"
         v-if="roomId"
@@ -105,8 +115,9 @@ export default {
     };
   },
   computed: {
-    ...mapState(["roomId", "connected", "reconnecting", "isRoomOwner", "isDM"]),
+    ...mapState(["roomId", "connected", "reconnecting", "isRoomOwner", "isDM", "seatIndex"]),
     ...mapState("game", ["phase", "dayCount", "phaseDeadline"]),
+    ...mapState("ui", ["identityHidden"]),
     ...mapState("voice", {
       voicePanelOpen: "panelOpen",
       inVoice: "inVoice",
@@ -114,6 +125,9 @@ export default {
       voicePeers: "peers"
     }),
     ...mapGetters("game", ["isPlaying", "isNight"]),
+    showPrivacyToggle() {
+      return !!this.roomId && this.isPlaying && !this.isDM && this.seatIndex >= 1;
+    },
     voicePeersCount() {
       return Array.isArray(this.voicePeers) ? this.voicePeers.length : 0;
     },
@@ -180,6 +194,9 @@ export default {
   methods: {
     toggleVoicePanel() {
       this.$store.commit("voice/togglePanel");
+    },
+    toggleIdentityHidden() {
+      this.$store.commit("ui/toggleIdentityHidden");
     },
     startQuickTimer() {
       const players = (this.$store.state.players && this.$store.state.players.players) || [];

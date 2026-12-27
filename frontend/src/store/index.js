@@ -385,6 +385,17 @@ export default new Vuex.Store({
     },
 
     /**
+     * Transfer room ownership to another human player in the room (current owner only).
+     */
+    transferOwner({ commit }, targetUserId) {
+      if (!targetUserId) return;
+      commit('sendCommand', {
+        type: 'transfer_owner',
+        data: { target_user_id: targetUserId }
+      });
+    },
+
+    /**
      * Start the game (room owner only).
      * Backend command: "start_game" with { edition }
      */
