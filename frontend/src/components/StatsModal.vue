@@ -347,7 +347,8 @@ export default {
     },
     selectedPlayer() {
       if (this.selectedNick === "__all__") return null;
-      return this.leaderboard.find(p => p.nickname === this.selectedNick) || null;
+      const target = String(this.selectedNick || "").trim().toLowerCase();
+      return this.leaderboard.find(p => p && String(p.nickname || "").trim().toLowerCase() === target) || null;
     },
     serverEditionRows() {
       const b = this.serverSummary.by_edition || {};

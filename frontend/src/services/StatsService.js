@@ -11,7 +11,7 @@ export function fetchServerStats(options = {}) {
 }
 
 export function findPlayerInLeaderboard(statsData, nickname) {
-  const nick = String(nickname || "").trim();
+  const nick = String(nickname || "").trim().toLowerCase();
   if (!nick || !statsData || !Array.isArray(statsData.leaderboard)) return null;
-  return statsData.leaderboard.find(p => p && p.nickname === nick) || null;
+  return statsData.leaderboard.find(p => p && String(p.nickname || "").trim().toLowerCase() === nick) || null;
 }

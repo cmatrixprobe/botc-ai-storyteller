@@ -151,3 +151,88 @@ func TestHistoryStoreRecordReloadAndQuery(t *testing.T) {
 		t.Fatalf("unexpected snv filter result: %+v", snvResp)
 	}
 }
+
+func TestHistoryStoreMergesSameUserPlaceholderAndCaseInsensitiveNicknames(t *testing.T) {
+	hs, err := NewHistoryStore("")
+	if err != nil {
+		t.Fatalf("NewHistoryStore failed: %v", err)
+	}
+	t1 := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+
+	// Match 1: "Alice" (uppercase) loses as Evil, and DD's user_id appears as placeholder "玩家6" and wins as Good
+	st1 := engine.State{
+		RoomID: "265535", Edition: "tb", Phase: engine.PhaseEnded, Winner: "good",
+		Players: map[string]engine.Player{
+			"uid-alice-1": {UserID: "uid-alice-1", Name: "Alice", SeatNumber: 1, TrueRole: "imp", Team: "evil", Alive: false},
+			"uid-dd":      {UserID: "uid-dd", Name: "玩家6", SeatNumber: 6, TrueRole: "undertaker", Team: "good", Alive: true},
+		},
+	}
+	if _, _, err := hs.RecordFromState("265535", 10, st1, t1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Match 2 & 3: "alice" (lowercase, different user_id) wins twice, "DD" (same uid-dd) wins once & loses once
+	st2 := engine.State{
+		RoomID: "449573", Edition: "tb", Phase: engine.PhaseEnded, Winner: "good",
+		Players: map[string]engine.Player{
+			"uid-alice-2": {UserID: "uid-alice-2", Name: "alice", SeatNumber: 1, TrueRole: "drunk", Team: "good", Alive: true},
+			"uid-dd":      {UserID: "uid-dd", Name: "DD", SeatNumber: 3, TrueRole: "monk", Team: "good", Alive: true},
+		},
+	}
+	if _, _, err := hs.RecordFromState("449573", 20, st2, t1.Add(30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	st3 := engine.State{
+		RoomID: "785960", Edition: "tb", Phase: engine.PhaseEnded, Winner: "evil",
+		Players: map[string]engine.Player{
+			"uid-alice-2": {UserID: "uid-alice-2", Name: "alice", SeatNumber: 6, TrueRole: "imp", Team: "evil", Alive: true},
+			"uid-dd":      {UserID: "uid-dd", Name: "DD", SeatNumber: 2, TrueRole: "empath", Team: "good", Alive: false},
+		},
+	}
+	if _, _, err := hs.RecordFromState("785960", 30, st3, t1.Add(60*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := hs.Query("", "", 50)
+	if len(resp.Leaderboard) != 2 {
+		t.Fatalf("expected exactly 2 merged players (alice & DD), got %d: %+v", len(resp.Leaderboard), resp.Leaderboard)
+	}
+
+	byName := map[string]PlayerStats{}
+	for _, ps := range resp.Leaderboard {
+		byName[ps.Nickname] = ps
+	}
+	alice, okA := byName["alice"]
+	dd, okD := byName["DD"]
+	if !okA || !okD {
+		t.Fatalf("expected canonical names 'alice' and 'DD', got %+v", resp.Leaderboard)
+	}
+	if alice.Played != 3 || alice.Wins != 2 || alice.EvilPlayed != 2 || alice.EvilWins != 1 {
+		t.Fatalf("unexpected merged alice stats: %+v", alice)
+	}
+	if dd.Played != 3 || dd.Wins != 2 || dd.GoodPlayed != 3 || dd.GoodWins != 2 {
+		t.Fatalf("unexpected merged DD stats: %+v", dd)
+	}
+
+	// Filtering by "Alice" (different case) must still find all 3 matches & SelectedPlayer="alice"
+	qAlice := hs.Query("Alice", "", 50)
+	if qAlice.SelectedPlayer == nil || qAlice.SelectedPlayer.Nickname != "alice" || len(qAlice.Matches) != 3 {
+		t.Fatalf("case-insensitive query failed: selected=%+v matches=%d", qAlice.SelectedPlayer, len(qAlice.Matches))
+	}
+
+	// Returned match record for room 265535 must display canonical "DD" instead of "玩家6"
+	for _, m := range resp.Matches {
+		if m.RoomID == "265535" {
+			foundDD := false
+			for _, p := range m.Players {
+				if p.UserID == "uid-dd" && p.Nickname == "DD" {
+					foundDD = true
+				}
+			}
+			if !foundDD {
+				t.Fatalf("expected room 265535 uid-dd to display as 'DD', got %+v", m.Players)
+			}
+		}
+	}
+}

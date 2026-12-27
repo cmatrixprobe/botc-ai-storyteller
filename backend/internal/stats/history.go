@@ -347,10 +347,98 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 	copy(snapshot, h.matches)
 	h.mu.RUnlock()
 
+	// Build cross-match identity map from FULL history (newest-first) BEFORE edition filtering:
+	// 1. Any user_id that has ever used a non-placeholder nickname maps all of its records
+	//    (including default placeholders like "玩家6" / "Player" or prior renames) to its latest real nickname.
+	// 2. Nicknames differing only by ASCII case or surrounding whitespace (e.g. "alice" vs "Alice")
+	//    merge under the same canonical key, displaying the most-used (tie-break: most recent) spelling.
+	userIDRealNick := make(map[string]string)
+	for _, m := range snapshot {
+		for _, p := range m.Players {
+			if p.IsBot || p.UserID == "" {
+				continue
+			}
+			nick := strings.TrimSpace(p.Nickname)
+			if nick == "" || isPlaceholderNickname(nick) {
+				continue
+			}
+			if _, exists := userIDRealNick[p.UserID]; !exists {
+				userIDRealNick[p.UserID] = nick
+			}
+		}
+	}
+
+	resolveRawNick := func(p MatchPlayer) string {
+		if !p.IsBot && p.UserID != "" {
+			if realNick, ok := userIDRealNick[p.UserID]; ok {
+				return realNick
+			}
+		}
+		return strings.TrimSpace(p.Nickname)
+	}
+
+	// Pick canonical display spelling per case-insensitive key across all human records
+	type spellingStat struct {
+		count    int
+		latestAt int64
+	}
+	keySpellings := make(map[string]map[string]*spellingStat)
+	for _, m := range snapshot {
+		for _, p := range m.Players {
+			if p.IsBot {
+				continue
+			}
+			name := resolveRawNick(p)
+			if name == "" {
+				continue
+			}
+			key := canonicalNickKey(name)
+			if keySpellings[key] == nil {
+				keySpellings[key] = make(map[string]*spellingStat)
+			}
+			st, ok := keySpellings[key][name]
+			if !ok {
+				st = &spellingStat{}
+				keySpellings[key][name] = st
+			}
+			st.count++
+			if m.FinishedAt > st.latestAt {
+				st.latestAt = m.FinishedAt
+			}
+		}
+	}
+	canonicalDisplay := make(map[string]string, len(keySpellings))
+	for key, spellings := range keySpellings {
+		bestName := ""
+		bestCount := -1
+		bestLatest := int64(-1)
+		for name, st := range spellings {
+			if st.count > bestCount ||
+				(st.count == bestCount && st.latestAt > bestLatest) ||
+				(st.count == bestCount && st.latestAt == bestLatest && name < bestName) {
+				bestName = name
+				bestCount = st.count
+				bestLatest = st.latestAt
+			}
+		}
+		canonicalDisplay[key] = bestName
+	}
+
+	resolveDisplayNick := func(p MatchPlayer) (string, string) {
+		name := resolveRawNick(p)
+		key := canonicalNickKey(name)
+		if disp, ok := canonicalDisplay[key]; ok && disp != "" {
+			return key, disp
+		}
+		return key, name
+	}
+
+	nickFilterKey := canonicalNickKey(nickFilter)
+
 	// Filter by edition first if requested
 	edMatches := make([]MatchRecord, 0, len(snapshot))
 	for _, m := range snapshot {
-		if edFilter != "" && m.Edition != edFilter {
+		if edFilter != "" && normalizeEdition(m.Edition) != edFilter {
 			continue
 		}
 		edMatches = append(edMatches, m)
@@ -373,14 +461,14 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 		stats    PlayerStats
 		roleFreq map[string]int
 	}
-	byNick := make(map[string]*playerAgg)
+	byKey := make(map[string]*playerAgg)
 
-	getOrCreate := func(nick string) *playerAgg {
-		agg, ok := byNick[nick]
+	getOrCreate := func(key, displayNick string) *playerAgg {
+		agg, ok := byKey[key]
 		if !ok {
 			agg = &playerAgg{
 				stats: PlayerStats{
-					Nickname: nick,
+					Nickname: displayNick,
 					ByEdition: map[string]EditionPlayerStats{
 						"tb":  {},
 						"bmr": {},
@@ -392,7 +480,7 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 				},
 				roleFreq: make(map[string]int),
 			}
-			byNick[nick] = agg
+			byKey[key] = agg
 		}
 		return agg
 	}
@@ -412,16 +500,24 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 		}
 		srv.ByEdition[ed] = edStat
 
-		matchedNick := nickFilter == ""
-		for _, p := range m.Players {
+		// Clone match players with merged canonical display nicknames so match cards stay consistent
+		matchCopy := m
+		matchCopy.Players = make([]MatchPlayer, len(m.Players))
+		copy(matchCopy.Players, m.Players)
+
+		matchedNick := nickFilterKey == ""
+		for idx, p := range matchCopy.Players {
 			if p.IsBot {
 				continue
 			}
-			if nickFilter != "" && p.Nickname == nickFilter {
+			key, displayNick := resolveDisplayNick(p)
+			matchCopy.Players[idx].Nickname = displayNick
+
+			if nickFilterKey != "" && key == nickFilterKey {
 				matchedNick = true
 			}
 
-			agg := getOrCreate(p.Nickname)
+			agg := getOrCreate(key, displayNick)
 			if m.FinishedAt > agg.stats.LastPlayedAt {
 				agg.stats.LastPlayedAt = m.FinishedAt
 			}
@@ -459,15 +555,15 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 		}
 
 		if matchedNick {
-			filteredMatches = append(filteredMatches, m)
+			filteredMatches = append(filteredMatches, matchCopy)
 		}
 	}
 
 	srv.GoodRate = pct(srv.GoodWins, srv.TotalMatches)
 	srv.EvilRate = pct(srv.EvilWins, srv.TotalMatches)
 
-	leaderboard := make([]PlayerStats, 0, len(byNick))
-	for _, agg := range byNick {
+	leaderboard := make([]PlayerStats, 0, len(byKey))
+	for _, agg := range byKey {
 		ps := agg.stats
 		ps.Losses = ps.Played - ps.Wins
 		ps.WinRate = pct(ps.Wins, ps.Played)
@@ -511,7 +607,7 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 	var selected *PlayerStats
 	for i := range leaderboard {
 		nicknames = append(nicknames, leaderboard[i].Nickname)
-		if nickFilter != "" && leaderboard[i].Nickname == nickFilter {
+		if nickFilterKey != "" && canonicalNickKey(leaderboard[i].Nickname) == nickFilterKey {
 			cp := leaderboard[i]
 			selected = &cp
 		}
@@ -531,9 +627,42 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 	}
 }
 
+func canonicalNickKey(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+func isPlaceholderNickname(name string) bool {
+	s := strings.TrimSpace(name)
+	if s == "" || s == "未命名玩家" || strings.EqualFold(s, "player") {
+		return true
+	}
+	if strings.HasPrefix(s, "玩家") {
+		rest := s[len("玩家"):]
+		return isAllASCIIUnsignedDigits(rest)
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "player") {
+		rest := strings.TrimLeft(lower[len("player"):], " _-#")
+		return isAllASCIIUnsignedDigits(rest)
+	}
+	return false
+}
+
+func isAllASCIIUnsignedDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func normalizeEdition(ed string) string {
 	switch strings.ToLower(strings.TrimSpace(ed)) {
-	case "bmr", "snv", "tb":
+	case "bmr", "snv", "tb", "bc", "ud", "cf":
 		return strings.ToLower(strings.TrimSpace(ed))
 	default:
 		return "tb"
