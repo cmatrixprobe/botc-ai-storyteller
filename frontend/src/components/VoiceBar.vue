@@ -254,7 +254,7 @@ export default {
       this.$store.commit("ui/updateSetting", { key: "ttsEnabled", value: next });
       soundService.setTtsEnabled(next);
       if (next) {
-        soundService.speak("说书人语音播报已开启");
+        soundService.speak("说书人语音播报已开启", { fromUserGesture: true });
       }
     },
     toggleForceMuteAll() {

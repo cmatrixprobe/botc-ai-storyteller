@@ -212,7 +212,7 @@ export default {
       soundService.setTtsRate(rate);
     },
     testTTS() {
-      soundService.setMuted(false);
+      this.$store.commit("ui/updateSetting", { key: "ttsEnabled", value: true });
       soundService.setTtsEnabled(true);
       soundService.speak("天黑请闭眼，欢迎来到血染钟楼", { fromUserGesture: true });
     },

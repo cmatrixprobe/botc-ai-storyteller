@@ -653,6 +653,25 @@ class ApiService {
   }
 
   /**
+   * Fetch cached Chinese TTS MP3 audio bytes from the backend proxy.
+   * Backend: GET /v1/tts?text=...&spd=5
+   */
+  async fetchTTSAudio(text, speed = 5) {
+    const q = `text=${encodeURIComponent(String(text || ''))}&spd=${encodeURIComponent(String(speed))}`;
+    const response = await fetch(`${API_BASE}/v1/tts?${q}`, {
+      headers: this._authOrPasscodeHeaders()
+    });
+    if (!response.ok) {
+      throw new Error(`TTS fetch failed (${response.status})`);
+    }
+    const buf = await response.arrayBuffer();
+    if (!buf || buf.byteLength < 64) {
+      throw new Error('TTS returned empty audio');
+    }
+    return buf;
+  }
+
+  /**
    * Get current LLM / assistant health and availability.
    * Backend: GET /v1/llm/health
    */

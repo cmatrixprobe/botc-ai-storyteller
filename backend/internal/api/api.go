@@ -58,6 +58,7 @@ type Server struct {
 	history        *stats.HistoryStore
 	feedback       *stats.FeedbackStore
 	voiceMemos     *voiceMemoStore
+	ttsCache       *ttsStore
 	turnConfig     TurnConfig
 	accessPasscode string
 	staticDir      string
@@ -86,6 +87,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 		roomMgr:    roomMgr,
 		logger:     logger,
 		voiceMemos: newVoiceMemoStore(),
+		ttsCache:   newTTSStore(),
 	}
 
 	for _, opt := range opts {
@@ -107,6 +109,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	r.Delete("/v1/feedback/{id}", s.deleteFeedback)
 	r.Get("/v1/rooms/active", s.listActiveRooms)
 	r.Get("/v1/rooms/{room_id}/voice-memo/{memo_id}", s.serveVoiceMemo)
+	r.Get("/v1/tts", s.serveTTS)
 
 	// Swagger documentation
 	r.Get("/swagger/*", httpSwagger.Handler(
