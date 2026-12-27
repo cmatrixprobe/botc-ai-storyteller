@@ -102,6 +102,8 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	r.Get("/v1/access/status", s.accessStatus)
 	r.Get("/v1/voice/ice", s.voiceIceConfig)
 	r.Get("/v1/stats/history", s.fetchStatsHistory)
+	r.Post("/v1/stats/aliases", s.addStatsAlias)
+	r.Delete("/v1/stats/aliases", s.deleteStatsAlias)
 	r.Get("/v1/stats/review/{room_id}", s.fetchStatsReview)
 	r.Post("/v1/feedback", s.submitFeedback)
 	r.Get("/v1/feedback", s.listFeedback)

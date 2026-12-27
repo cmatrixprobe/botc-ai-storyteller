@@ -236,3 +236,64 @@ func TestHistoryStoreMergesSameUserPlaceholderAndCaseInsensitiveNicknames(t *tes
 		}
 	}
 }
+
+func TestHistoryStoreManualAliasMergeChainPersistAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	hs, err := NewHistoryStore(dir)
+	if err != nil {
+		t.Fatalf("NewHistoryStore failed: %v", err)
+	}
+	t1 := time.Date(2026, 12, 27, 20, 0, 0, 0, time.UTC)
+
+	// Two completely different user_ids & different names (e.g. WeChat browser vs Safari)
+	st := engine.State{
+		RoomID: "300001", Edition: "bc", Phase: engine.PhaseEnded, Winner: "good",
+		Players: map[string]engine.Player{
+			"u-wx":  {UserID: "u-wx", Name: "大明", SeatNumber: 1, TrueRole: "empath", Team: "good", Alive: true},
+			"u-sf":  {UserID: "u-sf", Name: "小明", SeatNumber: 2, TrueRole: "chef", Team: "good", Alive: true},
+			"u-old": {UserID: "u-old", Name: "明明", SeatNumber: 3, TrueRole: "imp", Team: "evil", Alive: false},
+		},
+	}
+	if _, _, err := hs.RecordFromState("300001", 10, st, t1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Merge 大明 -> 小明, and 明明 -> 大明 (should flatten to 明明 -> 小明!)
+	if _, err := hs.AddAlias("大明", "小明"); err != nil {
+		t.Fatalf("AddAlias 1 failed: %v", err)
+	}
+	aliases, err := hs.AddAlias("明明", "大明")
+	if err != nil {
+		t.Fatalf("AddAlias 2 failed: %v", err)
+	}
+	if len(aliases) != 2 {
+		t.Fatalf("expected 2 aliases, got %+v", aliases)
+	}
+	for _, a := range aliases {
+		if a.Target != "小明" {
+			t.Fatalf("expected flattened target 小明, got %+v", a)
+		}
+	}
+
+	// Reload from disk and verify persistence + merged stats + bc edition preserved
+	hs2, err := NewHistoryStore(dir)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	resp := hs2.Query("", "", 50)
+	if len(resp.Leaderboard) != 1 || resp.Leaderboard[0].Nickname != "小明" || resp.Leaderboard[0].Played != 3 || resp.Leaderboard[0].Wins != 2 {
+		t.Fatalf("expected all 3 entries merged into 小明 (3 played, 2 wins), got %+v", resp.Leaderboard)
+	}
+	if resp.ServerSummary.ByEdition["bc"].Matches != 1 {
+		t.Fatalf("expected bc edition preserved, got %+v", resp.ServerSummary.ByEdition)
+	}
+
+	// Delete alias 明明 -> separates 明明 back out!
+	if _, err := hs2.DeleteAlias("明明"); err != nil {
+		t.Fatalf("DeleteAlias failed: %v", err)
+	}
+	respAfter := hs2.Query("", "", 50)
+	if len(respAfter.Leaderboard) != 2 {
+		t.Fatalf("expected 2 players after deleting alias 明明, got %+v", respAfter.Leaderboard)
+	}
+}

@@ -97,6 +97,12 @@ type ServerSummary struct {
 	ByEdition    map[string]EditionServerStats `json:"by_edition"`
 }
 
+// PlayerAlias maps a secondary/old nickname to a canonical main nickname for stats aggregation.
+type PlayerAlias struct {
+	Alias  string `json:"alias"`
+	Target string `json:"target"`
+}
+
 // StatsResponse is returned by GET /v1/stats/history.
 type StatsResponse struct {
 	TotalMatches   int           `json:"total_matches"`
@@ -105,19 +111,22 @@ type StatsResponse struct {
 	ServerSummary  ServerSummary `json:"server_summary"`
 	SelectedPlayer *PlayerStats  `json:"selected_player,omitempty"`
 	Matches        []MatchRecord `json:"matches"`
+	Aliases        []PlayerAlias `json:"aliases"`
 }
 
 type historyFilePayload struct {
 	Version int           `json:"version"`
 	Matches []MatchRecord `json:"matches"`
+	Aliases []PlayerAlias `json:"aliases,omitempty"`
 }
 
-// HistoryStore manages thread-safe match history with atomic JSON file persistence.
+// HistoryStore manages thread-safe match history and player aliases with atomic JSON file persistence.
 type HistoryStore struct {
 	mu         sync.RWMutex
 	filePath   string
 	maxMatches int
 	matches    []MatchRecord
+	aliases    map[string]PlayerAlias // canonicalNickKey(alias) -> PlayerAlias
 }
 
 // NewHistoryStore initializes a HistoryStore backed by <dataDir>/match_history.json.
@@ -126,6 +135,7 @@ func NewHistoryStore(dataDir string) (*HistoryStore, error) {
 	hs := &HistoryStore{
 		maxMatches: defaultMaxMatches,
 		matches:    []MatchRecord{},
+		aliases:    make(map[string]PlayerAlias),
 	}
 	dir := strings.TrimSpace(dataDir)
 	if dir != "" {
@@ -158,6 +168,19 @@ func (h *HistoryStore) loadFromDisk() error {
 	if payload.Matches != nil {
 		h.matches = payload.Matches
 	}
+	if h.aliases == nil {
+		h.aliases = make(map[string]PlayerAlias)
+	}
+	for _, a := range payload.Aliases {
+		ak := canonicalNickKey(a.Alias)
+		tk := canonicalNickKey(a.Target)
+		if ak != "" && tk != "" && ak != tk {
+			h.aliases[ak] = PlayerAlias{
+				Alias:  strings.TrimSpace(a.Alias),
+				Target: strings.TrimSpace(a.Target),
+			}
+		}
+	}
 	return nil
 }
 
@@ -172,6 +195,7 @@ func (h *HistoryStore) saveToDiskLocked() error {
 	payload := historyFilePayload{
 		Version: 1,
 		Matches: h.matches,
+		Aliases: h.sortedAliasesLocked(),
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
@@ -345,12 +369,31 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 	h.mu.RLock()
 	snapshot := make([]MatchRecord, len(h.matches))
 	copy(snapshot, h.matches)
+	aliasSnapshot := make(map[string]string, len(h.aliases))
+	for k, a := range h.aliases {
+		aliasSnapshot[k] = a.Target
+	}
+	aliasList := h.sortedAliasesLocked()
 	h.mu.RUnlock()
+
+	applyAlias := func(name string) string {
+		cur := strings.TrimSpace(name)
+		// Guard against any hypothetical cycle with a small step cap
+		for i := 0; i < 8 && cur != ""; i++ {
+			next, ok := aliasSnapshot[canonicalNickKey(cur)]
+			if !ok || next == "" || canonicalNickKey(next) == canonicalNickKey(cur) {
+				break
+			}
+			cur = next
+		}
+		return cur
+	}
 
 	// Build cross-match identity map from FULL history (newest-first) BEFORE edition filtering:
 	// 1. Any user_id that has ever used a non-placeholder nickname maps all of its records
 	//    (including default placeholders like "玩家6" / "Player" or prior renames) to its latest real nickname.
-	// 2. Nicknames differing only by ASCII case or surrounding whitespace (e.g. "alice" vs "Alice")
+	// 2. Manual player aliases (alias -> target) remap old/cross-browser names onto the chosen main name.
+	// 3. Nicknames differing only by ASCII case or surrounding whitespace (e.g. "alice" vs "Alice")
 	//    merge under the same canonical key, displaying the most-used (tie-break: most recent) spelling.
 	userIDRealNick := make(map[string]string)
 	for _, m := range snapshot {
@@ -369,12 +412,17 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 	}
 
 	resolveRawNick := func(p MatchPlayer) string {
+		raw := strings.TrimSpace(p.Nickname)
+		// Check explicit alias on the original nickname first (e.g. manual "玩家6 -> DD" even across user_ids)
+		if mapped := applyAlias(raw); canonicalNickKey(mapped) != canonicalNickKey(raw) {
+			return mapped
+		}
 		if !p.IsBot && p.UserID != "" {
 			if realNick, ok := userIDRealNick[p.UserID]; ok {
-				return realNick
+				return applyAlias(realNick)
 			}
 		}
-		return strings.TrimSpace(p.Nickname)
+		return applyAlias(raw)
 	}
 
 	// Pick canonical display spelling per case-insensitive key across all human records
@@ -433,7 +481,7 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 		return key, name
 	}
 
-	nickFilterKey := canonicalNickKey(nickFilter)
+	nickFilterKey := canonicalNickKey(applyAlias(nickFilter))
 
 	// Filter by edition first if requested
 	edMatches := make([]MatchRecord, 0, len(snapshot))
@@ -624,7 +672,100 @@ func (h *HistoryStore) Query(nickname string, edition string, limit int) StatsRe
 		ServerSummary:  srv,
 		SelectedPlayer: selected,
 		Matches:        filteredMatches,
+		Aliases:        aliasList,
 	}
+}
+
+// AddAlias registers a persistent nickname merge rule (alias -> target), flattening transitive chains
+// and preventing self-loops/cycles.
+func (h *HistoryStore) AddAlias(alias, target string) ([]PlayerAlias, error) {
+	a := strings.TrimSpace(alias)
+	t := strings.TrimSpace(target)
+	ak := canonicalNickKey(a)
+	tk := canonicalNickKey(t)
+	if ak == "" || tk == "" {
+		return nil, fmt.Errorf("旧昵称和主昵称均不能为空")
+	}
+	if len([]rune(a)) > 32 || len([]rune(t)) > 32 {
+		return nil, fmt.Errorf("昵称长度不能超过 32 个字符")
+	}
+	if ak == tk {
+		return nil, fmt.Errorf("旧昵称与主昵称相同，无需合并")
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.aliases == nil {
+		h.aliases = make(map[string]PlayerAlias)
+	}
+
+	// If target was itself mapped to an even newer canonical target (unless flipping a direct pair), flatten to root
+	if existingTarget, ok := h.aliases[tk]; ok {
+		if canonicalNickKey(existingTarget.Target) == ak {
+			// User is reversing A -> B into B -> A: drop old reverse link cleanly
+			delete(h.aliases, tk)
+		} else {
+			t = existingTarget.Target
+			tk = canonicalNickKey(t)
+		}
+	}
+	if ak == tk {
+		return nil, fmt.Errorf("不能形成循环别名")
+	}
+
+	h.aliases[ak] = PlayerAlias{Alias: a, Target: t}
+	// Flatten any existing rules whose target was `alias` so they point directly to `t`
+	for k, rule := range h.aliases {
+		if k != ak && canonicalNickKey(rule.Target) == ak {
+			rule.Target = t
+			h.aliases[k] = rule
+		}
+	}
+
+	if err := h.saveToDiskLocked(); err != nil {
+		return nil, err
+	}
+	return h.sortedAliasesLocked(), nil
+}
+
+// DeleteAlias removes a previously registered nickname alias rule.
+func (h *HistoryStore) DeleteAlias(alias string) ([]PlayerAlias, error) {
+	ak := canonicalNickKey(alias)
+	if ak == "" {
+		return nil, fmt.Errorf("alias required")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.aliases[ak]; !ok {
+		return h.sortedAliasesLocked(), nil
+	}
+	delete(h.aliases, ak)
+	if err := h.saveToDiskLocked(); err != nil {
+		return nil, err
+	}
+	return h.sortedAliasesLocked(), nil
+}
+
+// ListAliases returns all configured player alias rules sorted by target then alias.
+func (h *HistoryStore) ListAliases() []PlayerAlias {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.sortedAliasesLocked()
+}
+
+func (h *HistoryStore) sortedAliasesLocked() []PlayerAlias {
+	out := make([]PlayerAlias, 0, len(h.aliases))
+	for _, a := range h.aliases {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ti, tj := canonicalNickKey(out[i].Target), canonicalNickKey(out[j].Target)
+		if ti != tj {
+			return ti < tj
+		}
+		return canonicalNickKey(out[i].Alias) < canonicalNickKey(out[j].Alias)
+	})
+	return out
 }
 
 func canonicalNickKey(name string) string {

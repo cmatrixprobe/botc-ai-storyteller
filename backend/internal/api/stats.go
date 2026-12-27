@@ -70,10 +70,66 @@ func (s *Server) fetchStatsHistory(w http.ResponseWriter, r *http.Request) {
 				},
 			},
 			Matches: []stats.MatchRecord{},
+			Aliases: []stats.PlayerAlias{},
 		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *Server) addStatsAlias(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeStatsRequest(r) {
+		http.Error(w, "访问口令错误或未填写，请先在首页输入访问口令", http.StatusForbidden)
+		return
+	}
+	if s.history == nil {
+		http.Error(w, "history store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var req struct {
+		Alias  string `json:"alias"`
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "无效的 JSON 请求", http.StatusBadRequest)
+		return
+	}
+	aliases, err := s.history.AddAlias(req.Alias, req.Target)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"ok":      true,
+		"aliases": aliases,
+	})
+}
+
+func (s *Server) deleteStatsAlias(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeStatsRequest(r) {
+		http.Error(w, "访问口令错误或未填写，请先在首页输入访问口令", http.StatusForbidden)
+		return
+	}
+	if s.history == nil {
+		http.Error(w, "history store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	alias := strings.TrimSpace(r.URL.Query().Get("alias"))
+	if alias == "" {
+		http.Error(w, "alias required", http.StatusBadRequest)
+		return
+	}
+	aliases, err := s.history.DeleteAlias(alias)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"ok":      true,
+		"aliases": aliases,
+	})
 }

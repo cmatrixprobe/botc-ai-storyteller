@@ -107,7 +107,69 @@
 
           <!-- Player Leaderboard -->
           <div v-if="leaderboard.length > 0" class="stats-section">
-            <div class="stats-list-title">玩家胜率榜（点击昵称查看个人明细）</div>
+            <div class="stats-section-head">
+              <div class="stats-list-title">玩家胜率榜（点击昵称查看个人明细）</div>
+              <button
+                class="stats-pill stats-pill--sm"
+                :class="{ active: showAliasPanel }"
+                @click="showAliasPanel = !showAliasPanel"
+              >
+                <font-awesome-icon icon="link" />
+                合并别名<template v-if="aliases.length > 0"> ({{ aliases.length }})</template>
+              </button>
+            </div>
+
+            <!-- Collapsible Manual Player Alias Merge Panel -->
+            <div v-if="showAliasPanel" class="stats-alias-panel">
+              <div class="stats-alias-panel__hint">
+                把不同浏览器或改名前后的昵称合并为同一位玩家（立即生效，可随时撤销）：
+              </div>
+              <div class="stats-alias-panel__form">
+                <select v-model="aliasSource" class="stats-alias-input" aria-label="旧昵称">
+                  <option value="">选择旧昵称…</option>
+                  <option v-for="p in leaderboard" :key="'src-' + p.nickname" :value="p.nickname">
+                    {{ p.nickname }} ({{ p.played + p.dm_games }}局)
+                  </option>
+                  <option value="__custom__">手动输入其他昵称…</option>
+                </select>
+                <input
+                  v-if="aliasSource === '__custom__'"
+                  v-model.trim="aliasCustomSource"
+                  type="text"
+                  maxlength="32"
+                  class="stats-alias-input"
+                  placeholder="输入旧昵称（如 玩家6）"
+                />
+                <span class="stats-alias-arrow">→</span>
+                <select v-model="aliasTarget" class="stats-alias-input" aria-label="合并到主昵称">
+                  <option value="">合并到主昵称…</option>
+                  <option
+                    v-for="p in targetCandidates"
+                    :key="'tgt-' + p.nickname"
+                    :value="p.nickname"
+                  >{{ p.nickname }}</option>
+                </select>
+                <button
+                  class="stats-alias-btn"
+                  :disabled="aliasSaving || !effectiveAliasSource || !aliasTarget"
+                  @click="submitAlias"
+                >{{ aliasSaving ? '合并中…' : '确认合并' }}</button>
+              </div>
+              <div v-if="aliasError" class="stats-alias-err">{{ aliasError }}</div>
+              <div v-if="aliases.length > 0" class="stats-alias-chips">
+                <span v-for="a in aliases" :key="a.alias" class="stats-alias-chip">
+                  <span>{{ a.alias }} → <strong>{{ a.target }}</strong></span>
+                  <button
+                    class="stats-alias-chip__del"
+                    :disabled="aliasSaving"
+                    @click="removeAlias(a.alias)"
+                    aria-label="撤销合并"
+                    title="撤销此合并规则"
+                  >×</button>
+                </span>
+              </div>
+            </div>
+
             <div class="stats-board">
               <button
                 v-for="(p, idx) in leaderboard"
@@ -318,10 +380,30 @@ export default {
       selectedNick: "__all__",
       expandedMatchId: "",
       activeReview: null,
-      loadingReview: false
+      loadingReview: false,
+      showAliasPanel: false,
+      aliasSource: "",
+      aliasCustomSource: "",
+      aliasTarget: "",
+      aliasSaving: false,
+      aliasError: ""
     };
   },
   computed: {
+    aliases() {
+      return (this.statsData && Array.isArray(this.statsData.aliases))
+        ? this.statsData.aliases
+        : [];
+    },
+    effectiveAliasSource() {
+      return this.aliasSource === "__custom__"
+        ? String(this.aliasCustomSource || "").trim()
+        : String(this.aliasSource || "").trim();
+    },
+    targetCandidates() {
+      const src = this.effectiveAliasSource.toLowerCase();
+      return this.leaderboard.filter(p => p && String(p.nickname || "").trim().toLowerCase() !== src);
+    },
     totalMatches() {
       return this.statsData ? (this.statsData.total_matches || 0) : 0;
     },
@@ -427,16 +509,12 @@ export default {
         if (applyDefaultNick) {
           const nick = String(this.defaultNickname || "").trim();
           const nicks = Array.isArray(data.nicknames) ? data.nicknames : [];
-          if (nick && nicks.includes(nick)) {
-            this.selectedNick = nick;
-          } else {
-            this.selectedNick = "__all__";
-          }
+          const hit = nick ? nicks.find(n => String(n || "").toLowerCase() === nick.toLowerCase()) : "";
+          this.selectedNick = hit || "__all__";
         } else if (this.selectedNick !== "__all__") {
           const nicks = Array.isArray(data.nicknames) ? data.nicknames : [];
-          if (!nicks.includes(this.selectedNick)) {
-            this.selectedNick = "__all__";
-          }
+          const hit = nicks.find(n => String(n || "").toLowerCase() === String(this.selectedNick || "").toLowerCase());
+          this.selectedNick = hit || "__all__";
         }
       } catch (e) {
         this.error = e.message || "无法连接服务端获取历史战绩";
@@ -446,6 +524,37 @@ export default {
     },
     toggleExpand(matchId) {
       this.expandedMatchId = this.expandedMatchId === matchId ? "" : matchId;
+    },
+    async submitAlias() {
+      const src = this.effectiveAliasSource;
+      const tgt = String(this.aliasTarget || "").trim();
+      if (!src || !tgt) return;
+      this.aliasSaving = true;
+      this.aliasError = "";
+      try {
+        await apiService.addStatsAlias(src, tgt);
+        this.aliasSource = "";
+        this.aliasCustomSource = "";
+        this.aliasTarget = "";
+        await this.loadStats(false);
+      } catch (e) {
+        this.aliasError = (e && e.message) || "合并失败";
+      } finally {
+        this.aliasSaving = false;
+      }
+    },
+    async removeAlias(aliasName) {
+      if (!aliasName) return;
+      this.aliasSaving = true;
+      this.aliasError = "";
+      try {
+        await apiService.deleteStatsAlias(aliasName);
+        await this.loadStats(false);
+      } catch (e) {
+        this.aliasError = (e && e.message) || "撤销失败";
+      } finally {
+        this.aliasSaving = false;
+      }
     },
     async openMatchReview(roomId) {
       if (!roomId || this.loadingReview) return;
@@ -659,6 +768,126 @@ export default {
   opacity: 0.6;
   margin-bottom: 8px;
   text-align: left;
+}
+
+.stats-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+
+  .stats-list-title {
+    margin-bottom: 0;
+  }
+}
+
+.stats-pill--sm {
+  font-size: 0.72rem;
+  padding: 3px 9px;
+}
+
+.stats-alias-panel {
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba($townsfolk, 0.3);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  text-align: left;
+
+  &__hint {
+    font-size: 0.73rem;
+    opacity: 0.72;
+    margin-bottom: 8px;
+  }
+
+  &__form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+}
+
+.stats-alias-input {
+  flex: 1 1 120px;
+  min-width: 110px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 0.78rem;
+  outline: none;
+
+  option {
+    background: #1b1824;
+    color: #fff;
+  }
+
+  &:focus {
+    border-color: rgba($townsfolk, 0.75);
+  }
+}
+
+.stats-alias-arrow {
+  font-size: 0.85rem;
+  opacity: 0.65;
+}
+
+.stats-alias-btn {
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba($townsfolk, 0.65);
+  background: rgba($townsfolk, 0.25);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.stats-alias-err {
+  margin-top: 6px;
+  font-size: 0.73rem;
+  color: #ff8a80;
+}
+
+.stats-alias-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.stats-alias-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 0.73rem;
+
+  &__del {
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.7);
+    cursor: pointer;
+    font-size: 0.9rem;
+    line-height: 1;
+    padding: 0 2px;
+
+    &:hover {
+      color: #ff8a80;
+    }
+  }
 }
 
 .stats-board {

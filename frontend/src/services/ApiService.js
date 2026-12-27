@@ -545,6 +545,39 @@ class ApiService {
   }
 
   /**
+   * Merge an alias/old nickname into a canonical target nickname for server-side stats.
+   * Backend: POST /v1/stats/aliases { alias, target }
+   */
+  async addStatsAlias(alias, target) {
+    const response = await fetch(`${API_BASE}/v1/stats/aliases`, {
+      method: 'POST',
+      headers: this._authOrPasscodeHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ alias: String(alias || '').trim(), target: String(target || '').trim() })
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text.trim() || `合并别名失败 (${response.status})`);
+    }
+    return response.json();
+  }
+
+  /**
+   * Remove a player nickname alias merge rule.
+   * Backend: DELETE /v1/stats/aliases?alias=...
+   */
+  async deleteStatsAlias(alias) {
+    const response = await fetch(`${API_BASE}/v1/stats/aliases?alias=${encodeURIComponent(String(alias || '').trim())}`, {
+      method: 'DELETE',
+      headers: this._authOrPasscodeHeaders()
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text.trim() || `撤销别名失败 (${response.status})`);
+    }
+    return response.json();
+  }
+
+  /**
    * Submit a user bug report or feature suggestion.
    * Backend: POST /v1/feedback
    */
