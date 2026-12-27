@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
@@ -151,14 +152,28 @@ func resolveRavenkeeperWakeAndChain(state State, cmd types.CommandEnvelope, targ
 	if !skippedByHost && len(targetIDs) > 0 {
 		tid := targetIDs[0]
 		if target, ok := state.Players[tid]; ok && !target.IsDM {
-			mal := isPlayerMalfunctioning(state, rkUID) || isVortoxActiveOnBoard(state)
+			ctx := buildGameContextWithJudge(state, judge)
+			agent := game.NewNightAgent(ctx)
+			res, err := agent.ResolveAbility(game.AbilityRequest{
+				UserID:       rkUID,
+				RoleID:       "ravenkeeper",
+				TargetIDs:    []string{tid},
+				IsFirstNight: false,
+				NightNumber:  state.NightCount,
+			})
 			shownRole := target.TrueRole
-			if mal {
-				for _, r := range game.GetRolesByEdition(game.Edition(state.Edition)) {
-					if r.ID != target.TrueRole {
-						shownRole = r.ID
-						break
+			isFalse := false
+			if err == nil && res != nil && res.Information != nil {
+				isFalse = res.Information.IsFalse
+				if m, ok := res.Information.Content.(map[string]interface{}); ok {
+					if r, ok := m["role"].(string); ok && r != "" {
+						shownRole = r
 					}
+				}
+			} else {
+				isFalse = isPlayerMalfunctioning(state, rkUID) || isVortoxActiveOnBoard(state)
+				if isFalse {
+					shownRole = pickRandomEditionRoleExcluding(state.Edition, target.TrueRole)
 				}
 			}
 			roleCN := roleNameCN(shownRole)
@@ -169,16 +184,39 @@ func resolveRavenkeeperWakeAndChain(state State, cmd types.CommandEnvelope, targ
 				"content":   fmt.Sprintf(`{"target":"%s","role":"%s"}`, tid, shownRole),
 				"message":   fmt.Sprintf("你临终查验了 %d号(%s)，得知其角色为【%s】", target.SeatNumber, target.Name, roleCN),
 			}
-			if mal {
+			if isFalse {
 				infoPayload["is_false"] = "true"
 			}
 			events = append(events, newEvent(cmd, "night.info", infoPayload))
+
+			nowMs := fmt.Sprintf("%d", time.Now().UnixMilli())
+			for _, rec := range ctx.Decisions {
+				playerName := ""
+				if p, ok := state.Players[rec.UserID]; ok {
+					playerName = p.Name
+				}
+				given := rec.GivenResult
+				if rec.Reasoning != "" {
+					given = fmt.Sprintf("%s（AI平衡理由：%s）", rec.GivenResult, rec.Reasoning)
+				}
+				events = append(events, newEvent(cmd, "ai.decision", map[string]string{
+					"night":        fmt.Sprintf("%d", state.NightCount),
+					"user_id":      rec.UserID,
+					"player_name":  playerName,
+					"role":         rec.Role,
+					"targets":      rec.Targets,
+					"true_result":  rec.TrueResult,
+					"given_result": given,
+					"is_poisoned":  fmt.Sprintf("%t", rec.IsPoisoned),
+					"is_drunk":     fmt.Sprintf("%t", rec.IsDrunk),
+					"timestamp":    nowMs,
+				}))
+			}
 		}
 	}
 
 	stateCopy := state.Copy()
 	applyEventsToState(&stateCopy, events)
-	_ = judge
 
 	// Chain into Barber swap if Barber ALSO died tonight!
 	if stateCopy.SnV != nil && stateCopy.SnV.BarberDied {

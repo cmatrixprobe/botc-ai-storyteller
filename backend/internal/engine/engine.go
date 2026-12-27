@@ -1851,6 +1851,7 @@ func buildGameContextWithJudge(state State, judge game.StorytellerJudge) *game.G
 	}
 
 	ctx := &game.GameContext{
+		Edition:             game.Edition(state.Edition),
 		Players:             make(map[string]*game.PlayerState),
 		SeatOrder:           state.SeatOrder,
 		PoisonedIDs:         make(map[string]bool),

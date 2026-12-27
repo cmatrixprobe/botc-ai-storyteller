@@ -97,4 +97,30 @@ func TestProjection_N01_NoSecretStateLeakToNonDM(t *testing.T) {
 	if Project(evilMsg, st, types.Viewer{UserID: "p2", IsDM: false}) != nil {
 		t.Fatal("N01/Marionette leak: Marionette must NOT receive evil_team.chat!")
 	}
+
+	// red_herring.assigned and poison.cleared must NEVER be broadcast to non-DM players!
+	rhEv := types.Event{EventType: "red_herring.assigned", Payload: []byte(`{"user_id":"p1"}`)}
+	if Project(rhEv, st, types.Viewer{UserID: "p1", IsDM: false}) != nil {
+		t.Fatal("privacy leak: red_herring.assigned must NOT be visible to non-DM players")
+	}
+	if Project(rhEv, st, types.Viewer{UserID: "dm", IsDM: true}) == nil {
+		t.Fatal("expected DM to receive red_herring.assigned")
+	}
+	pcEv := types.Event{EventType: "poison.cleared", Payload: []byte(`null`)}
+	if Project(pcEv, st, types.Viewer{UserID: "p1", IsDM: false}) != nil {
+		t.Fatal("privacy leak: poison.cleared must NOT be visible to non-DM players")
+	}
+
+	// reminder.added: Butler master reminder only visible to that player & DM, never other players; secret reminders blocked for all non-DM!
+	masterEv := types.Event{EventType: "reminder.added", Payload: []byte(`{"user_id":"p1","reminder":"master:p2"}`)}
+	if Project(masterEv, st, types.Viewer{UserID: "p2", IsDM: false}) != nil {
+		t.Fatal("privacy leak: Butler master reminder leaked to another player")
+	}
+	if Project(masterEv, st, types.Viewer{UserID: "p1", IsDM: false}) == nil {
+		t.Fatal("expected Butler to receive own master reminder")
+	}
+	secretRemEv := types.Event{EventType: "reminder.added", Payload: []byte(`{"user_id":"p1","reminder":"slayer_real_used"}`)}
+	if Project(secretRemEv, st, types.Viewer{UserID: "p1", IsDM: false}) != nil {
+		t.Fatal("privacy leak: secret reminder must NOT be visible to non-DM player")
+	}
 }

@@ -382,3 +382,113 @@ func handleTransferOwner(state State, cmd types.CommandEnvelope) ([]types.Event,
 		"new_owner_name": targetName,
 	})}, acceptedResult(cmd.CommandID), nil
 }
+
+// pickFalseIntInRange picks a uniformly random integer in [minVal, maxVal] guaranteed != trueVal.
+// Eliminates deterministic +1%3 bias (e.g. 1 always becoming 2 and never 0) while guaranteeing false info.
+func pickFalseIntInRange(trueVal, minVal, maxVal int) int {
+	if maxVal < minVal {
+		maxVal = minVal
+	}
+	cands := make([]int, 0, maxVal-minVal+1)
+	for v := minVal; v <= maxVal; v++ {
+		if v != trueVal {
+			cands = append(cands, v)
+		}
+	}
+	if len(cands) == 0 {
+		if trueVal > minVal {
+			return trueVal - 1
+		}
+		return trueVal + 1
+	}
+	return cands[expRandInt(len(cands))]
+}
+
+// pickRandomEditionRoleByType picks a random role ID of roleType from the given edition (falling back to
+// fallbackEdition then global roles of that type), excluding any IDs in exclude.
+func pickRandomEditionRoleByType(edition string, fallbackEdition game.Edition, roleType game.RoleType, exclude ...string) string {
+	skip := make(map[string]bool, len(exclude))
+	for _, id := range exclude {
+		if id != "" {
+			skip[id] = true
+		}
+	}
+	collect := func(roles []game.Role) []string {
+		var out []string
+		for _, r := range roles {
+			if r.Type == roleType && !skip[r.ID] {
+				out = append(out, r.ID)
+			}
+		}
+		return out
+	}
+	pool := collect(game.GetRolesByEditionAndType(game.Edition(edition), roleType))
+	if len(pool) == 0 && fallbackEdition != "" {
+		pool = collect(game.GetRolesByEditionAndType(fallbackEdition, roleType))
+	}
+	if len(pool) == 0 {
+		pool = collect(game.GetRolesByType(roleType))
+	}
+	if len(pool) == 0 {
+		return ""
+	}
+	return pool[expRandInt(len(pool))]
+}
+
+// pickRandomEditionRoleExcluding picks a random role ID from the given edition excluding any listed IDs.
+func pickRandomEditionRoleExcluding(edition string, exclude ...string) string {
+	skip := make(map[string]bool, len(exclude))
+	for _, id := range exclude {
+		if id != "" {
+			skip[id] = true
+		}
+	}
+	var pool []string
+	for _, r := range game.GetRolesByEdition(game.Edition(edition)) {
+		if !skip[r.ID] {
+			pool = append(pool, r.ID)
+		}
+	}
+	if len(pool) == 0 {
+		return "washerwoman"
+	}
+	return pool[expRandInt(len(pool))]
+}
+
+func shuffleStringSlice(items []string) {
+	for i := len(items) - 1; i > 0; i-- {
+		j := expRandInt(i + 1)
+		items[i], items[j] = items[j], items[i]
+	}
+}
+
+// ensureRedHerringAssignedEvent assigns a permanent Good Red Herring if a Fortune Teller enters play
+// mid-game (e.g., via Philosopher or Pit-Hag on mixed editions) when none was assigned at setup.
+func ensureRedHerringAssignedEvent(state *State, cmd types.CommandEnvelope, fortuneTellerUID string) []types.Event {
+	if state.RedHerringID != "" {
+		return nil
+	}
+	var pool, fallback []string
+	for uid, p := range state.Players {
+		if p.IsDM || p.Team != "good" {
+			continue
+		}
+		if uid != fortuneTellerUID {
+			pool = append(pool, uid)
+		} else {
+			fallback = append(fallback, uid)
+		}
+	}
+	if len(pool) == 0 {
+		pool = fallback
+	}
+	if len(pool) == 0 {
+		return nil
+	}
+	chosen := pool[expRandInt(len(pool))]
+	state.RedHerringID = chosen
+	return []types.Event{newEvent(cmd, "red_herring.assigned", map[string]string{
+		"user_id": chosen,
+	})}
+}
+

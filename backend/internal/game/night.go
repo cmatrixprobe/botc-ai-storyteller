@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"strings"
 )
 
 // AbilityResult represents the result of using an ability.
@@ -51,6 +50,7 @@ type AbilityRequest struct {
 
 // GameContext provides game state for ability resolution.
 type GameContext struct {
+	Edition             Edition
 	Players             map[string]*PlayerState
 	SeatOrder           []string // UserIDs in seat order
 	PoisonedIDs         map[string]bool
@@ -214,27 +214,31 @@ func (na *NightAgent) resolveWasherwoman(req AbilityRequest, malfunctioning bool
 		if townsfolkID != "" {
 			trueSummary = fmt.Sprintf("真实镇民候选例如 %s(%s)", na.getPlayerName(townsfolkID), getRoleDisplayName(townfolkRole))
 		}
-		allowedRoles := roleIDsByType(RoleTownsfolk, req.RoleID)
-		if dec := na.askMalfunctionJudge(req, trueSummary, others, allowedRoles, 0, 0); dec != nil && len(dec.PlayerIDs) == 2 && dec.RoleID != "" {
-			msg := fmt.Sprintf("你得知：%s 或 %s 中有一人是 %s",
-				na.getPlayerName(dec.PlayerIDs[0]), na.getPlayerName(dec.PlayerIDs[1]), getRoleDisplayName(dec.RoleID))
-			result.Message = msg
-			result.Information = &AbilityInfo{
-				Type:    "washerwoman",
-				Content: map[string]interface{}{"players": dec.PlayerIDs, "role": dec.RoleID},
-				IsFalse: true,
+		allowedRoles := na.editionRoleIDsByType(RoleTownsfolk, req.RoleID)
+		if dec := na.askMalfunctionJudge(req, trueSummary, others, allowedRoles, 0, 0); dec != nil {
+			if na.isValidFalsePairDecision(req.UserID, dec.PlayerIDs, dec.RoleID, others, allowedRoles) {
+				msg := fmt.Sprintf("你得知：%s 或 %s 中有一人是 %s",
+					na.getPlayerName(dec.PlayerIDs[0]), na.getPlayerName(dec.PlayerIDs[1]), getRoleDisplayName(dec.RoleID))
+				result.Message = msg
+				result.Information = &AbilityInfo{
+					Type:    "washerwoman",
+					Content: map[string]interface{}{"players": dec.PlayerIDs, "role": dec.RoleID},
+					IsFalse: true,
+				}
+				na.recordDecision(JudgeRecord{
+					Kind:        "malfunction_info",
+					UserID:      req.UserID,
+					Role:        req.RoleID,
+					TrueResult:  trueSummary,
+					GivenResult: msg,
+					IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
+					IsDrunk:     req.UserID == na.ctx.DrunkID,
+					Reasoning:   dec.Reasoning,
+				})
+				return result, nil
 			}
-			na.recordDecision(JudgeRecord{
-				Kind:        "malfunction_info",
-				UserID:      req.UserID,
-				Role:        req.RoleID,
-				TrueResult:  trueSummary,
-				GivenResult: msg,
-				IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
-				IsDrunk:     req.UserID == na.ctx.DrunkID,
-				Reasoning:   dec.Reasoning,
-			})
-			return result, nil
+			slog.Warn("ai.judge: malfunctioning washerwoman decision matched truth or invalid, using fallback",
+				"players", dec.PlayerIDs, "role", dec.RoleID)
 		}
 
 		fakePlayers, fakeRole, ok := na.buildFalsePairInfo(req.UserID, RoleTownsfolk, townfolkRole, req.RoleID)
@@ -307,29 +311,40 @@ func (na *NightAgent) resolveLibrarian(req AbilityRequest, malfunctioning bool) 
 		if outsiderID != "" {
 			trueSummary = fmt.Sprintf("真实外来者为 %s(%s)", na.getPlayerName(outsiderID), getRoleDisplayName(outsiderRole))
 		}
-		allowedRoles := roleIDsByType(RoleOutsider, req.RoleID)
+		hasRealOutsider := false
+		for _, uid := range others {
+			if p := na.ctx.Players[uid]; p != nil {
+				if r := GetRoleByID(p.TrueRole); r != nil && r.Type == RoleOutsider {
+					hasRealOutsider = true
+					break
+				}
+			}
+		}
+		allowedRoles := na.editionRoleIDsByType(RoleOutsider, req.RoleID)
 		if dec := na.askMalfunctionJudge(req, trueSummary, others, allowedRoles, 0, 0); dec != nil {
 			if dec.NoOutsiders {
-				msg := "你得知：场上没有外来者"
-				result.Message = msg
-				result.Information = &AbilityInfo{
-					Type:    "librarian",
-					Content: map[string]interface{}{"no_outsiders": true},
-					IsFalse: true,
+				if hasRealOutsider {
+					msg := "你得知：场上没有外来者"
+					result.Message = msg
+					result.Information = &AbilityInfo{
+						Type:    "librarian",
+						Content: map[string]interface{}{"no_outsiders": true},
+						IsFalse: true,
+					}
+					na.recordDecision(JudgeRecord{
+						Kind:        "malfunction_info",
+						UserID:      req.UserID,
+						Role:        req.RoleID,
+						TrueResult:  trueSummary,
+						GivenResult: msg,
+						IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
+						IsDrunk:     req.UserID == na.ctx.DrunkID,
+						Reasoning:   dec.Reasoning,
+					})
+					return result, nil
 				}
-				na.recordDecision(JudgeRecord{
-					Kind:        "malfunction_info",
-					UserID:      req.UserID,
-					Role:        req.RoleID,
-					TrueResult:  trueSummary,
-					GivenResult: msg,
-					IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
-					IsDrunk:     req.UserID == na.ctx.DrunkID,
-					Reasoning:   dec.Reasoning,
-				})
-				return result, nil
-			}
-			if len(dec.PlayerIDs) == 2 && dec.RoleID != "" {
+				slog.Warn("ai.judge: malfunctioning librarian returned no_outsiders when 0 outsiders exist, using fallback")
+			} else if na.isValidFalsePairDecision(req.UserID, dec.PlayerIDs, dec.RoleID, others, allowedRoles) {
 				msg := fmt.Sprintf("你得知：%s 或 %s 中有一人是 %s",
 					na.getPlayerName(dec.PlayerIDs[0]), na.getPlayerName(dec.PlayerIDs[1]), getRoleDisplayName(dec.RoleID))
 				result.Message = msg
@@ -349,6 +364,9 @@ func (na *NightAgent) resolveLibrarian(req AbilityRequest, malfunctioning bool) 
 					Reasoning:   dec.Reasoning,
 				})
 				return result, nil
+			} else {
+				slog.Warn("ai.judge: malfunctioning librarian decision matched truth or invalid, using fallback",
+					"players", dec.PlayerIDs, "role", dec.RoleID)
 			}
 		}
 
@@ -444,27 +462,31 @@ func (na *NightAgent) resolveInvestigator(req AbilityRequest, malfunctioning boo
 		if minionID != "" {
 			trueSummary = fmt.Sprintf("真实爪牙候选为 %s(%s)", na.getPlayerName(minionID), getRoleDisplayName(minionRole))
 		}
-		allowedRoles := roleIDsByType(RoleMinion)
-		if dec := na.askMalfunctionJudge(req, trueSummary, others, allowedRoles, 0, 0); dec != nil && len(dec.PlayerIDs) == 2 && dec.RoleID != "" {
-			msg := fmt.Sprintf("你得知：%s 或 %s 中有一人是 %s",
-				na.getPlayerName(dec.PlayerIDs[0]), na.getPlayerName(dec.PlayerIDs[1]), getRoleDisplayName(dec.RoleID))
-			result.Message = msg
-			result.Information = &AbilityInfo{
-				Type:    "investigator",
-				Content: map[string]interface{}{"players": dec.PlayerIDs, "role": dec.RoleID},
-				IsFalse: true,
+		allowedRoles := na.editionRoleIDsByType(RoleMinion)
+		if dec := na.askMalfunctionJudge(req, trueSummary, others, allowedRoles, 0, 0); dec != nil {
+			if na.isValidFalsePairDecision(req.UserID, dec.PlayerIDs, dec.RoleID, others, allowedRoles) {
+				msg := fmt.Sprintf("你得知：%s 或 %s 中有一人是 %s",
+					na.getPlayerName(dec.PlayerIDs[0]), na.getPlayerName(dec.PlayerIDs[1]), getRoleDisplayName(dec.RoleID))
+				result.Message = msg
+				result.Information = &AbilityInfo{
+					Type:    "investigator",
+					Content: map[string]interface{}{"players": dec.PlayerIDs, "role": dec.RoleID},
+					IsFalse: true,
+				}
+				na.recordDecision(JudgeRecord{
+					Kind:        "malfunction_info",
+					UserID:      req.UserID,
+					Role:        req.RoleID,
+					TrueResult:  trueSummary,
+					GivenResult: msg,
+					IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
+					IsDrunk:     req.UserID == na.ctx.DrunkID,
+					Reasoning:   dec.Reasoning,
+				})
+				return result, nil
 			}
-			na.recordDecision(JudgeRecord{
-				Kind:        "malfunction_info",
-				UserID:      req.UserID,
-				Role:        req.RoleID,
-				TrueResult:  trueSummary,
-				GivenResult: msg,
-				IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
-				IsDrunk:     req.UserID == na.ctx.DrunkID,
-				Reasoning:   dec.Reasoning,
-			})
-			return result, nil
+			slog.Warn("ai.judge: malfunctioning investigator decision matched truth or invalid, using fallback",
+				"players", dec.PlayerIDs, "role", dec.RoleID)
 		}
 
 		fakePlayers, fakeRole, ok := na.buildFalsePairInfo(req.UserID, RoleMinion, minionRole)
@@ -532,34 +554,33 @@ func (na *NightAgent) resolveChef(req AbilityRequest, malfunctioning bool) (*Abi
 			maxPairs = 1
 		}
 		trueSummary := fmt.Sprintf("真实相邻邪恶对数=%d", evilPairs)
-		fakePairs := evilPairs
 		if dec := na.askMalfunctionJudge(req, trueSummary, nil, nil, 0, maxPairs); dec != nil && dec.Count != nil {
-			fakePairs = *dec.Count
-			msg := fmt.Sprintf("你得知：有 %d 对邪恶玩家彼此相邻", fakePairs)
-			result.Message = msg
-			result.Information = &AbilityInfo{
-				Type:    "chef",
-				Content: map[string]interface{}{"pairs": fakePairs},
-				IsFalse: true,
+			if *dec.Count >= 0 && *dec.Count <= maxPairs && *dec.Count != evilPairs {
+				fakePairs := *dec.Count
+				msg := fmt.Sprintf("你得知：有 %d 对邪恶玩家彼此相邻", fakePairs)
+				result.Message = msg
+				result.Information = &AbilityInfo{
+					Type:    "chef",
+					Content: map[string]interface{}{"pairs": fakePairs},
+					IsFalse: true,
+				}
+				na.recordDecision(JudgeRecord{
+					Kind:        "malfunction_info",
+					UserID:      req.UserID,
+					Role:        req.RoleID,
+					TrueResult:  trueSummary,
+					GivenResult: msg,
+					IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
+					IsDrunk:     req.UserID == na.ctx.DrunkID,
+					Reasoning:   dec.Reasoning,
+				})
+				return result, nil
 			}
-			na.recordDecision(JudgeRecord{
-				Kind:        "malfunction_info",
-				UserID:      req.UserID,
-				Role:        req.RoleID,
-				TrueResult:  trueSummary,
-				GivenResult: msg,
-				IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
-				IsDrunk:     req.UserID == na.ctx.DrunkID,
-				Reasoning:   dec.Reasoning,
-			})
-			return result, nil
+			slog.Warn("ai.judge: malfunctioning chef decision matched truth or out of range, using fallback",
+				"true", evilPairs, "given", *dec.Count)
 		}
 
-		if evilPairs == 0 {
-			fakePairs = 1
-		} else {
-			fakePairs = evilPairs - 1
-		}
+		fakePairs := na.pickFalseChefCount(evilPairs, maxPairs)
 		result.Message = fmt.Sprintf("你得知：有 %d 对邪恶玩家彼此相邻", fakePairs)
 		result.Information = &AbilityInfo{
 			Type:    "chef",
@@ -627,28 +648,32 @@ func (na *NightAgent) resolveEmpath(req AbilityRequest, malfunctioning bool) (*A
 	if malfunctioning {
 		trueSummary := fmt.Sprintf("存活邻居(%s,%s)中真实邪恶数=%d", na.getPlayerName(leftUID), na.getPlayerName(rightUID), evilCount)
 		if dec := na.askMalfunctionJudge(req, trueSummary, nil, nil, 0, 2); dec != nil && dec.Count != nil {
-			fakeCount := *dec.Count
-			msg := fmt.Sprintf("你得知：你存活的邻居中有 %d 个邪恶玩家", fakeCount)
-			result.Message = msg
-			result.Information = &AbilityInfo{
-				Type:    "empath",
-				Content: map[string]interface{}{"evil_neighbors": fakeCount},
-				IsFalse: true,
+			if *dec.Count >= 0 && *dec.Count <= 2 && *dec.Count != evilCount {
+				fakeCount := *dec.Count
+				msg := fmt.Sprintf("你得知：你存活的邻居中有 %d 个邪恶玩家", fakeCount)
+				result.Message = msg
+				result.Information = &AbilityInfo{
+					Type:    "empath",
+					Content: map[string]interface{}{"evil_neighbors": fakeCount},
+					IsFalse: true,
+				}
+				na.recordDecision(JudgeRecord{
+					Kind:        "malfunction_info",
+					UserID:      req.UserID,
+					Role:        req.RoleID,
+					TrueResult:  trueSummary,
+					GivenResult: msg,
+					IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
+					IsDrunk:     req.UserID == na.ctx.DrunkID,
+					Reasoning:   dec.Reasoning,
+				})
+				return result, nil
 			}
-			na.recordDecision(JudgeRecord{
-				Kind:        "malfunction_info",
-				UserID:      req.UserID,
-				Role:        req.RoleID,
-				TrueResult:  trueSummary,
-				GivenResult: msg,
-				IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
-				IsDrunk:     req.UserID == na.ctx.DrunkID,
-				Reasoning:   dec.Reasoning,
-			})
-			return result, nil
+			slog.Warn("ai.judge: malfunctioning empath decision matched truth or out of range, using fallback",
+				"true", evilCount, "given", *dec.Count)
 		}
 
-		fakeCount := (evilCount + 1) % 3
+		fakeCount := na.pickFalseEmpathCount(evilCount, leftUID, rightUID)
 		result.Message = fmt.Sprintf("你得知：你存活的邻居中有 %d 个邪恶玩家", fakeCount)
 		result.Information = &AbilityInfo{
 			Type:    "empath",
@@ -693,39 +718,14 @@ func (na *NightAgent) resolveFortuneTeller(req AbilityRequest, malfunctioning bo
 	result := &AbilityResult{Success: true}
 
 	if malfunctioning {
-		trueSummary := fmt.Sprintf("查验 %s 与 %s，真实结果=%s",
-			na.getPlayerName(target1), na.getPlayerName(target2), formatBool(hasDemon, "有恶魔", "没有恶魔"))
-		if dec := na.askMalfunctionJudge(req, trueSummary, nil, nil, 0, 0); dec != nil && dec.HasDemon != nil {
-			given := *dec.HasDemon
-			msg := fmt.Sprintf("你查验了 %s 和 %s：%s",
-				na.getPlayerName(target1), na.getPlayerName(target2),
-				formatBool(given, "有恶魔", "没有恶魔"))
-			result.Message = msg
-			result.Information = &AbilityInfo{
-				Type:    "fortuneteller",
-				Content: map[string]interface{}{"players": req.TargetIDs, "has_demon": given},
-				IsFalse: true,
-			}
-			na.recordDecision(JudgeRecord{
-				Kind:        "malfunction_info",
-				UserID:      req.UserID,
-				Role:        req.RoleID,
-				Targets:     strings.Join(req.TargetIDs, ","),
-				TrueResult:  trueSummary,
-				GivenResult: msg,
-				IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
-				IsDrunk:     req.UserID == na.ctx.DrunkID,
-				Reasoning:   dec.Reasoning,
-			})
-			return result, nil
-		}
-
+		// Binary info role: when poisoned/drunk/Vortox, always flip to the opposite answer directly.
+		given := !hasDemon
 		result.Message = fmt.Sprintf("你查验了 %s 和 %s：%s",
 			na.getPlayerName(target1), na.getPlayerName(target2),
-			formatBool(!hasDemon, "有恶魔", "没有恶魔"))
+			formatBool(given, "有恶魔", "没有恶魔"))
 		result.Information = &AbilityInfo{
 			Type:    "fortuneteller",
-			Content: map[string]interface{}{"players": req.TargetIDs, "has_demon": !hasDemon},
+			Content: map[string]interface{}{"players": req.TargetIDs, "has_demon": given},
 			IsFalse: true,
 		}
 		return result, nil
@@ -769,27 +769,31 @@ func (na *NightAgent) resolveUndertaker(req AbilityRequest, malfunctioning bool)
 
 	if malfunctioning {
 		trueSummary := fmt.Sprintf("今日被处决玩家 %s 的真实角色是 %s", na.getPlayerName(executedID), getRoleDisplayName(executedPlayer.TrueRole))
-		allowedRoles := allRoleIDs()
+		allowedRoles := na.editionRoleIDsExcluding(executedPlayer.TrueRole)
 		if dec := na.askMalfunctionJudge(req, trueSummary, nil, allowedRoles, 0, 0); dec != nil && dec.RoleID != "" {
-			msg := fmt.Sprintf("你得知今天被处决的玩家是 %s", getRoleDisplayName(dec.RoleID))
-			result.Message = msg
-			result.Information = &AbilityInfo{
-				Type:    "undertaker",
-				Content: map[string]interface{}{"player": executedID, "role": dec.RoleID},
-				IsFalse: true,
+			if dec.RoleID != executedPlayer.TrueRole && containsString(allowedRoles, dec.RoleID) {
+				msg := fmt.Sprintf("你得知今天被处决的玩家是 %s", getRoleDisplayName(dec.RoleID))
+				result.Message = msg
+				result.Information = &AbilityInfo{
+					Type:    "undertaker",
+					Content: map[string]interface{}{"player": executedID, "role": dec.RoleID},
+					IsFalse: true,
+				}
+				na.recordDecision(JudgeRecord{
+					Kind:        "malfunction_info",
+					UserID:      req.UserID,
+					Role:        req.RoleID,
+					Targets:     executedID,
+					TrueResult:  trueSummary,
+					GivenResult: msg,
+					IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
+					IsDrunk:     req.UserID == na.ctx.DrunkID,
+					Reasoning:   dec.Reasoning,
+				})
+				return result, nil
 			}
-			na.recordDecision(JudgeRecord{
-				Kind:        "malfunction_info",
-				UserID:      req.UserID,
-				Role:        req.RoleID,
-				Targets:     executedID,
-				TrueResult:  trueSummary,
-				GivenResult: msg,
-				IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
-				IsDrunk:     req.UserID == na.ctx.DrunkID,
-				Reasoning:   dec.Reasoning,
-			})
-			return result, nil
+			slog.Warn("ai.judge: malfunctioning undertaker decision matched truth or invalid, using fallback",
+				"true", executedPlayer.TrueRole, "given", dec.RoleID)
 		}
 
 		fakeRole := na.getRandomRoleExcluding(executedPlayer.TrueRole)
@@ -857,27 +861,31 @@ func (na *NightAgent) resolveRavenkeeper(req AbilityRequest, malfunctioning bool
 
 	if malfunctioning {
 		trueSummary := fmt.Sprintf("查验 %s，真实角色是 %s", na.getPlayerName(targetID), getRoleDisplayName(targetPlayer.TrueRole))
-		allowedRoles := allRoleIDs()
+		allowedRoles := na.editionRoleIDsExcluding(targetPlayer.TrueRole)
 		if dec := na.askMalfunctionJudge(req, trueSummary, nil, allowedRoles, 0, 0); dec != nil && dec.RoleID != "" {
-			msg := fmt.Sprintf("你得知 %s 的角色是 %s", na.getPlayerName(targetID), getRoleDisplayName(dec.RoleID))
-			result.Message = msg
-			result.Information = &AbilityInfo{
-				Type:    "ravenkeeper",
-				Content: map[string]interface{}{"player": targetID, "role": dec.RoleID},
-				IsFalse: true,
+			if dec.RoleID != targetPlayer.TrueRole && containsString(allowedRoles, dec.RoleID) {
+				msg := fmt.Sprintf("你得知 %s 的角色是 %s", na.getPlayerName(targetID), getRoleDisplayName(dec.RoleID))
+				result.Message = msg
+				result.Information = &AbilityInfo{
+					Type:    "ravenkeeper",
+					Content: map[string]interface{}{"player": targetID, "role": dec.RoleID},
+					IsFalse: true,
+				}
+				na.recordDecision(JudgeRecord{
+					Kind:        "malfunction_info",
+					UserID:      req.UserID,
+					Role:        req.RoleID,
+					Targets:     targetID,
+					TrueResult:  trueSummary,
+					GivenResult: msg,
+					IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
+					IsDrunk:     req.UserID == na.ctx.DrunkID,
+					Reasoning:   dec.Reasoning,
+				})
+				return result, nil
 			}
-			na.recordDecision(JudgeRecord{
-				Kind:        "malfunction_info",
-				UserID:      req.UserID,
-				Role:        req.RoleID,
-				Targets:     targetID,
-				TrueResult:  trueSummary,
-				GivenResult: msg,
-				IsPoisoned:  na.ctx.PoisonedIDs[req.UserID],
-				IsDrunk:     req.UserID == na.ctx.DrunkID,
-				Reasoning:   dec.Reasoning,
-			})
-			return result, nil
+			slog.Warn("ai.judge: malfunctioning ravenkeeper decision matched truth or invalid, using fallback",
+				"true", targetPlayer.TrueRole, "given", dec.RoleID)
 		}
 
 		fakeRole := na.getRandomRoleExcluding(targetPlayer.TrueRole)
@@ -1448,8 +1456,13 @@ func (na *NightAgent) getPlausibleRoleByType(roleType RoleType, excludedRoles ..
 		}
 	}
 
+	poolRoles := GetRolesByEditionAndType(na.ctx.Edition, roleType)
+	if len(poolRoles) == 0 {
+		poolRoles = GetRolesByType(roleType)
+	}
+
 	var outOfPlay, fallback []string
-	for _, role := range GetRolesByType(roleType) {
+	for _, role := range poolRoles {
 		if _, skip := excluded[role.ID]; skip {
 			continue
 		}
@@ -1478,7 +1491,7 @@ func (na *NightAgent) isRoleInPlay(roleID string) bool {
 
 func (na *NightAgent) getRandomRoleExcluding(excludeRoleID string) string {
 	var candidates []string
-	for _, r := range TroubleBrewingRoles {
+	for _, r := range GetRolesByEdition(na.ctx.Edition) {
 		if r.ID != excludeRoleID {
 			candidates = append(candidates, r.ID)
 		}
@@ -1487,6 +1500,119 @@ func (na *NightAgent) getRandomRoleExcluding(excludeRoleID string) string {
 		return candidates[pickRandomIndex(len(candidates))]
 	}
 	return "washerwoman"
+}
+
+// isValidFalsePairDecision verifies that an AI Judge pair decision (Washerwoman/Librarian/Investigator)
+// selects 2 distinct valid candidate players (excluding actor), an allowed role, and NEVER collides with truth.
+func (na *NightAgent) isValidFalsePairDecision(actorID string, playerIDs []string, roleID string, candidates, allowedRoles []string) bool {
+	if len(playerIDs) != 2 || playerIDs[0] == playerIDs[1] || roleID == "" {
+		return false
+	}
+	if playerIDs[0] == actorID || playerIDs[1] == actorID {
+		return false
+	}
+	if !containsString(candidates, playerIDs[0]) || !containsString(candidates, playerIDs[1]) {
+		return false
+	}
+	if !containsString(allowedRoles, roleID) {
+		return false
+	}
+	for _, uid := range playerIDs {
+		if p := na.ctx.Players[uid]; p == nil || p.TrueRole == roleID {
+			return false
+		}
+	}
+	return true
+}
+
+// pickFalseEmpathCount chooses a plausible non-equal evil neighbor count in [0,2] without deterministic +1%3 bias.
+// When evilCount == 1 and an alive neighbor is the Demon, biases toward 0 (75%) so poisoning can clear the Demon.
+func (na *NightAgent) pickFalseEmpathCount(evilCount int, leftUID, rightUID string) int {
+	switch evilCount {
+	case 0:
+		if pickRandomIndex(10) < 7 {
+			return 1
+		}
+		return 2
+	case 1:
+		adjacentToDemon := na.ctx.DemonID != "" && (leftUID == na.ctx.DemonID || rightUID == na.ctx.DemonID)
+		if adjacentToDemon {
+			if pickRandomIndex(4) < 3 {
+				return 0
+			}
+			return 2
+		}
+		if pickRandomIndex(2) == 0 {
+			return 0
+		}
+		return 2
+	default: // 2
+		if pickRandomIndex(2) == 0 {
+			return 0
+		}
+		return 1
+	}
+}
+
+// pickFalseChefCount chooses a plausible non-equal adjacent evil pair count in [0, maxPairs].
+func (na *NightAgent) pickFalseChefCount(evilPairs, maxPairs int) int {
+	if evilPairs <= 0 {
+		if maxPairs >= 2 && pickRandomIndex(5) == 0 {
+			return 2
+		}
+		return 1
+	}
+	cands := []int{evilPairs - 1}
+	if evilPairs+1 <= maxPairs && (evilPairs+1 <= 2 || evilPairs >= 2) {
+		cands = append(cands, evilPairs+1)
+	}
+	return cands[pickRandomIndex(len(cands))]
+}
+
+func (na *NightAgent) editionRoleIDsByType(roleType RoleType, exclude ...string) []string {
+	skip := make(map[string]bool, len(exclude))
+	for _, id := range exclude {
+		if id != "" {
+			skip[id] = true
+		}
+	}
+	roles := GetRolesByEditionAndType(na.ctx.Edition, roleType)
+	if len(roles) == 0 {
+		roles = GetRolesByType(roleType)
+	}
+	var ids []string
+	for _, r := range roles {
+		if !skip[r.ID] {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids
+}
+
+func (na *NightAgent) editionRoleIDsExcluding(exclude ...string) []string {
+	skip := make(map[string]bool, len(exclude))
+	for _, id := range exclude {
+		if id != "" {
+			skip[id] = true
+		}
+	}
+	roles := GetRolesByEdition(na.ctx.Edition)
+	ids := make([]string, 0, len(roles))
+	for _, r := range roles {
+		if !skip[r.ID] {
+			ids = append(ids, r.ID)
+		}
+	}
+	return ids
+}
+
+func containsString(items []string, target string) bool {
+	for _, s := range items {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }
 
 func roleIDsByType(roleType RoleType, exclude ...string) []string {
@@ -1501,14 +1627,6 @@ func roleIDsByType(roleType RoleType, exclude ...string) []string {
 		if !skip[r.ID] {
 			ids = append(ids, r.ID)
 		}
-	}
-	return ids
-}
-
-func allRoleIDs() []string {
-	ids := make([]string, 0, len(TroubleBrewingRoles))
-	for _, r := range TroubleBrewingRoles {
-		ids = append(ids, r.ID)
 	}
 	return ids
 }

@@ -26,8 +26,8 @@ const storytellerJudgeSystemPrompt = `你是一名经验丰富的《血染钟楼
 2. 每次做主观裁决前，先评估当前局势：
    - 看存活好人 vs 存活邪恶比例、关键好人信息位是否健在且清醒、爪牙或恶魔是否陷入劣势；
    - 如果好人信息过多占优 → 适度通过醉酒/中毒假信息、陌客误判、间谍伪装或镇长弹刀帮邪恶阵营制造迷雾；
-   - 如果邪恶占优或好人几乎没有有效线索 → 给醉酒/中毒玩家更具引导性或偏近真相的线索、减少陌客/间谍干扰，帮好人保留推理空间。
-3. 假信息必须“合情合理、有迷惑性”，像真人说书人精心设计的误导，而不是一眼假。
+   - 如果邪恶占优或好人几乎没有有效线索 → 给醉酒/中毒玩家温和/偏小的假信息（仍必须与真实答案不同，不要直接给出真实答案浪费投毒者行动）、减少陌客/间谍干扰，帮好人保留推理空间。
+3. 假信息必须“合情合理、有迷惑性”，像真人说书人精心设计的误导，而不是一眼假；同时必须确实是与真实结果不同的假信息。
 4. 严格遵守规则约束：所有返回的 user_id 和 role_id 必须严格来自输入提供的候选列表，禁止编造 ID。
 5. 只输出单个纯 JSON 对象，不要附加 markdown 代码块或额外解释文字。`
 
@@ -153,26 +153,32 @@ func (j *AIStorytellerJudge) JudgeMalfunctioningInfo(ctx context.Context, req ga
 	switch req.RoleID {
 	case "washerwoman", "investigator":
 		schemaHint = `返回 JSON：{"player_ids": ["uid1", "uid2"], "role_id": "从allowed_role_ids选1个", "reasoning": "中文平衡理由"}
-要求：player_ids 必须包含 2 个不同的、来自 candidate_user_ids 的玩家ID（顺序也要自然，不要总把某类玩家放前面）。`
+要求：player_ids 必须包含 2 个不同的、来自 candidate_user_ids 的玩家ID（顺序也要自然，不要总把某类玩家放前面），且这 2 名玩家的真实角色都不能等于你选择的 role_id（确保是真正的假信息）。`
 	case "librarian":
 		schemaHint = `返回 JSON：{"no_outsiders": false, "player_ids": ["uid1", "uid2"], "role_id": "从allowed_role_ids选1个", "reasoning": "中文平衡理由"}
-要求：若 no_outsiders=false，则 player_ids 必须包含 2 个来自 candidate_user_ids 的不同玩家 ID，且 role_id 来自 allowed_role_ids。`
-	case "chef", "empath":
-		schemaHint = fmt.Sprintf(`返回 JSON：{"count": 整数(%d到%d之间), "reasoning": "中文平衡理由"}`, req.MinCount, req.MaxCount)
+要求：若场上真实没有外来者，禁止返回 no_outsiders=true，必须伪造 2 名玩家和 1 个外来者；若 no_outsiders=false，则 player_ids 必须包含 2 个来自 candidate_user_ids 的不同玩家 ID，role_id 来自 allowed_role_ids，且这 2 名玩家的真实角色都不能等于 role_id。`
+	case "chef":
+		schemaHint = fmt.Sprintf(`返回 JSON：{"count": 整数(%d到%d之间), "reasoning": "中文平衡理由"}
+要求：count 必须严格不等于真实相邻邪恶对数（给出合情合理的错误数字）。`, req.MinCount, req.MaxCount)
+	case "empath":
+		schemaHint = fmt.Sprintf(`返回 JSON：{"count": 整数(%d到%d之间), "reasoning": "中文平衡理由"}
+要求：count 必须严格不等于真实邪恶邻座数！特别地，当真实值为 1 且邻座含恶魔或邪恶玩家时，优先考虑给 0 帮邪恶隐藏（或给 2 嫁祸善良邻座），禁止返回与真实值相同的数字。`, req.MinCount, req.MaxCount)
 	case "fortuneteller":
-		schemaHint = `返回 JSON：{"has_demon": true或false, "reasoning": "中文平衡理由"}`
+		schemaHint = `返回 JSON：{"has_demon": true或false, "reasoning": "中文平衡理由"}
+要求：has_demon 必须与真实查验结果相反。`
 	case "undertaker", "ravenkeeper":
-		schemaHint = `返回 JSON：{"role_id": "从allowed_role_ids选1个", "reasoning": "中文平衡理由"}`
+		schemaHint = `返回 JSON：{"role_id": "从allowed_role_ids选1个", "reasoning": "中文平衡理由"}
+要求：role_id 必须来自 allowed_role_ids（已排除目标真实角色），选择合情合理的误导角色。`
 	default:
 		return nil, fmt.Errorf("unsupported malfunctioning role for judge: %s", req.RoleID)
 	}
 
-	prompt := fmt.Sprintf(`当前任务：醉酒/中毒信息位动态平衡裁决。
+	prompt := fmt.Sprintf(`当前任务：醉酒/中毒信息位假信息平衡裁决。
 角色 %s（座位 %d，醉酒=%v，中毒=%v）今晚触发信息能力，真实情况参考：%s。
 完整魔典与候选范围（JSON）：
 %s
 
-请根据当前局势（存活好坏比、信息清晰度）给出最能保持悬念和阵营平衡的假信息（按规则也可在必要时给出真假参半的误导）。
+硬性要求：你给出的结果必须与真实情况不同（禁止返回真实答案！），在此前提下根据当前局势选择最有迷惑性、最平衡的假信息。
 %s`, req.RoleID, req.ActorSeat, req.IsDrunk, req.IsPoisoned, req.TrueSummary, string(reqJSON), schemaHint)
 
 	var dec game.MalfunctionInfoDecision
@@ -273,7 +279,6 @@ func (j *AIStorytellerJudge) JudgeBMRDecision(ctx context.Context, req game.BMRD
 	case "innkeeper_drunk":
 		taskDesc = `旅店老板（Innkeeper）今晚保护了 2 名玩家，必须使其中 1 人醉酒直到黄昏。请从 candidate_user_ids 中选 1 人作为 chosen_user_id。`
 	case "gossip_truth":
-		taskDesc = `造谣者（Gossip）今天公开声明："${STATEMENT}"。请结合完整魔典客观判断该声明是否为真（bool_result=true表示真，false表示假）。若为真，请从 candidate_user_ids 中挑选 1 名最能保持局势悬念的存活玩家作为 chosen_user_id 今晚死亡；若为假，chosen_user_id 留空。`
 		taskDesc = fmt.Sprintf(`造谣者（Gossip）今天公开声明：%q。请严格对照完整魔典事实判断该声明在今天发表时是否为真（bool_result=true 表示为真，false 表示为假）。若为真，请从 candidate_user_ids 中挑选 1 名最能平衡局势的存活玩家作为 chosen_user_id 今晚死亡；若为假，chosen_user_id 留空。`, req.Statement)
 	case "pacifist_save":
 		taskDesc = `一名善良玩家今天被处决，场上有清醒的和平主义者（Pacifist）。请决定是否发动和平主义者保下该善良玩家（bool_result=true 表示免死，false 表示正常处决死亡）。`
@@ -328,8 +333,7 @@ func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVD
 	case "artist_question":
 		taskDesc = fmt.Sprintf(`艺术家（Artist）向你私下提问：%q。
 请严格对照完整魔典事实先得出真实答案（是=true / 否=false）。
-- 若 vortox_active=true：按涡流规则，必须返回与真实答案**相反**的错误答案！
-- 若 is_malfunction=true（醉酒/中毒）：由你按局势平衡自由决定给 true 或 false。
+- 若 vortox_active=true 或 is_malfunction=true（涡流在场或醉酒/中毒）：必须返回与真实答案**相反**的错误答案！
 - 否则：必须返回客观真实答案。
 输出 JSON：{"bool_result": true或false, "reasoning": "简短中文理由"}`, req.Question)
 	case "savant_statements":
@@ -337,7 +341,7 @@ func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVD
 		if req.VortoxActive {
 			ruleLine = "当前场上有涡流（Vortox）：按规则镇民只能获得假信息，请生成恰好 2 条**全部为假**但听起来合理的中文陈述（放入 statements 数组）。"
 		} else if req.IsMalfunction {
-			ruleLine = "当前博学者醉酒/中毒：请生成恰好 2 条最能平衡局势的中文陈述（可全假、一真一假或全真，放入 statements 数组）。"
+			ruleLine = "当前博学者醉酒/中毒：请生成恰好 2 条违背「一真一假」规则的误导陈述（**两条全假**或**两条全真**，禁止给出一真一假，放入 statements 数组）。"
 		}
 		taskDesc = fmt.Sprintf(`博学者（Savant）今天白天拜访你。%s
 陈述应围绕场上真实座位、阵营、角色或事件，具体且可验证（例如“邪恶玩家彼此不相邻”“今天提名的玩家里没有恶魔”“场上有两名外来者”）。

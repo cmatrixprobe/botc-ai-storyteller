@@ -179,3 +179,207 @@ func TestDrunkInfoUsesAIStorytellerJudgeAndRecordsDecision(t *testing.T) {
 		t.Fatalf("expected AI decision audit log entry, got %+v", ctx.Decisions)
 	}
 }
+
+func TestMalfunctioningInfoNeverCollidesWithTruthEvenWhenJudgeReturnsTruth(t *testing.T) {
+	// 1. Empath (Room 253472 regression): poisoned Empath between 1 Good and 1 Imp (true evilCount=1).
+	// Even when AI Judge returns Count=1 (matching truth!), hard guard MUST override to 0 or 2 (and allow 0!).
+	truthOne := 1
+	seenZero, seenTwo := false, false
+	for i := 0; i < 60; i++ {
+		judge := &stubJudge{malfDec: &MalfunctionInfoDecision{Count: &truthOne, Reasoning: "误返真值1"}}
+		ctx := &GameContext{
+			Players: map[string]*PlayerState{
+				"p1":     {UserID: "p1", SeatNumber: 1, TrueRole: "chef", Team: TeamGood, IsAlive: true},
+				"p2":     {UserID: "p2", SeatNumber: 2, TrueRole: "monk", Team: TeamGood, IsAlive: true},
+				"imp":    {UserID: "imp", SeatNumber: 5, TrueRole: "imp", Team: TeamEvil, IsAlive: true},
+				"empath": {UserID: "empath", SeatNumber: 6, TrueRole: "empath", Team: TeamGood, IsAlive: true},
+			},
+			SeatOrder:   []string{"p1", "p2", "imp", "empath"},
+			DemonID:     "imp",
+			PoisonedIDs: map[string]bool{"empath": true},
+			Judge:       judge,
+		}
+		res, err := NewNightAgent(ctx).ResolveAbility(AbilityRequest{UserID: "empath", RoleID: "empath"})
+		if err != nil {
+			t.Fatalf("empath error: %v", err)
+		}
+		if !res.Information.IsFalse {
+			t.Fatal("expected IsFalse=true for poisoned empath")
+		}
+		got := res.Information.Content.(map[string]interface{})["evil_neighbors"].(int)
+		if got == 1 {
+			t.Fatalf("poisoned empath MUST NOT return true count 1 even when AI judge returned 1")
+		}
+		if got == 0 {
+			seenZero = true
+		}
+		if got == 2 {
+			seenTwo = true
+		}
+	}
+	if !seenZero || !seenTwo {
+		t.Fatalf("expected poisoned empath (true=1, adjacent to Imp) to produce both 0 and 2 across 60 trials; seenZero=%v seenTwo=%v", seenZero, seenTwo)
+	}
+
+	// 2. Chef: AI judge returns exact true evilPairs=1 -> must be overridden to != 1
+	for i := 0; i < 20; i++ {
+		judge := &stubJudge{malfDec: &MalfunctionInfoDecision{Count: &truthOne}}
+		ctx := &GameContext{
+			Players: map[string]*PlayerState{
+				"chef":     {UserID: "chef", SeatNumber: 1, TrueRole: "chef", Team: TeamGood, IsAlive: true},
+				"imp":      {UserID: "imp", SeatNumber: 2, TrueRole: "imp", Team: TeamEvil, IsAlive: true},
+				"poisoner": {UserID: "poisoner", SeatNumber: 3, TrueRole: "poisoner", Team: TeamEvil, IsAlive: true},
+				"monk":     {UserID: "monk", SeatNumber: 4, TrueRole: "monk", Team: TeamGood, IsAlive: true},
+			},
+			SeatOrder:   []string{"chef", "imp", "poisoner", "monk"},
+			DemonID:     "imp",
+			PoisonedIDs: map[string]bool{"chef": true},
+			Judge:       judge,
+		}
+		res, err := NewNightAgent(ctx).ResolveAbility(AbilityRequest{UserID: "chef", RoleID: "chef", IsFirstNight: true})
+		if err != nil {
+			t.Fatalf("chef error: %v", err)
+		}
+		got := res.Information.Content.(map[string]interface{})["pairs"].(int)
+		if got == 1 {
+			t.Fatalf("poisoned chef MUST NOT return true pairs=1")
+		}
+	}
+
+	// 3. Fortune Teller: binary direct flip without calling LLM judge!
+	truthTrue := true
+	ftJudge := &stubJudge{malfDec: &MalfunctionInfoDecision{HasDemon: &truthTrue}}
+	ftCtx := &GameContext{
+		Players: map[string]*PlayerState{
+			"ft":   {UserID: "ft", SeatNumber: 1, TrueRole: "fortuneteller", Team: TeamGood, IsAlive: true},
+			"imp":  {UserID: "imp", SeatNumber: 2, TrueRole: "imp", Team: TeamEvil, IsAlive: true},
+			"monk": {UserID: "monk", SeatNumber: 3, TrueRole: "monk", Team: TeamGood, IsAlive: true},
+			"chef": {UserID: "chef", SeatNumber: 4, TrueRole: "chef", Team: TeamGood, IsAlive: true},
+		},
+		DemonID:     "imp",
+		PoisonedIDs: map[string]bool{"ft": true},
+		Judge:       ftJudge,
+	}
+	resFT1, err := NewNightAgent(ftCtx).ResolveAbility(AbilityRequest{UserID: "ft", RoleID: "fortuneteller", TargetIDs: []string{"imp", "monk"}})
+	if err != nil {
+		t.Fatalf("ft error: %v", err)
+	}
+	if resFT1.Information.Content.(map[string]interface{})["has_demon"].(bool) != false {
+		t.Fatalf("poisoned fortune teller checking Imp must flip to false, got %+v", resFT1.Information.Content)
+	}
+	resFT2, err := NewNightAgent(ftCtx).ResolveAbility(AbilityRequest{UserID: "ft", RoleID: "fortuneteller", TargetIDs: []string{"chef", "monk"}})
+	if err != nil {
+		t.Fatalf("ft error: %v", err)
+	}
+	if resFT2.Information.Content.(map[string]interface{})["has_demon"].(bool) != true {
+		t.Fatalf("poisoned fortune teller checking 2 goods must flip to true, got %+v", resFT2.Information.Content)
+	}
+	if ftJudge.malfCalls != 0 {
+		t.Fatalf("expected binary fortune teller to skip LLM judge call, got %d calls", ftJudge.malfCalls)
+	}
+
+	// 4. Washerwoman / Investigator / Librarian: AI returns a pair containing true holder -> must override!
+	wwJudge := &stubJudge{malfDec: &MalfunctionInfoDecision{PlayerIDs: []string{"chef", "imp"}, RoleID: "chef"}}
+	wwCtx := &GameContext{
+		Players: map[string]*PlayerState{
+			"ww":   {UserID: "ww", SeatNumber: 1, TrueRole: "washerwoman", Team: TeamGood, IsAlive: true},
+			"chef": {UserID: "chef", SeatNumber: 2, TrueRole: "chef", Team: TeamGood, IsAlive: true},
+			"imp":  {UserID: "imp", SeatNumber: 3, TrueRole: "imp", Team: TeamEvil, IsAlive: true},
+			"monk": {UserID: "monk", SeatNumber: 4, TrueRole: "monk", Team: TeamGood, IsAlive: true},
+		},
+		PoisonedIDs: map[string]bool{"ww": true},
+		Judge:       wwJudge,
+	}
+	resWW, err := NewNightAgent(wwCtx).ResolveAbility(AbilityRequest{UserID: "ww", RoleID: "washerwoman", IsFirstNight: true})
+	if err != nil {
+		t.Fatalf("ww error: %v", err)
+	}
+	wwContent := resWW.Information.Content.(map[string]interface{})
+	wwRole := wwContent["role"].(string)
+	for _, pid := range wwContent["players"].([]string) {
+		if wwCtx.Players[pid].TrueRole == wwRole {
+			t.Fatalf("poisoned washerwoman collided with truth: player %s really is %s", pid, wwRole)
+		}
+	}
+
+	// Librarian with 0 real outsiders: AI returns NoOutsiders=true -> must reject and fabricate fake pair!
+	libJudge := &stubJudge{malfDec: &MalfunctionInfoDecision{NoOutsiders: true}}
+	libCtx := &GameContext{
+		Players: map[string]*PlayerState{
+			"lib":  {UserID: "lib", SeatNumber: 1, TrueRole: "librarian", Team: TeamGood, IsAlive: true},
+			"chef": {UserID: "chef", SeatNumber: 2, TrueRole: "chef", Team: TeamGood, IsAlive: true},
+			"imp":  {UserID: "imp", SeatNumber: 3, TrueRole: "imp", Team: TeamEvil, IsAlive: true},
+			"monk": {UserID: "monk", SeatNumber: 4, TrueRole: "monk", Team: TeamGood, IsAlive: true},
+		},
+		PoisonedIDs: map[string]bool{"lib": true},
+		Judge:       libJudge,
+	}
+	resLib, err := NewNightAgent(libCtx).ResolveAbility(AbilityRequest{UserID: "lib", RoleID: "librarian", IsFirstNight: true})
+	if err != nil {
+		t.Fatalf("lib error: %v", err)
+	}
+	if _, hasNoOut := resLib.Information.Content.(map[string]interface{})["no_outsiders"]; hasNoOut {
+		t.Fatalf("poisoned librarian MUST NOT return no_outsiders when 0 real outsiders exist")
+	}
+
+	// Investigator: AI returns real poisoner + "poisoner" -> must override!
+	invJudge := &stubJudge{malfDec: &MalfunctionInfoDecision{PlayerIDs: []string{"pois", "monk"}, RoleID: "poisoner"}}
+	invCtx := &GameContext{
+		Players: map[string]*PlayerState{
+			"inv":  {UserID: "inv", SeatNumber: 1, TrueRole: "investigator", Team: TeamGood, IsAlive: true},
+			"pois": {UserID: "pois", SeatNumber: 2, TrueRole: "poisoner", Team: TeamEvil, IsAlive: true},
+			"imp":  {UserID: "imp", SeatNumber: 3, TrueRole: "imp", Team: TeamEvil, IsAlive: true},
+			"monk": {UserID: "monk", SeatNumber: 4, TrueRole: "monk", Team: TeamGood, IsAlive: true},
+		},
+		PoisonedIDs: map[string]bool{"inv": true},
+		Judge:       invJudge,
+	}
+	resInv, err := NewNightAgent(invCtx).ResolveAbility(AbilityRequest{UserID: "inv", RoleID: "investigator", IsFirstNight: true})
+	if err != nil {
+		t.Fatalf("inv error: %v", err)
+	}
+	invContent := resInv.Information.Content.(map[string]interface{})
+	invRole := invContent["role"].(string)
+	for _, pid := range invContent["players"].([]string) {
+		if invCtx.Players[pid].TrueRole == invRole {
+			t.Fatalf("poisoned investigator collided with truth: player %s really is %s", pid, invRole)
+		}
+	}
+
+	// 5. Undertaker & Ravenkeeper: AI returns target's TrueRole -> must override!
+	utJudge := &stubJudge{malfDec: &MalfunctionInfoDecision{RoleID: "poisoner"}}
+	utCtx := &GameContext{
+		Players: map[string]*PlayerState{
+			"ut":   {UserID: "ut", SeatNumber: 1, TrueRole: "undertaker", Team: TeamGood, IsAlive: true},
+			"pois": {UserID: "pois", SeatNumber: 2, TrueRole: "poisoner", Team: TeamEvil, IsAlive: false},
+			"imp":  {UserID: "imp", SeatNumber: 3, TrueRole: "imp", Team: TeamEvil, IsAlive: true},
+		},
+		ExecutedToday: "pois",
+		PoisonedIDs:   map[string]bool{"ut": true},
+		Judge:         utJudge,
+	}
+	resUT, err := NewNightAgent(utCtx).ResolveAbility(AbilityRequest{UserID: "ut", RoleID: "undertaker", IsFirstNight: false})
+	if err != nil {
+		t.Fatalf("undertaker error: %v", err)
+	}
+	if resUT.Information.Content.(map[string]interface{})["role"] == "poisoner" {
+		t.Fatalf("poisoned undertaker MUST NOT return executed player's true role poisoner")
+	}
+
+	rkJudge := &stubJudge{malfDec: &MalfunctionInfoDecision{RoleID: "imp"}}
+	rkCtx := &GameContext{
+		Players: map[string]*PlayerState{
+			"rk":  {UserID: "rk", SeatNumber: 1, TrueRole: "ravenkeeper", Team: TeamGood, IsAlive: false},
+			"imp": {UserID: "imp", SeatNumber: 2, TrueRole: "imp", Team: TeamEvil, IsAlive: true},
+		},
+		PoisonedIDs: map[string]bool{"rk": true},
+		Judge:       rkJudge,
+	}
+	resRK, err := NewNightAgent(rkCtx).ResolveAbility(AbilityRequest{UserID: "rk", RoleID: "ravenkeeper", TargetIDs: []string{"imp"}})
+	if err != nil {
+		t.Fatalf("ravenkeeper error: %v", err)
+	}
+	if resRK.Information.Content.(map[string]interface{})["role"] == "imp" {
+		t.Fatalf("poisoned ravenkeeper MUST NOT return target's true role imp")
+	}
+}

@@ -157,13 +157,8 @@ func handleSavantVisit(state State, cmd types.CommandEnvelope, judge game.Storyt
 		snv.AbnormalCount++
 	}
 
-	msg := fmt.Sprintf("博学者信息（%s）：\n① %s\n② %s",
-		func() string {
-			if vortox {
-				return "今日两条陈述"
-			}
-			return "一条真、一条假"
-		}(), stmts[0], stmts[1])
+	// Always use the exact same header regardless of Vortox/poison/drunk so Vortox is never leaked by wording!
+	msg := fmt.Sprintf("博学者信息（一条真、一条假）：\n① %s\n② %s", stmts[0], stmts[1])
 
 	infoPayload := map[string]string{
 		"user_id":   cmd.ActorUserID,
@@ -620,6 +615,9 @@ func resolveNightSnVPre(state State, cmd types.CommandEnvelope) ([]types.Event, 
 							break
 						}
 					}
+					if act.TargetRole == "fortuneteller" {
+						events = append(events, ensureRedHerringAssignedEvent(&state, cmd, act.UserID)...)
+					}
 				}
 				slog.Info("snv.night: philosopher gained role", "phil", act.UserID, "role", act.TargetRole, "drunk", snv.PhilosopherDrunkID)
 			}
@@ -758,6 +756,9 @@ func resolveNightSnVPre(state State, cmd types.CommandEnvelope) ([]types.Event, 
 								"message": fmt.Sprintf("麻脸巫婆改变了你的角色：你现在是【%s】！", roleNameCN(newRole.ID)),
 							}),
 						)
+						if newRole.ID == "fortuneteller" {
+							events = append(events, ensureRedHerringAssignedEvent(&state, cmd, targetID)...)
+						}
 					}
 				} else {
 					snv.AbnormalCount++
@@ -958,10 +959,7 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 					if maxD < 2 {
 						maxD = 2
 					}
-					shown = (trueDist % maxD) + 1
-					if shown == trueDist {
-						shown = trueDist + 1
-					}
+					shown = pickFalseIntInRange(trueDist, 1, maxD)
 				}
 				payload := map[string]string{
 					"user_id": act.UserID, "role_id": "clockmaker", "info_type": "clockmaker",
@@ -997,7 +995,7 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 				} else {
 					if tp.Team == "good" {
 						goodRole = tp.TrueRole
-						evilRole = pickRandomSnVRoleByTeam(game.TeamEvil, "")
+						evilRole = pickRandomRoleByEditionAndTeam(state.Edition, game.TeamEvil, "")
 					} else {
 						evilRole = tp.TrueRole
 						if len(state.BluffRoles) > 0 {
@@ -1013,7 +1011,7 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 							}
 						}
 						if goodRole == "" {
-							goodRole = pickRandomSnVRoleByTeam(game.TeamGood, "")
+							goodRole = pickRandomRoleByEditionAndTeam(state.Edition, game.TeamGood, "")
 						}
 					}
 					snv.DreamerHistory[cacheKey] = [2]string{goodRole, evilRole}
@@ -1024,8 +1022,8 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 				if prev, hasPrev := snv.DreamerHistory[cacheKey]; hasPrev && prev[0] != "" && prev[1] != "" && prev[0] != tp.TrueRole && prev[1] != tp.TrueRole {
 					goodRole, evilRole = prev[0], prev[1]
 				} else {
-					goodRole = pickRandomSnVRoleByTeam(game.TeamGood, tp.TrueRole)
-					evilRole = pickRandomSnVRoleByTeam(game.TeamEvil, tp.TrueRole)
+					goodRole = pickRandomRoleByEditionAndTeam(state.Edition, game.TeamGood, tp.TrueRole)
+					evilRole = pickRandomRoleByEditionAndTeam(state.Edition, game.TeamEvil, tp.TrueRole)
 					snv.DreamerHistory[cacheKey] = [2]string{goodRole, evilRole}
 				}
 			}
@@ -1133,9 +1131,13 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 		for _, act := range actionsByRole["oracle"] {
 			if p, exists := state.Players[act.UserID]; exists && p.Alive {
 				deadEvil := 0
+				totalDead := 0
 				for _, pl := range state.Players {
-					if !pl.IsDM && !pl.Alive && pl.Team == "evil" {
-						deadEvil++
+					if !pl.IsDM && !pl.Alive {
+						totalDead++
+						if pl.Team == "evil" {
+							deadEvil++
+						}
 					}
 				}
 				mal := isSnVMalfunctioning(state, act.UserID)
@@ -1143,11 +1145,15 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 				shown := deadEvil
 				if isFalse {
 					snv.AbnormalCount++
-					if deadEvil == 0 {
-						shown = 1
-					} else {
-						shown = deadEvil - 1
+					lo := deadEvil - 1
+					if lo < 0 {
+						lo = 0
 					}
+					hi := deadEvil + 1
+					if totalDead > 0 && hi > totalDead && deadEvil > 0 {
+						hi = totalDead
+					}
+					shown = pickFalseIntInRange(deadEvil, lo, hi)
 				}
 				payload := map[string]string{
 					"user_id": act.UserID, "role_id": "oracle", "info_type": "oracle",
@@ -1179,7 +1185,7 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 			shown := correct
 			if isFalse {
 				snv.AbnormalCount++
-				shown = (correct + 1) % (len(snv.JugglerGuesses) + 1)
+				shown = pickFalseIntInRange(correct, 0, len(snv.JugglerGuesses))
 			}
 			payload := map[string]string{
 				"user_id": snv.JugglerUserID, "role_id": "juggler", "info_type": "juggler",
@@ -1206,6 +1212,7 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 						others = append(others, oid)
 					}
 				}
+				shuffleStringSlice(others)
 				var pA, pB string
 				if !isFalse && state.DemonID != "" {
 					pA = state.DemonID
@@ -1253,11 +1260,15 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 			isFalse := vortox || mal
 			shown := snv.AbnormalCount
 			if isFalse {
-				if shown == 0 {
-					shown = 1
-				} else {
-					shown = shown - 1
+				lo := shown - 1
+				if lo < 0 {
+					lo = 0
 				}
+				hi := shown + 1
+				if shown == 0 {
+					hi = 2
+				}
+				shown = pickFalseIntInRange(shown, lo, hi)
 			}
 			payload := map[string]string{
 				"user_id": act.UserID, "role_id": "mathematician", "info_type": "mathematician",
@@ -1361,11 +1372,18 @@ func findNearestTownsfolkNeighbor(state State, centerUID string) string {
 	return ""
 }
 
-func pickRandomSnVRoleByTeam(team game.Team, exclude string) string {
+func pickRandomRoleByEditionAndTeam(edition string, team game.Team, exclude string) string {
 	var pool []string
-	for _, r := range game.SectsAndVioletsRoles {
+	for _, r := range game.GetRolesByEdition(game.Edition(edition)) {
 		if r.Team == team && r.ID != exclude {
 			pool = append(pool, r.ID)
+		}
+	}
+	if len(pool) == 0 {
+		for _, r := range game.SectsAndVioletsRoles {
+			if r.Team == team && r.ID != exclude {
+				pool = append(pool, r.ID)
+			}
 		}
 	}
 	if len(pool) == 0 {
@@ -1389,7 +1407,8 @@ func generateSavantStatements(state State, actorID string, vortox, mal bool, jud
 		}
 	}
 
-	// Deterministic rule-based fallback (1 true fact + 1 false fact; both false under Vortox)
+	// Rule-based fallback: 1 true + 1 false normally; strictly BOTH false under Vortox;
+	// BOTH false or BOTH true (never 1T1F) when drunk/poisoned!
 	outsiders := 0
 	deadEvil := 0
 	for _, p := range state.Players {
@@ -1403,17 +1422,24 @@ func generateSavantStatements(state State, actorID string, vortox, mal bool, jud
 			deadEvil++
 		}
 	}
-	trueStmt := fmt.Sprintf("本局初始配置中在场的外来者数量为 %d 名", outsiders)
+	trueStmt1 := fmt.Sprintf("本局初始配置中在场的外来者数量为 %d 名", outsiders)
+	trueStmt2 := fmt.Sprintf("目前已经死亡的玩家中恰好有 %d 名邪恶玩家", deadEvil)
 	falseStmt1 := fmt.Sprintf("本局初始配置中在场的外来者数量为 %d 名", outsiders+1)
 	falseStmt2 := fmt.Sprintf("目前已经死亡的玩家中恰好有 %d 名邪恶玩家", deadEvil+1)
 
 	if vortox {
 		return []string{falseStmt1, falseStmt2}, "规则兜底（涡流全假）"
 	}
-	if n, _ := rand.Int(rand.Reader, big.NewInt(2)); n.Int64() == 1 {
-		return []string{falseStmt2, trueStmt}, "规则兜底（一真一假）"
+	if mal {
+		if n, _ := rand.Int(rand.Reader, big.NewInt(2)); n.Int64() == 1 {
+			return []string{trueStmt1, trueStmt2}, "规则兜底（中毒/醉酒双真）"
+		}
+		return []string{falseStmt1, falseStmt2}, "规则兜底（中毒/醉酒双假）"
 	}
-	return []string{trueStmt, falseStmt2}, "规则兜底（一真一假）"
+	if n, _ := rand.Int(rand.Reader, big.NewInt(2)); n.Int64() == 1 {
+		return []string{falseStmt2, trueStmt1}, "规则兜底（一真一假）"
+	}
+	return []string{trueStmt1, falseStmt2}, "规则兜底（一真一假）"
 }
 
 func answerArtistQuestion(state State, actorID, question string, vortox, mal bool, judge game.StorytellerJudge) (bool, string) {

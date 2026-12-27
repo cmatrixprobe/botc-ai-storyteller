@@ -608,10 +608,11 @@ func pickBalloonistTarget(state State, selfID, lastType string, seen []string, m
 	for _, s := range seen {
 		seenSet[s] = true
 	}
-	var preferred, fallback []struct {
+	type cand struct {
 		uid      string
 		roleType string
 	}
+	var preferred, secondary, fallback []cand
 	for uid, p := range state.Players {
 		if uid == selfID || p.IsDM {
 			continue
@@ -620,12 +621,19 @@ func pickBalloonistTarget(state State, selfID, lastType string, seen []string, m
 		if r := game.GetRoleByID(p.TrueRole); r != nil {
 			rt = string(r.Type)
 		}
-		entry := struct {
-			uid      string
-			roleType string
-		}{uid, rt}
+		entry := cand{uid, rt}
 		if mal {
-			fallback = append(fallback, entry)
+			// When poisoned/drunk/Vortox on nights 2+ (lastType != ""), intentionally pick a player
+			// of the SAME character type so Balloonist's different-type rule is genuinely violated!
+			if lastType != "" && rt == lastType {
+				if !seenSet[uid] {
+					preferred = append(preferred, entry)
+				} else {
+					secondary = append(secondary, entry)
+				}
+			} else {
+				fallback = append(fallback, entry)
+			}
 			continue
 		}
 		if rt != lastType {
@@ -637,6 +645,9 @@ func pickBalloonistTarget(state State, selfID, lastType string, seen []string, m
 		}
 	}
 	pool := preferred
+	if len(pool) == 0 {
+		pool = secondary
+	}
 	if len(pool) == 0 {
 		pool = fallback
 	}
@@ -663,13 +674,17 @@ func buildCannibalNightInfo(state State, cannibalUID, absorbedRole string, isFal
 	case "empath":
 		val := countAdjacentEvilForUser(state, cannibalUID)
 		if isFalse {
-			val = (val + 1) % 3
+			val = pickFalseIntInRange(val, 0, 2)
 		}
 		return fmt.Sprintf("食人族继承了共情者的能力，今晚得知存活邻座中有 %d 名邪恶玩家", val)
 	case "chef":
 		val := computeChefAdjacentEvilPairs(state)
 		if isFalse {
-			val = (val + 1) % 3
+			hi := val + 1
+			if hi < 2 {
+				hi = 2
+			}
+			val = pickFalseIntInRange(val, 0, hi)
 		}
 		return fmt.Sprintf("食人族继承了厨师的能力，今晚得知全场共有 %d 对相邻的邪恶玩家", val)
 	case "clockmaker":
@@ -679,30 +694,24 @@ func buildCannibalNightInfo(state State, cannibalUID, absorbedRole string, isFal
 			if maxD < 2 {
 				maxD = 2
 			}
-			val = (val % maxD) + 1
-			if val == computeDemonToMinionDistance(state) {
-				val++
-			}
+			val = pickFalseIntInRange(val, 1, maxD)
 		}
 		return fmt.Sprintf("食人族继承了钟表匠的能力，今晚得知恶魔与最近爪牙之间的距离为 %d 步", val)
 	case "oracle":
 		val := evilDead
 		if isFalse {
-			if val == 0 {
-				val = 1
-			} else {
-				val--
+			lo := val - 1
+			if lo < 0 {
+				lo = 0
 			}
+			val = pickFalseIntInRange(val, lo, val+1)
 		}
 		return fmt.Sprintf("食人族继承了神谕者的能力，今晚得知已死亡的邪恶玩家数为 %d", val)
 	case "undertaker":
 		if state.Exp != nil && state.Exp.CannibalLastExecID != "" {
-			rName := absorbedRole
-			if r := game.GetRoleByID(absorbedRole); r != nil && r.NameCN != "" {
-				rName = r.NameCN
-			}
+			rName := roleNameCN(absorbedRole)
 			if isFalse {
-				rName = "厨师"
+				rName = roleNameCN(pickRandomEditionRoleExcluding(state.Edition, absorbedRole))
 			}
 			return fmt.Sprintf("食人族继承了送葬者的能力，感应到昨日被处决者似为【%s】", rName)
 		}
@@ -717,31 +726,51 @@ func buildCannibalNightInfo(state State, cannibalUID, absorbedRole string, isFal
 			targetType = game.RoleMinion
 			typeCN = "爪牙"
 		}
-		var matchUID, otherUID string
+		if isFalse {
+			fakeRoleID := pickRandomEditionRoleByType(state.Edition, game.EditionTroubleBrewing, targetType, absorbedRole)
+			if fakeRoleID != "" {
+				var cands []string
+				for uid, pl := range state.Players {
+					if uid == cannibalUID || pl.IsDM || pl.TrueRole == fakeRoleID {
+						continue
+					}
+					cands = append(cands, uid)
+				}
+				if len(cands) >= 2 {
+					shuffleStringSlice(cands)
+					return fmt.Sprintf("食人族继承了首夜查验能力，感应到 %s 或 %s 中有一人是【%s】（%s）",
+						expSeatLabel(state, cands[0]), expSeatLabel(state, cands[1]), roleNameCN(fakeRoleID), typeCN)
+				}
+			}
+			return ""
+		}
+		var matches, others []string
 		for uid, pl := range state.Players {
 			if uid == cannibalUID || pl.IsDM {
 				continue
 			}
 			r := game.GetRoleByID(pl.TrueRole)
-			if r != nil && r.Type == targetType && matchUID == "" {
-				matchUID = uid
-			} else if otherUID == "" {
-				otherUID = uid
+			if r != nil && r.Type == targetType {
+				matches = append(matches, uid)
+			} else {
+				others = append(others, uid)
 			}
 		}
-		if matchUID != "" && otherUID != "" {
-			roleCN := roleNameCN(state.Players[matchUID].TrueRole)
-			if isFalse {
-				roleCN = "共情者"
+		if len(matches) > 0 && len(others) > 0 {
+			matchUID := matches[expRandInt(len(matches))]
+			otherUID := others[expRandInt(len(others))]
+			pA, pB := matchUID, otherUID
+			if expRandInt(2) == 1 {
+				pA, pB = pB, pA
 			}
 			return fmt.Sprintf("食人族继承了首夜查验能力，感应到 %s 或 %s 中有一人是【%s】（%s）",
-				expSeatLabel(state, matchUID), expSeatLabel(state, otherUID), roleCN, typeCN)
+				expSeatLabel(state, pA), expSeatLabel(state, pB), roleNameCN(state.Players[matchUID].TrueRole), typeCN)
 		}
 	default:
 		// Official BotC Cannibal rule (M-06): when poisoned by eating an Evil player,
 		// deliver plausible false info mimicking a normal Good info role — NEVER reveal "evil aura" or poisoning!
 		if isFalse && state.Exp != nil && state.Exp.CannibalPoisoned {
-			fakeVal := (countAdjacentEvilForUser(state, cannibalUID) + 1) % 3
+			fakeVal := pickFalseIntInRange(countAdjacentEvilForUser(state, cannibalUID), 0, 2)
 			return fmt.Sprintf("食人族继承了共情者的能力，今晚得知存活邻座中有 %d 名邪恶玩家", fakeVal)
 		}
 		return ""
@@ -789,7 +818,11 @@ func evaluateAmnesiacClue(state State, uid, abilityID string, isFalse bool) stri
 			}
 		}
 		if isFalse {
-			cnt = (cnt + 1) % 3
+			hi := cnt + 1
+			if hi < 2 {
+				hi = 2
+			}
+			cnt = pickFalseIntInRange(cnt, 0, hi)
 		}
 		return fmt.Sprintf("【失忆者神秘线索】今晚你脑海中浮现出数字：%d", cnt)
 	case "alive_outsiders":
@@ -802,7 +835,11 @@ func evaluateAmnesiacClue(state State, uid, abilityID string, isFalse bool) stri
 			}
 		}
 		if isFalse {
-			cnt = (cnt + 1) % 3
+			hi := cnt + 1
+			if hi < 2 {
+				hi = 2
+			}
+			cnt = pickFalseIntInRange(cnt, 0, hi)
 		}
 		return fmt.Sprintf("【失忆者神秘线索】今晚你脑海中浮现出数字：%d", cnt)
 	case "alive_townsfolk":
@@ -815,7 +852,11 @@ func evaluateAmnesiacClue(state State, uid, abilityID string, isFalse bool) stri
 			}
 		}
 		if isFalse {
-			cnt = cnt + 1
+			lo := cnt - 1
+			if lo < 0 {
+				lo = 0
+			}
+			cnt = pickFalseIntInRange(cnt, lo, cnt+1)
 		}
 		return fmt.Sprintf("【失忆者神秘线索】今晚你脑海中浮现出数字：%d", cnt)
 	case "evil_pairs":
@@ -829,13 +870,17 @@ func evaluateAmnesiacClue(state State, uid, abilityID string, isFalse bool) stri
 			}
 		}
 		if isFalse {
-			pairs = (pairs + 1) % 3
+			hi := pairs + 1
+			if hi < 2 {
+				hi = 2
+			}
+			pairs = pickFalseIntInRange(pairs, 0, hi)
 		}
 		return fmt.Sprintf("【失忆者神秘线索】今晚你脑海中浮现出数字：%d", pairs)
 	case "neighbor_evil":
 		cnt := countAdjacentEvilForUser(state, uid)
 		if isFalse {
-			cnt = (cnt + 1) % 3
+			cnt = pickFalseIntInRange(cnt, 0, 2)
 		}
 		return fmt.Sprintf("【失忆者神秘线索】今晚你脑海中浮现出数字：%d", cnt)
 	default: // demon_seat_parity

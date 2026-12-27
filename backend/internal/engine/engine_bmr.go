@@ -923,19 +923,16 @@ func distributeNightInfoBMR(state State, cmd types.CommandEnvelope, judge game.S
 
 	// 1. Grandmother (first night): learns Grandchild & their character
 	if isFirstNight {
+		vortox := isVortoxActiveOnBoard(state)
 		for uid, p := range state.Players {
 			if p.TrueRole == "grandmother" && p.Alive {
 				gcID := bmr.GrandchildID
 				if gc, ok := state.Players[gcID]; ok {
-					mal := isBMRMalfunctioning(state, uid)
+					isFalse := isBMRMalfunctioning(state, uid) || vortox
 					shownRole := gc.TrueRole
-					if mal {
-						// Pick a plausible wrong good role
-						for _, r := range game.GetRolesByEditionAndType(game.EditionBadMoonRising, game.RoleTownsfolk) {
-							if r.ID != gc.TrueRole && r.ID != "grandmother" {
-								shownRole = r.ID
-								break
-							}
+					if isFalse {
+						if fake := pickRandomEditionRoleByType(state.Edition, game.EditionBadMoonRising, game.RoleTownsfolk, gc.TrueRole, "grandmother"); fake != "" {
+							shownRole = fake
 						}
 					}
 					msg := fmt.Sprintf("你得知你的孙子是 %s，他的角色是 %s", seatCN(gcID), roleCN(shownRole))
@@ -946,7 +943,7 @@ func distributeNightInfoBMR(state State, cmd types.CommandEnvelope, judge game.S
 						"content":   fmt.Sprintf(`{"grandchild":"%s","role":"%s"}`, gcID, shownRole),
 						"message":   msg,
 					}
-					if mal {
+					if isFalse {
 						payload["is_false"] = "true"
 					}
 					events = append(events, newEvent(cmd, "night.info", payload))
@@ -955,28 +952,75 @@ func distributeNightInfoBMR(state State, cmd types.CommandEnvelope, judge game.S
 		}
 	}
 
-	// 2. Godfather (first night): learns all Outsiders in play
+	// 2. Godfather (first night): learns all Outsiders in play (false list if poisoned/drunk/preached; Minion is unaffected by Vortox)
 	if isFirstNight {
 		for uid, p := range state.Players {
 			if p.TrueRole == "godfather" && p.Alive {
-				var outsiders []string
+				var realOutsiderIDs []string
+				realSet := map[string]bool{}
 				for _, pl := range state.Players {
-					if r := game.GetRoleByID(pl.TrueRole); r != nil && r.Type == game.RoleOutsider {
-						outsiders = append(outsiders, roleCN(pl.TrueRole))
+					if pl.IsDM {
+						continue
 					}
+					if r := game.GetRoleByID(pl.TrueRole); r != nil && r.Type == game.RoleOutsider {
+						realOutsiderIDs = append(realOutsiderIDs, pl.TrueRole)
+						realSet[pl.TrueRole] = true
+					}
+				}
+				sort.Strings(realOutsiderIDs)
+
+				mal := isBMRMalfunctioning(state, uid)
+				shownIDs := realOutsiderIDs
+				if mal {
+					scriptOutsiders := game.GetRolesByEditionAndType(game.Edition(state.Edition), game.RoleOutsider)
+					if len(scriptOutsiders) == 0 {
+						scriptOutsiders = game.GetRolesByEditionAndType(game.EditionBadMoonRising, game.RoleOutsider)
+					}
+					var notInPlay []string
+					for _, r := range scriptOutsiders {
+						if !realSet[r.ID] {
+							notInPlay = append(notInPlay, r.ID)
+						}
+					}
+					if len(realOutsiderIDs) == 0 {
+						if len(notInPlay) > 0 {
+							shownIDs = []string{notInPlay[expRandInt(len(notInPlay))]}
+						}
+					} else if expRandInt(3) == 0 || (len(notInPlay) == 0 && len(realOutsiderIDs) == 1) {
+						shownIDs = nil // falsely claim no outsiders
+					} else if len(notInPlay) > 0 {
+						fakePick := notInPlay[expRandInt(len(notInPlay))]
+						cp := append([]string(nil), realOutsiderIDs...)
+						cp[expRandInt(len(cp))] = fakePick
+						sort.Strings(cp)
+						shownIDs = cp
+					} else {
+						// All script outsiders are in play (>1): drop one so fake list strictly differs
+						dropIdx := expRandInt(len(realOutsiderIDs))
+						shownIDs = append(append([]string(nil), realOutsiderIDs[:dropIdx]...), realOutsiderIDs[dropIdx+1:]...)
+					}
+				}
+
+				var outsiders []string
+				for _, rid := range shownIDs {
+					outsiders = append(outsiders, roleCN(rid))
 				}
 				sort.Strings(outsiders)
 				msg := "你得知：场上没有外来者"
 				if len(outsiders) > 0 {
 					msg = fmt.Sprintf("你得知在场的外来者有：%s", strings.Join(outsiders, "、"))
 				}
-				events = append(events, newEvent(cmd, "night.info", map[string]string{
+				payload := map[string]string{
 					"user_id":   uid,
 					"role_id":   "godfather",
 					"info_type": "godfather",
 					"content":   "{}",
 					"message":   msg,
-				}))
+				}
+				if mal {
+					payload["is_false"] = "true"
+				}
+				events = append(events, newEvent(cmd, "night.info", payload))
 			}
 		}
 	}
@@ -1026,6 +1070,7 @@ func distributeNightInfoBMR(state State, cmd types.CommandEnvelope, judge game.S
 	}
 
 	// 5. Chambermaid (every night): counts how many of the 2 chosen alive players woke tonight
+	vortoxActive := isVortoxActiveOnBoard(state)
 	for _, act := range state.NightActions {
 		if !act.Completed || act.RoleID != "chambermaid" || len(act.TargetIDs) != 2 {
 			continue
@@ -1039,10 +1084,10 @@ func distributeNightInfoBMR(state State, cmd types.CommandEnvelope, judge game.S
 				wokeCount++
 			}
 		}
-		mal := isBMRMalfunctioning(state, act.UserID)
+		isFalse := isBMRMalfunctioning(state, act.UserID) || vortoxActive
 		shown := wokeCount
-		if mal {
-			shown = (wokeCount + 1) % 3
+		if isFalse {
+			shown = pickFalseIntInRange(wokeCount, 0, 2)
 		}
 		msg := fmt.Sprintf("你查验了 %s 和 %s：今晚共有 %d 人因自身能力醒来",
 			seatCN(act.TargetIDs[0]), seatCN(act.TargetIDs[1]), shown)
@@ -1053,7 +1098,7 @@ func distributeNightInfoBMR(state State, cmd types.CommandEnvelope, judge game.S
 			"content":   fmt.Sprintf(`{"woke_count":%d}`, shown),
 			"message":   msg,
 		}
-		if mal {
+		if isFalse {
 			payload["is_false"] = "true"
 		}
 		events = append(events, newEvent(cmd, "night.info", payload))

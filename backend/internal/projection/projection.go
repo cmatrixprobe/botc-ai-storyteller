@@ -71,8 +71,21 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		return true
 	}
 	switch event.EventType {
-	case "player.poisoned", "player.protected", "demon.changed":
+	case "player.poisoned", "player.protected", "demon.changed", "red_herring.assigned", "poison.cleared":
 		return false
+	case "reminder.added":
+		// Only deliver player-known UI state reminders strictly to that player; never broadcast Butler master/secret reminders!
+		var payload map[string]string
+		_ = json.Unmarshal(event.Payload, &payload)
+		if viewer.UserID != payload["user_id"] {
+			return false
+		}
+		r := payload["reminder"]
+		return r == "slayer_claim_used" || (len(r) > 7 && r[:7] == "master:")
+	case "action.reminder":
+		var payload map[string]string
+		_ = json.Unmarshal(event.Payload, &payload)
+		return viewer.UserID == payload["user_id"]
 	case "poison.rollback":
 		// Internal resolution event; never shown to players
 		return false
