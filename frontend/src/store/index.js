@@ -260,6 +260,12 @@ export default new Vuex.Store({
       const resolvedRoomId = (res && res.room_id) || code;
       commit('setInviteToken', (res && res.invite_token) || inviteToken || '');
       commit('setIsRoomOwner', false);
+      if (res && res.seat_error) {
+        commit('ui/showToast', {
+          message: res.seat_error,
+          type: 'error'
+        });
+      }
       try {
         const initialState = await apiService.getRoomState(resolvedRoomId);
         // Only persist room session when in lobby or actually seated/DM, so spectating never overwrites a seated token
@@ -316,7 +322,10 @@ export default new Vuex.Store({
     seatDown({ commit }, seatIndex) {
       commit('sendCommand', {
         type: 'claim_seat',
-        data: { seat_number: String(seatIndex) }
+        data: {
+          seat_number: String(seatIndex),
+          name: apiService.displayName || 'Player'
+        }
       });
     },
 

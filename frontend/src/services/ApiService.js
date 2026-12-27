@@ -214,7 +214,11 @@ class ApiService {
         return false;
       }
       const st = await resp.json();
-      if (st && st.phase && st.phase !== 'lobby' && st.players && st.players[saved.userId]) {
+      const isMobileDevice = typeof window !== 'undefined' &&
+        ((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Mobi|Android|iPhone|iPad|MicroMessenger/i.test(navigator.userAgent || ''));
+      const canRestore = st && st.players && st.players[saved.userId] &&
+        ((st.phase && st.phase !== 'lobby') || isMobileDevice);
+      if (canRestore) {
         this.adoptSession(saved);
         return true;
       }
@@ -361,19 +365,19 @@ class ApiService {
   async createRoom() {
     return this._fetch('/v1/rooms', {
       method: 'POST',
-      body: JSON.stringify({})
+      body: JSON.stringify({ name: this._displayName || 'Player' })
     });
   }
 
   /**
    * Join an existing game room.
    * Backend: POST /v1/rooms/{room_id}/join (auth required)
-   * Returns: { status: "joined" }
+   * Returns: { status: "joined", room_id, invite_token, seat_number, seat_error }
    */
   async joinRoom(roomId) {
     return this._fetch(`/v1/rooms/${roomId}/join`, {
       method: 'POST',
-      body: JSON.stringify({})
+      body: JSON.stringify({ name: this._displayName || 'Player' })
     });
   }
 

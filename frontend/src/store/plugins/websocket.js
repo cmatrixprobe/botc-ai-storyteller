@@ -158,7 +158,8 @@ class WebSocketManager {
       case 'subscribed':
         this._store.commit('setReconnecting', false);
         this._fetchRoomState();
-        if (!this._store.state.game.phase || this._store.state.game.phase === 'lobby') {
+        if ((!this._store.state.game.phase || this._store.state.game.phase === 'lobby') &&
+            !this._store.getters.isSeated && !this._store.state.isDM) {
           this.send('join', { name: apiService.displayName || 'Player' });
         }
         setTimeout(() => this._fetchRoomState(), 400);
@@ -217,6 +218,14 @@ class WebSocketManager {
     if (reqId) delete this._pendingRequests[reqId];
     if (result && result.status === 'rejected') {
       if (cmdType === 'vote') this._store.commit('vote/setVotePending', false);
+      const reason = result.reason || '';
+      const isBenignAutoJoin = cmdType === 'join' && (reason === 'player already joined' || reason === 'cannot join after game started');
+      if (reason && !isBenignAutoJoin) {
+        this._store.commit('ui/showToast', {
+          message: reason,
+          type: 'error'
+        });
+      }
     }
   }
 

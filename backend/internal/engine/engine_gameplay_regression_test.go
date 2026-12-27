@@ -889,3 +889,48 @@ func TestRegression_G04_G05_G06_G07_N06_CF_And_Exp(t *testing.T) {
 		t.Fatal("N06 failed: No Dashii-poisoned Mayor must NOT trigger 3-player Mayor win!")
 	}
 }
+
+func TestRegression_UnseatedPlayerCanClaimEmptySeat(t *testing.T) {
+	st := NewState("reg-claim-seat")
+	st.Phase = PhaseLobby
+	st.MaxPlayers = 7
+	st.Players["owner"] = Player{UserID: "owner", Name: "房主", SeatNumber: 1, Alive: true}
+	st.SeatOrder = []string{"owner"}
+	st.OwnerID = "owner"
+
+	// Unseated player "u2" clicks empty seat 4 -> directly joins at seat 4 (no "player not in room"!)
+	evs, _, err := HandleCommand(st, regCmd(st.RoomID, "u2", "claim_seat", map[string]string{
+		"seat_number": "4",
+		"name":        "小王",
+	}))
+	if err != nil {
+		t.Fatalf("unseated claim_seat failed: %v", err)
+	}
+	applyEventsToState(&st, evs)
+	p2, ok := st.Players["u2"]
+	if !ok || p2.SeatNumber != 4 || p2.Name != "小王" {
+		t.Fatalf("expected u2 seated at 4 with name 小王, got %+v", p2)
+	}
+
+	// Player leaves seat, then clicks empty seat 6 -> re-seats cleanly at seat 6!
+	leaveEvs, _, err := HandleCommand(st, regCmd(st.RoomID, "u2", "leave", nil))
+	if err != nil {
+		t.Fatalf("leave failed: %v", err)
+	}
+	applyEventsToState(&st, leaveEvs)
+	if _, stillIn := st.Players["u2"]; stillIn {
+		t.Fatal("expected u2 removed after leave")
+	}
+
+	reSeatEvs, _, err := HandleCommand(st, regCmd(st.RoomID, "u2", "claim_seat", map[string]string{
+		"seat_number": "6",
+		"name":        "小王",
+	}))
+	if err != nil {
+		t.Fatalf("re-claim_seat after leaving failed: %v", err)
+	}
+	applyEventsToState(&st, reSeatEvs)
+	if st.Players["u2"].SeatNumber != 6 {
+		t.Fatalf("expected u2 re-seated at 6, got %+v", st.Players["u2"])
+	}
+}

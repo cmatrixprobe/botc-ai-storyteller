@@ -416,6 +416,7 @@ export default {
     },
     seatDown(seatIndex) {
       if (this.isDM || seatIndex === this.seatIndex) return;
+      this.explicitlyLeftSeat = false;
       this.$store.dispatch("seatDown", seatIndex);
     },
     confirmLeaveSeat() {

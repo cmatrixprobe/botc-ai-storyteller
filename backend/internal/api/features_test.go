@@ -353,3 +353,64 @@ func TestRoomManageProxyAndTakeoverEndpoints(t *testing.T) {
 		t.Fatalf("expected 200 for owner takeover, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestCreateAndJoinRoomSeatPlayersSynchronously(t *testing.T) {
+	st := store.NewMemory()
+	logger := zap.NewNop()
+	jwtMgr := auth.NewJWTManager("seat-sync-secret", time.Hour)
+	metrics := observability.NewMetrics(prometheus.NewRegistry())
+	roomMgr := room.NewRoomManager(context.Background(), room.RoomDeps{
+		Store:   st,
+		Logger:  logger,
+		Metrics: metrics,
+	})
+	defer roomMgr.Close()
+	wsServer := realtime.NewWSServer(jwtMgr, st, roomMgr, logger, metrics)
+	srv := NewServer(st, jwtMgr, roomMgr, wsServer, logger)
+
+	tok1, _ := jwtMgr.Generate("human-1")
+	tok2, _ := jwtMgr.Generate("human-2")
+
+	// 1. Create room with nickname -> creator immediately seated at seat 1 (no WS needed!)
+	req := httptest.NewRequest(http.MethodPost, "/v1/rooms", bytes.NewBufferString(`{"name":"房主甲"}`))
+	req.Header.Set("Authorization", "Bearer "+tok1)
+	rec := httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("createRoom failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var created CreateRoomResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if created.SeatNumber != 1 {
+		t.Fatalf("expected creator seated synchronously at seat 1, got %+v", created)
+	}
+
+	// 2. Second human joins via REST -> immediately seated at seat 2!
+	req = httptest.NewRequest(http.MethodPost, "/v1/rooms/"+created.RoomID+"/join", bytes.NewBufferString(`{"name":"真人乙"}`))
+	req.Header.Set("Authorization", "Bearer "+tok2)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("joinRoom failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var joined JoinRoomResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &joined)
+	if joined.SeatNumber != 2 || joined.SeatError != "" {
+		t.Fatalf("expected human-2 seated synchronously at seat 2, got %+v", joined)
+	}
+
+	// 3. GET /state immediately shows both humans seated with their names!
+	req = httptest.NewRequest(http.MethodGet, "/v1/rooms/"+created.RoomID+"/state", nil)
+	req.Header.Set("Authorization", "Bearer "+tok2)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fetchState failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var stateResp map[string]interface{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &stateResp)
+	players, _ := stateResp["players"].(map[string]interface{})
+	if len(players) != 2 {
+		t.Fatalf("expected 2 seated players in /state immediately after REST join, got %d: %v", len(players), players)
+	}
+}

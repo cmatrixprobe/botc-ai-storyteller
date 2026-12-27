@@ -364,6 +364,7 @@ func (s *Server) quickLogin(w http.ResponseWriter, r *http.Request) {
 type CreateRoomResponse struct {
 	RoomID      string `json:"room_id" example:"550e8400-e29b-41d4-a716-446655440000"`
 	InviteToken string `json:"invite_token,omitempty"`
+	SeatNumber  int    `json:"seat_number,omitempty"`
 }
 
 // createRoom godoc
@@ -390,8 +391,46 @@ func (s *Server) generateShortRoomCode(ctx context.Context) string {
 	return uuid.NewString()[:8]
 }
 
+func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayName string) (int, string) {
+	ra, err := s.roomMgr.GetOrCreate(ctx, roomID)
+	if err != nil || ra == nil {
+		return 0, ""
+	}
+	st := ra.GetState()
+	if existing, ok := st.Players[userID]; ok {
+		return existing.SeatNumber, ""
+	}
+	if st.Phase != engine.PhaseLobby {
+		return 0, ""
+	}
+	name := strings.TrimSpace(displayName)
+	payload, _ := json.Marshal(map[string]string{"name": name})
+	cmdID := uuid.NewString()
+	resp := ra.Dispatch(types.CommandEnvelope{
+		CommandID:      cmdID,
+		IdempotencyKey: cmdID,
+		RoomID:         roomID,
+		Type:           "join",
+		ActorUserID:    userID,
+		Payload:        payload,
+	})
+	if resp.Err != nil {
+		return 0, resp.Err.Error()
+	}
+	updated := ra.GetState()
+	if p, ok := updated.Players[userID]; ok {
+		return p.SeatNumber, ""
+	}
+	return 0, ""
+}
+
 func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 	userID := r.Context().Value(userIDKey).(string)
+	var req struct {
+		Name string `json:"name"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
 	roomCode := s.generateShortRoomCode(r.Context())
 	rm := store.Room{ID: roomCode, CreatedBy: userID, DMUserID: userID, Status: "lobby", CreatedAt: time.Now().UTC()}
 	if err := s.store.CreateRoom(r.Context(), rm); err != nil {
@@ -399,10 +438,12 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddRoomMember(r.Context(), store.RoomMember{RoomID: rm.ID, UserID: userID, Role: "player", Joined: time.Now().UTC()})
+	seatNum, _ := s.seatPlayerInLobby(r.Context(), rm.ID, userID, req.Name)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(CreateRoomResponse{
 		RoomID:      rm.ID,
 		InviteToken: s.inviteTokenForRoom(rm.ID),
+		SeatNumber:  seatNum,
 	})
 }
 
@@ -411,6 +452,8 @@ type JoinRoomResponse struct {
 	Status      string `json:"status" example:"joined"`
 	RoomID      string `json:"room_id" example:"482915"`
 	InviteToken string `json:"invite_token,omitempty"`
+	SeatNumber  int    `json:"seat_number,omitempty"`
+	SeatError   string `json:"seat_error,omitempty"`
 }
 
 // joinRoom godoc
@@ -426,6 +469,11 @@ type JoinRoomResponse struct {
 // @Router /v1/rooms/{room_id}/join [post]
 func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 	userID := r.Context().Value(userIDKey).(string)
+	var req struct {
+		Name string `json:"name"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
 	rawCode := strings.TrimSpace(chi.URLParam(r, "room_id"))
 	rm, err := s.store.FindRoomByCode(r.Context(), rawCode)
 	if err != nil {
@@ -436,11 +484,14 @@ func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to join room", http.StatusInternalServerError)
 		return
 	}
+	seatNum, seatErr := s.seatPlayerInLobby(r.Context(), rm.ID, userID, req.Name)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(JoinRoomResponse{
 		Status:      "joined",
 		RoomID:      rm.ID,
 		InviteToken: s.inviteTokenForRoom(rm.ID),
+		SeatNumber:  seatNum,
+		SeatError:   seatErr,
 	})
 }
 

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -310,13 +311,6 @@ func handleClaimSeat(state State, cmd types.CommandEnvelope) ([]types.Event, *ty
 	if state.Phase != PhaseLobby {
 		return nil, nil, fmt.Errorf("cannot claim seat after game started")
 	}
-	p, exists := state.Players[cmd.ActorUserID]
-	if !exists {
-		return nil, nil, fmt.Errorf("player not in room")
-	}
-	if p.IsDM {
-		return nil, nil, fmt.Errorf("Storyteller cannot sit in a player seat")
-	}
 
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
@@ -340,6 +334,34 @@ func handleClaimSeat(state State, cmd types.CommandEnvelope) ([]types.Event, *ty
 		if !other.IsDM && other.SeatNumber == int(parsed) && uid != cmd.ActorUserID {
 			return nil, nil, fmt.Errorf("seat %d is already occupied", parsed)
 		}
+	}
+
+	// If player is not yet seated in state.Players (e.g. left seat earlier, joined while room was full,
+	// or initial WS join frame was dropped), allow clicking an empty seat to directly join at that seat!
+	p, exists := state.Players[cmd.ActorUserID]
+	if !exists {
+		seatedCount := 0
+		for _, pl := range state.Players {
+			if !pl.IsDM {
+				seatedCount++
+			}
+		}
+		if seatedCount >= maxSeats {
+			return nil, nil, fmt.Errorf("房间座位已满（%d/%d），请房主调大人数上限后再入座", seatedCount, maxSeats)
+		}
+		name := strings.TrimSpace(payload["name"])
+		if name == "" || name == "Player" {
+			name = fmt.Sprintf("玩家%d", parsed)
+		}
+		return []types.Event{newEvent(cmd, "player.joined", map[string]string{
+			"role":        "player",
+			"name":        name,
+			"seat_number": seatNum,
+		})}, acceptedResult(cmd.CommandID), nil
+	}
+
+	if p.IsDM {
+		return nil, nil, fmt.Errorf("Storyteller cannot sit in a player seat")
 	}
 
 	return []types.Event{newEvent(cmd, "seat.claimed", map[string]string{"seat_number": seatNum})}, acceptedResult(cmd.CommandID), nil

@@ -119,8 +119,8 @@ function syncPlayers(playersMap, store) {
 
   playersList.sort((a, b) => a.seatIndex - b.seatIndex);
 
-  if (playersList.length > 0) store.commit('players/setPlayers', playersList);
-  if (mySeatIndex > 0) store.commit('setSeatIndex', mySeatIndex);
+  store.commit('players/setPlayers', playersList);
+  store.commit('setSeatIndex', mySeatIndex);
 }
 
 function syncOwnRole(playersMap, store) {
