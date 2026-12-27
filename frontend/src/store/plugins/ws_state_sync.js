@@ -28,7 +28,7 @@ export function resetRoomSeq(roomId) {
  * @param {object} state - Backend room state object
  * @param {object} store - Vuex store instance
  */
-export function syncRoomState(state, store) {
+export function syncRoomState(state, store, { adoptRoomId = false } = {}) {
   if (!state) return;
 
   const rid = state.room_id || (store.state && store.state.roomId) || '';
@@ -39,6 +39,10 @@ export function syncRoomState(state, store) {
   }
   if (rid && incomingSeq > 0) {
     _roomMaxSeq[rid] = incomingSeq;
+  }
+  const notOnHome = store.state && store.state.ui && store.state.ui.screen !== 'home';
+  if (state.room_id && store.state && !store.state.roomId && (adoptRoomId || notOnHome)) {
+    store.commit('setRoomId', state.room_id);
   }
 
   if (typeof state.owner_id === 'string' && state.owner_id) {

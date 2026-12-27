@@ -95,12 +95,11 @@ import PhaseTransition from "./components/PhaseTransition";
 import soundService from "./services/SoundService";
 import apiService, { parseRoomHash } from "./services/ApiService";
 
-// Lazy-loaded screens
-const GameScreen = () => import("./components/GameScreen");
-const GameEndScreen = () => import("./components/GameEndScreen");
-const SettingsPanel = () => import("./components/SettingsPanel");
-const ReferenceModal = () => import("./components/ReferenceModal");
-const FeedbackModal = () => import("./components/FeedbackModal");
+import GameScreen from "./components/GameScreen";
+import GameEndScreen from "./components/GameEndScreen";
+import SettingsPanel from "./components/SettingsPanel";
+import ReferenceModal from "./components/ReferenceModal";
+import FeedbackModal from "./components/FeedbackModal";
 
 export default {
   components: {

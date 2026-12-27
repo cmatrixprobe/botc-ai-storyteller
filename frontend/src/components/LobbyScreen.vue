@@ -304,18 +304,18 @@ export default {
     this.resolveLanAndQR();
     // Lightweight lobby sync heartbeat so phone/desktop players never miss each other if iOS froze WS
     this.lobbySyncTimer = setInterval(() => {
-      if (!this.roomId) return;
-      apiService.getRoomState(this.roomId).then(st => {
-        if (st) {
-          syncRoomState(st, this.$store);
-          // If this player joined the room via REST but iOS dropped the initial WS 'join' frame, retry join once
-          const seatedInServer = st.players && st.players[apiService.userId];
-          if (st.phase === "lobby" && !this.isDM && !this.explicitlyLeftSeat && !seatedInServer) {
-            this.$store.commit("sendCommand", {
-              type: "join",
-              data: { name: apiService.displayName || "Player" }
-            });
-          }
+      const targetRid = this.roomId;
+      if (!targetRid) return;
+      apiService.getRoomState(targetRid).then(st => {
+        if (!st || this.$store.state.roomId !== targetRid) return;
+        syncRoomState(st, this.$store);
+        // If this player joined the room via REST but iOS dropped the initial WS 'join' frame, retry join once
+        const seatedInServer = st.players && st.players[apiService.userId];
+        if (st.phase === "lobby" && !this.isDM && !this.explicitlyLeftSeat && !seatedInServer) {
+          this.$store.commit("sendCommand", {
+            type: "join",
+            data: { name: apiService.displayName || "Player" }
+          });
         }
       }).catch(() => {});
     }, 3000);

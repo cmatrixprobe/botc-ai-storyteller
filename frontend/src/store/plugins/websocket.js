@@ -103,6 +103,10 @@ export class WebSocketManager {
   }
 
   connect(roomId, { preserveSeq = false } = {}) {
+    if (!preserveSeq && this._roomId === roomId && this._socket &&
+        (this._socket.readyState === WebSocket.OPEN || this._socket.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
     this._clearReconnectTimer();
     this.disconnect({ preserveSeq });
     const token = apiService.token;

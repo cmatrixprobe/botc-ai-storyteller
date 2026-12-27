@@ -234,7 +234,7 @@ export default new Vuex.Store({
       commit('setIsRoomOwner', true);
       try {
         const initialState = await apiService.getRoomState(data.room_id);
-        syncRoomState(initialState, { state, getters, commit });
+        syncRoomState(initialState, { state, getters, commit }, { adoptRoomId: true });
       } catch (_e) {
         commit('ui/setScreen', 'lobby');
       }
@@ -280,7 +280,7 @@ export default new Vuex.Store({
         if (isSeatedOrLobby) {
           apiService.saveRoomSession(resolvedRoomId);
         }
-        syncRoomState(initialState, { state: context.state, getters: context.getters, commit });
+        syncRoomState(initialState, { state: context.state, getters: context.getters, commit }, { adoptRoomId: true });
       } catch (_e) {
         apiService.saveRoomSession(resolvedRoomId);
         commit('ui/setScreen', 'lobby');
@@ -304,7 +304,7 @@ export default new Vuex.Store({
       commit('setIsRoomOwner', false);
       try {
         const initialState = await apiService.getRoomState(resolvedRoomId);
-        syncRoomState(initialState, { state: context.state, getters: context.getters, commit });
+        syncRoomState(initialState, { state: context.state, getters: context.getters, commit }, { adoptRoomId: true });
       } catch (_e) {
         commit('ui/setScreen', 'lobby');
       }

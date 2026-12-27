@@ -252,18 +252,18 @@
                 :class="{ 'is-selected-row': selectedUserId === p.user_id }"
                 @click="selectedUserId = p.user_id"
               >
-                <td>{{ p.seat_number }}号</td>
-                <td>{{ p.name }}</td>
-                <td>
+                <td class="review-nowrap">{{ p.seat_number }}号</td>
+                <td class="review-nowrap">{{ p.name }}</td>
+                <td class="review-nowrap">
                   <strong>{{ roleName(p.true_role) }}</strong>
                   <span v-if="p.is_drunk" class="review-muted">（以为是{{ roleName(p.perceived_role) }}）</span>
                 </td>
-                <td>
+                <td class="review-nowrap">
                   <span class="review-badge" :class="'team--' + p.team">
                     {{ p.team === 'evil' ? '邪恶' : '善良' }}
                   </span>
                 </td>
-                <td>{{ p.alive ? '存活' : (p.death_phase ? p.death_phase + '死亡' : '死亡') }}</td>
+                <td class="review-nowrap">{{ p.alive ? '存活' : (p.death_phase ? p.death_phase + '死亡' : '死亡') }}</td>
                 <td>
                   <span
                     v-for="(rem, rIdx) in p.st_reminders"
@@ -1406,9 +1406,14 @@ export default {
 
 .review-table-wrap {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(0, 0, 0, 0.3);
+}
+
+.review-nowrap {
+  white-space: nowrap;
 }
 
 .review-table {
@@ -1505,6 +1510,7 @@ export default {
   font-size: 0.72rem;
   padding: 2px 7px;
   border-radius: 999px;
+  white-space: nowrap;
   font-weight: 600;
 
   &.team--good { background: rgba($townsfolk, 0.25); color: #8ec1ff; }

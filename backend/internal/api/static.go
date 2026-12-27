@@ -129,6 +129,16 @@ func (s *Server) mountStaticSPA(r *chi.Mux) {
 			}
 		}
 
+		// Missing static assets (/js/*, /css/*, /img/*, /fonts/*, /static/*, or file extensions)
+		// MUST return 404 instead of index.html so stale clients never receive HTML as JS/CSS.
+		if strings.HasPrefix(cleanPath, "/js/") || strings.HasPrefix(cleanPath, "/css/") ||
+			strings.HasPrefix(cleanPath, "/img/") || strings.HasPrefix(cleanPath, "/fonts/") ||
+			strings.HasPrefix(cleanPath, "/static/") || strings.HasPrefix(cleanPath, "/download/") ||
+			filepath.Ext(cleanPath) != "" {
+			http.NotFound(w, req)
+			return
+		}
+
 		// SPA fallback to index.html
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, req, indexPath)
