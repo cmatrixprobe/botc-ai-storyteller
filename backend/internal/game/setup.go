@@ -551,9 +551,9 @@ func GenerateNightOrder(roles []Role, assignments map[string]Assignment, firstNi
 
 	var ordered []orderedRole
 	for userID, assignment := range assignments {
-		// 酒鬼与疯子按其自以为的角色（PerceivedRole）顺序入夜唤醒，否则玩家会立刻发现自己是酒鬼/疯子。
+		// 酒鬼、疯子与提线木偶按其自以为的角色（PerceivedRole）顺序入夜唤醒，否则玩家会立刻识破伪装。
 		effectiveRoleID := assignment.TrueRole
-		if (assignment.TrueRole == "drunk" || assignment.TrueRole == "lunatic") && assignment.PerceivedRole != "" {
+		if (assignment.TrueRole == "drunk" || assignment.TrueRole == "lunatic" || assignment.TrueRole == "marionette") && assignment.PerceivedRole != "" {
 			effectiveRoleID = assignment.PerceivedRole
 		}
 		role := GetRoleByID(effectiveRoleID)

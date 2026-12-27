@@ -49,8 +49,9 @@ type Player struct {
 	IsPoisoned      bool              `json:"is_poisoned"`
 	IsProtected     bool              `json:"is_protected"`
 	ButlerMaster    string            `json:"butler_master,omitempty"`
-	SpyApparentRole string            `json:"spy_apparent_role,omitempty"` // 间谍在信息角色面前显示的假身份
-	Reminders       []string          `json:"reminders"`
+	SpyApparentRole        string            `json:"spy_apparent_role,omitempty"`        // 间谍在信息角色面前显示的假身份
+	PhilosopherAbilityRole string            `json:"philosopher_ability_role,omitempty"` // 仅投影给哲学家本人，用于解锁白天主动技能面板
+	Reminders              []string          `json:"reminders"`
 	NightInfo       map[string]string `json:"night_info,omitempty"`
 }
 
@@ -110,6 +111,7 @@ type BMRState struct {
 	DALastTarget           string          `json:"da_last_target,omitempty"`
 	DAProtectedID          string          `json:"da_protected_id,omitempty"`
 	MinstrelDrunkActive    bool            `json:"minstrel_drunk_active,omitempty"`
+	MinstrelTriggeredDay   int             `json:"minstrel_triggered_day,omitempty"`
 	PukkaPoisonedID        string          `json:"pukka_poisoned_id,omitempty"`
 	PukkaPrevPoisonedID    string          `json:"pukka_prev_poisoned_id,omitempty"`
 	PoCharged              bool            `json:"po_charged,omitempty"`
@@ -122,6 +124,8 @@ type BMRState struct {
 	PendingMoonchildTarget string          `json:"pending_moonchild_target,omitempty"`
 	MastermindDayActive    bool            `json:"mastermind_day_active,omitempty"`
 	MastermindTriggered    bool            `json:"mastermind_triggered,omitempty"`
+	MastermindExtraDay     int             `json:"mastermind_extra_day,omitempty"`
+	MastermindResolving    bool            `json:"mastermind_resolving,omitempty"`
 	WokeTonight            map[string]bool `json:"woke_tonight,omitempty"`
 	LunaticID              string          `json:"lunatic_id,omitempty"`
 	LunaticTargets         []string        `json:"lunatic_targets,omitempty"`
@@ -170,18 +174,21 @@ type State struct {
 	Players               map[string]Player `json:"players"`
 	SeatOrder             []string          `json:"seat_order"` // UserIDs in seat order
 	Nomination            *Nomination       `json:"nomination,omitempty"`
-	NominationQueue       []Nomination      `json:"nomination_queue"`       // Past nominations today
-	OnTheBlock            *OnTheBlockInfo   `json:"on_the_block,omitempty"` // Player about to die
+	NominationQueue       []Nomination      `json:"nomination_queue"`             // Past nominations today
+	OnTheBlock            *OnTheBlockInfo   `json:"on_the_block,omitempty"`       // Player about to die
+	HighestVotesToday     int               `json:"highest_votes_today,omitempty"` // Official BotC tie watermark
 	NightActions          []NightAction     `json:"night_actions"`
 	CurrentAction         int               `json:"current_action"` // Index in night actions
 	PendingDeaths         []PendingDeath    `json:"pending_deaths"`
 	DemonID               string            `json:"demon_id"`
 	MinionIDs             []string          `json:"minion_ids"`
-	BluffRoles            []string          `json:"bluff_roles"`             // 3 bluffs for demon
-	ExecutedToday         string            `json:"executed_today"`          // UserID of player executed today (for undertaker)
-	RedHerringID          string            `json:"red_herring_id"`          // Good player that registers as demon to fortune teller
-	ScarletWomanTriggered bool              `json:"scarlet_woman_triggered"` // 红唇女郎是否已继承，防重复触发
-	AwaitingRavenkeeper   bool              `json:"awaiting_ravenkeeper"`    // 结算层等待守鸦人选择目标
+	BluffRoles            []string          `json:"bluff_roles"`                   // 3 bluffs for demon
+	ExecutedToday         string            `json:"executed_today"`                // UserID of player killed by execution today
+	ExecutionOccurredToday bool             `json:"execution_occurred_today,omitempty"` // True if any execution happened today (even if survived)
+	RedHerringID          string            `json:"red_herring_id"`                // Good player that registers as demon to fortune teller
+	ScarletWomanTriggered bool              `json:"scarlet_woman_triggered"`       // 红唇女郎是否已继承，防重复触发
+	AwaitingRavenkeeper   bool              `json:"awaiting_ravenkeeper"`          // 结算层等待守鸦人选择目标
+	RavenkeeperPendingID  string            `json:"ravenkeeper_pending_id,omitempty"` // 等待唤醒的守鸦人 UserID
 	OwnerID               string            `json:"owner_id,omitempty"`      // First player to join becomes owner
 	Winner                string            `json:"winner,omitempty"`        // "good" or "evil"
 	WinReason             string            `json:"win_reason,omitempty"`
@@ -207,6 +214,7 @@ type ExpState struct {
 	PreachedTonightID     string          `json:"preached_tonight_id,omitempty"`
 	WidowPoisonedID       string          `json:"widow_poisoned_id,omitempty"`
 	WidowNotifiedGoodID   string          `json:"widow_notified_good_id,omitempty"`
+	WidowGrimoireSent     bool            `json:"widow_grimoire_sent,omitempty"`
 	WidowNoticeSent       bool            `json:"widow_notice_sent,omitempty"`
 	MezephelesWord              string          `json:"mezepheles_word,omitempty"`
 	MezephelesPendingID         string          `json:"mezepheles_pending_id,omitempty"`
@@ -576,74 +584,102 @@ func (s *State) GetAliveNeighbors(userID string) (left, right string) {
 
 // CheckWinCondition checks if the game has ended.
 func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
-	// Mastermind extra day resolution (BMR): whoever gets executed loses!
+	// Mastermind extra day (BMR):
+	// When Demon dies by execution and Mastermind triggers, play 1 extra day (MastermindExtraDay).
+	// Do NOT resolve on the triggering dusk or at dawn; resolve ONLY at dusk of the extra day (MastermindResolving).
 	if s.BMR != nil && s.BMR.MastermindDayActive {
-		if s.ExecutedToday != "" {
-			if p, ok := s.Players[s.ExecutedToday]; ok {
-				if p.Team == "good" {
-					return true, "evil", "主谋生效：额外白天善良玩家被处决"
+		if s.BMR.MastermindResolving {
+			if s.ExecutedToday != "" {
+				if p, ok := s.Players[s.ExecutedToday]; ok {
+					if p.Team == "good" {
+						return true, "evil", "主谋生效：额外白天善良玩家被处决"
+					}
+					return true, "good", "主谋生效：额外白天邪恶玩家被处决"
 				}
-				return true, "good", "主谋生效：额外白天邪恶玩家被处决"
 			}
+			return true, "good", "主谋额外白天无人被处决，善良阵营获胜"
 		}
-		// Still in mastermind extra day with no execution yet — game continues until dusk
+		// Still waiting for or playing through the Mastermind extra day
 		return false, "", ""
 	}
 
-	// Evil Twin execution rule (SnV): if Good Twin is executed, Evil wins immediately!
+	// Evil Twin execution rule (SnV): if Good Twin is executed while Evil Twin's ability is active
+	// (alive OR dead-but-kept-by-Vigormortis, and not malfunctioning), Evil wins immediately!
 	if s.SnV != nil && s.SnV.GoodTwinID != "" && s.ExecutedToday == s.SnV.GoodTwinID {
-		if et, ok := s.Players[s.SnV.EvilTwinID]; ok && et.Alive && !et.IsPoisoned {
+		if isEvilTwinAbilityActive(*s) {
 			return true, "evil", "镜像双子生效：善良双子被处决，邪恶阵营获胜"
 		}
 	}
 
-	// Check for Saint execution (via ExecutedToday)
+	// Check for Saint execution (via ExecutedToday, sober & healthy)
 	if s.ExecutedToday != "" {
-		if p, ok := s.Players[s.ExecutedToday]; ok && p.TrueRole == "saint" && !p.IsPoisoned {
+		if p, ok := s.Players[s.ExecutedToday]; ok && p.TrueRole == "saint" && !isPlayerMalfunctioning(*s, s.ExecutedToday) {
 			return true, "evil", "圣徒被处决"
 		}
 	}
 
-	// Check if demon is dead (accounting for Zombuul's 1st fake death in BMR and Evil Twin pair in SnV)
-	if demon, ok := s.Players[s.DemonID]; ok && !demon.Alive {
-		zombuulStillLiving := demon.TrueRole == "zombuul" && s.BMR != nil && s.BMR.ZombuulFakeDead
-		bothTwinsAlive := false
-		if s.SnV != nil && s.SnV.GoodTwinID != "" && s.SnV.EvilTwinID != "" {
-			gt, gok := s.Players[s.SnV.GoodTwinID]
-			et, eok := s.Players[s.SnV.EvilTwinID]
-			if gok && eok && gt.Alive && et.Alive && !et.IsPoisoned {
-				bothTwinsAlive = true
-			}
+	aliveCount := s.GetAliveCount()
+	bothTwinsActive := isEvilTwinPairActive(*s)
+
+	// Detect whether any real living Demon (or fake-dead Zombuul) remains on the board
+	hasLivingDemon := false
+	zombuulStillLiving := false
+	hasAnyAssignedRole := false
+	for _, p := range s.Players {
+		if p.IsDM {
+			continue
 		}
-		if !zombuulStillLiving && !bothTwinsAlive {
-			// Check for Scarlet Woman takeover (5+ players alive, sober & not Preached)
-			aliveCount := s.GetAliveCount()
-			hasScarletWoman := false
-			for uid, p := range s.Players {
-				preached := s.Exp != nil && s.Exp.PreachedMinions[uid]
-				if p.TrueRole == "scarletwoman" && p.Alive && !p.IsPoisoned && !preached {
-					hasScarletWoman = true
-					break
-				}
-			}
-			if !hasScarletWoman || aliveCount < 5 {
-				return true, "good", "恶魔已死亡"
+		if p.TrueRole != "" {
+			hasAnyAssignedRole = true
+		}
+		if isDemonRoleType(p.TrueRole) {
+			if p.Alive {
+				hasLivingDemon = true
+			} else if p.TrueRole == "zombuul" && s.BMR != nil && s.BMR.ZombuulFakeDead {
+				hasLivingDemon = true
+				zombuulStillLiving = true
 			}
 		}
 	}
 
-	// Mayor win: exactly 3 alive, no execution today at end of day (dusk only — never prematurely at dawn!), mayor alive and healthy
-	aliveCount := s.GetAliveCount()
-	if aliveCount == 3 && s.ExecutedToday == "" && (s.Phase == PhaseDay || s.Phase == PhaseNomination) {
-		for _, p := range s.Players {
-			if p.TrueRole == "mayor" && p.Alive && !p.IsPoisoned {
+	// Case 1: The recorded Demon died (accounting for Zombuul fake death, Evil Twin pair, and Scarlet Woman 5+ alive BEFORE death)
+	if !hasLivingDemon && !bothTwinsActive {
+		if demon, ok := s.Players[s.DemonID]; ok && !demon.Alive && isDemonRoleType(demon.TrueRole) {
+			// Official BotC rule: Scarlet Woman triggers if there were 5+ players alive BEFORE the Demon died.
+			// Since demon.Alive is already false here, aliveCount + 1 equals alive players at moment of Demon's death.
+			aliveBeforeDemonDeath := aliveCount + 1
+			hasScarletWoman := false
+			for uid, p := range s.Players {
+				if p.TrueRole == "scarletwoman" && p.Alive && !isPlayerMalfunctioning(*s, uid) {
+					hasScarletWoman = true
+					break
+				}
+			}
+			if !hasScarletWoman || aliveBeforeDemonDeath < 5 {
+				return true, "good", "恶魔已死亡"
+			}
+		} else if hasAnyAssignedRole && s.Phase != PhaseLobby {
+			// Case 2: No living Demon exists (e.g. Pit-Hag turned the unique Demon into a non-Demon role).
+			// Demon did not die, so Scarlet Woman does not trigger — Good wins immediately!
+			return true, "good", "场上已无存活恶魔"
+		}
+	}
+
+	// Mayor win: exactly 3 alive, no execution occurred today at end of day (dusk only), mayor alive and healthy
+	if aliveCount == 3 && !s.ExecutionOccurredToday && s.ExecutedToday == "" && (s.Phase == PhaseDay || s.Phase == PhaseNomination) {
+		for uid, p := range s.Players {
+			if p.TrueRole == "mayor" && p.Alive && !isPlayerMalfunctioning(*s, uid) {
 				return true, "good", "镇长在最后三人时达成胜利条件"
 			}
 		}
 	}
 
-	// Check if only 2 players remain - evil wins (ZombuulFakeDead counts as 1 hidden living evil if only 2 visible players left)
-	if aliveCount <= 2 {
+	// Check if only 2 real players remain - evil wins (fake-dead Zombuul counts as 1 real living player!)
+	realAliveCount := aliveCount
+	if zombuulStillLiving {
+		realAliveCount++
+	}
+	if realAliveCount <= 2 {
 		return true, "evil", "只剩2名玩家存活"
 	}
 

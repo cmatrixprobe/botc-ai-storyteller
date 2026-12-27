@@ -738,6 +738,17 @@ function handleNightActionCompleted(pe, d, store) {
   // Always record player's own active night skill usage into NightInfoLog (even during WS reconnect replay)
   recordOwnNightAction(pe, d, store);
 
+  // Immediately unlock Philosopher's gained daytime ability in Vuex (D05)
+  if (d.role_id === 'philosopher' && d.target_role) {
+    const cur = store.state.players.myRole;
+    if (cur) {
+      store.commit('players/setMyRole', {
+        ...cur,
+        philosopherAbilityRole: d.target_role
+      });
+    }
+  }
+
   // Skip auto-complete results during game start (e.g. imp first night no_action)
   // to avoid overriding role_reveal or idle state
   const step = store.state.night.step;
@@ -818,8 +829,6 @@ function handleEvilChat(pe, d, store) {
 function handleNightInfo(d, store) {
   if (d.user_id !== apiService.userId) return;
   const message = d.message || '';
-  // 设置夜晚信息结果（如果当前还在夜晚面板中）
-  store.commit('night/setResult', message);
   // 存储详细信息供 UI 展示
   let content = d.content;
   if (typeof content === 'string') {
@@ -831,15 +840,25 @@ function handleNightInfo(d, store) {
     content,
     message
   };
-  store.commit('night/setNightInfoDetail', detail);
   const nightNumber = store.state.game.dayCount + 1;
   if (detail.infoType === 'grimoire') {
     store.commit('night/setGrimoireEntry', {
       ...detail,
       nightNumber
     });
+    // Widow receives Grimoire BEFORE choosing her poison target on First Night (G03):
+    // do not clobber role_reveal / team_reveal / woken / selecting steps with step='result'!
+    const curStep = store.state.night.step;
+    if (detail.roleId === 'widow' && ['idle', 'role_reveal', 'team_reveal', 'sleeping', 'woken', 'selecting'].includes(curStep)) {
+      return;
+    }
+    store.commit('night/setNightInfoDetail', detail);
+    store.commit('night/setResult', message);
     return;
   }
+  // 设置夜晚信息结果（如果当前还在夜晚面板中）
+  store.commit('night/setResult', message);
+  store.commit('night/setNightInfoDetail', detail);
   // 追加到历史记录（夜晚编号 = dayCount + 1，因为 night.info 在 phase.day 之前触发）
   store.commit('night/pushNightInfo', {
     ...detail,

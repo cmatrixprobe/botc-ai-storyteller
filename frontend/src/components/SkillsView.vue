@@ -373,7 +373,7 @@ export default {
       return this.myRoleId === "klutz" || this.myAbilityRole === "klutz";
     },
     canAmnesiac() {
-      return this.myRoleId === "amnesiac";
+      return this.myRoleId === "amnesiac" || this.myAbilityRole === "amnesiac";
     },
     ...mapState("players", ["myRole", "players"]),
     ...mapState("game", ["phase"]),

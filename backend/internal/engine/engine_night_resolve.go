@@ -31,34 +31,33 @@ func resolveNightWithJudge(state State, cmd types.CommandEnvelope, judge game.St
 	events := []types.Event{}
 	isFirstNight := state.Phase == PhaseFirstNight
 
-	// 构建行动意图映射：role -> NightAction（含 targets）
-	intentByRole := buildIntentMap(state)
-
-	// === 第一步：投毒者结算 ===
+	// === 第一步：投毒者结算（仅真实投毒者生效，排除被传教士封锁/失常）===
 	poisonTargetID := ""
 	poisonerID := ""
-	if intent, ok := intentByRole["poisoner"]; ok && len(intent.TargetIDs) > 0 {
-		poisonTargetID = intent.TargetIDs[0]
-		poisonerID = intent.UserID
-		if target, exists := state.Players[poisonTargetID]; exists && target.Alive {
-			events = append(events, newEvent(cmd, "player.poisoned", map[string]string{
-				"user_id": poisonTargetID,
-			}))
-			slog.Info("night.resolve: poisoner applied",
-				"target", poisonTargetID, "poisoner", poisonerID)
-		} else {
-			slog.Info("night.resolve: poisoner selected dead or missing target, no effect",
-				"target", poisonTargetID, "poisoner", poisonerID)
+	if intent, ok := findFirstCompletedActionForRole(state, "poisoner"); ok && len(intent.TargetIDs) > 0 {
+		if !isPlayerMalfunctioning(state, intent.UserID) {
+			poisonTargetID = intent.TargetIDs[0]
+			poisonerID = intent.UserID
+			if target, exists := state.Players[poisonTargetID]; exists && target.Alive {
+				events = append(events, newEvent(cmd, "player.poisoned", map[string]string{
+					"user_id": poisonTargetID,
+				}))
+				slog.Info("night.resolve: poisoner applied",
+					"target", poisonTargetID, "poisoner", poisonerID)
+			} else {
+				slog.Info("night.resolve: poisoner selected dead or missing target, no effect",
+					"target", poisonTargetID, "poisoner", poisonerID)
+			}
 		}
 	}
 
-	// === 第二步：僧侣保护结算（非首夜，排除酒鬼假僧侣）===
+	// === 第二步：僧侣保护结算（非首夜，排除酒鬼/提线木偶假僧侣及中毒/醉酒）===
 	protectTargetID := ""
 	monkID := ""
 	if !isFirstNight {
-		if intent, ok := intentByRole["monk"]; ok && len(intent.TargetIDs) > 0 {
-			monkPlayer, exists := state.Players[intent.UserID]
-			if exists && monkPlayer.TrueRole == "monk" {
+		if intent, ok := findFirstCompletedActionForRole(state, "monk"); ok && len(intent.TargetIDs) > 0 {
+			monkPoisoned := intent.UserID == poisonTargetID || isPlayerMalfunctioning(state, intent.UserID)
+			if !monkPoisoned {
 				protectTargetID = intent.TargetIDs[0]
 				monkID = intent.UserID
 				events = append(events, newEvent(cmd, "player.protected", map[string]string{
@@ -67,16 +66,15 @@ func resolveNightWithJudge(state State, cmd types.CommandEnvelope, judge game.St
 				slog.Info("night.resolve: monk protected",
 					"target", protectTargetID, "monk", monkID)
 			} else {
-				slog.Info("night.resolve: drunk monk protection ignored", "actor", intent.UserID)
+				slog.Info("night.resolve: malfunctioning monk protection ignored", "actor", intent.UserID)
 			}
 		}
 	}
 
-	// === 第三步：管家选主人（排除中毒/酒鬼）===
-	if intent, ok := intentByRole["butler"]; ok && len(intent.TargetIDs) > 0 {
-		butlerPlayer, exists := state.Players[intent.UserID]
-		butlerPoisoned := intent.UserID == poisonTargetID || (exists && butlerPlayer.IsPoisoned)
-		if exists && butlerPlayer.TrueRole == "butler" && !butlerPoisoned {
+	// === 第三步：管家选主人（排除中毒/酒鬼/提线木偶）===
+	if intent, ok := findFirstCompletedActionForRole(state, "butler"); ok && len(intent.TargetIDs) > 0 {
+		butlerPoisoned := intent.UserID == poisonTargetID || isPlayerMalfunctioning(state, intent.UserID)
+		if !butlerPoisoned {
 			events = append(events, newEvent(cmd, "reminder.added", map[string]string{
 				"user_id":  intent.UserID,
 				"reminder": fmt.Sprintf("master:%s", intent.TargetIDs[0]),
@@ -89,21 +87,24 @@ func resolveNightWithJudge(state State, cmd types.CommandEnvelope, judge game.St
 		return events
 	}
 
-	// === 第四步：小恶魔击杀结算 ===
-	if intent, ok := intentByRole["imp"]; ok && len(intent.TargetIDs) > 0 {
-		killTargetID := intent.TargetIDs[0]
-		demonID := intent.UserID
+	// === 第四步：小恶魔击杀结算（严格校验 state.DemonID 且 TrueRole == "imp"，绝不让疯子覆盖真小恶魔！）===
+	exorcisedTonight := state.BMR != nil && state.BMR.ExorcisedDemonTonight
+	if !exorcisedTonight {
+		if intent, ok := findDemonCompletedAction(state, "imp"); ok && len(intent.TargetIDs) > 0 {
+			killTargetID := intent.TargetIDs[0]
+			demonID := intent.UserID
 
-		// 恶魔被毒 → 刀无效（官方规则：中毒的恶魔无法杀人）
-		demonPoisoned := demonID == poisonTargetID
-		if demon, ok := state.Players[demonID]; ok && (demonPoisoned || demon.IsPoisoned) {
-			slog.Info("night.resolve: imp poisoned, kill negated",
-				"demon", demonID, "target", killTargetID)
-		} else {
-			slog.Info("night.resolve: imp attacks", "target", killTargetID, "demon", demonID)
-			killEvents := resolveDemonKill(killTargetID, demonID, poisonTargetID,
-				protectTargetID, monkID, state, cmd, judge)
-			events = append(events, killEvents...)
+			// 恶魔被毒/醉酒 → 刀无效（官方规则：中毒或醉酒的恶魔无法杀人）
+			demonMal := demonID == poisonTargetID || isPlayerMalfunctioning(state, demonID)
+			if demonMal {
+				slog.Info("night.resolve: imp poisoned/drunk, kill negated",
+					"demon", demonID, "target", killTargetID)
+			} else {
+				slog.Info("night.resolve: imp attacks", "target", killTargetID, "demon", demonID)
+				killEvents := resolveDemonKill(killTargetID, demonID, poisonTargetID,
+					protectTargetID, monkID, state, cmd, judge)
+				events = append(events, killEvents...)
+			}
 		}
 	}
 
@@ -145,24 +146,30 @@ func resolveDemonKill(targetID, demonID, poisonTargetID, protectTargetID, monkID
 		return events
 	}
 
-	// 优先级 1：士兵免疫（中毒时失效）
-	targetPoisoned := targetID == poisonTargetID
-	if target.TrueRole == "soldier" && !targetPoisoned && !target.IsPoisoned {
+	// 优先级 1：士兵免疫（中毒/醉酒时失效，含跨剧本动态异常）
+	targetPoisoned := targetID == poisonTargetID || isPlayerMalfunctioning(state, targetID)
+	if hasEffectiveAbility(state, targetID, "soldier") && !targetPoisoned {
 		slog.Info("night.resolve: soldier immune", "target", targetID)
 		return events
 	}
 
-	// 优先级 2：僧侣保护（僧侣自身中毒时保护无效）
-	monkPoisoned := monkID == poisonTargetID
-	if targetID == protectTargetID && monkID != "" {
-		if monk, ok := state.Players[monkID]; ok && !monkPoisoned && !monk.IsPoisoned {
-			slog.Info("night.resolve: monk protection effective", "target", targetID)
+	// 优先级 2：僧侣/旅店老板保护（僧侣自身中毒/醉酒时保护无效）
+	monkPoisoned := monkID == poisonTargetID || (monkID != "" && isPlayerMalfunctioning(state, monkID))
+	if target.IsProtected || (targetID == protectTargetID && monkID != "" && !monkPoisoned) {
+		slog.Info("night.resolve: protection effective", "target", targetID)
+		return events
+	}
+
+	// 优先级 2.5：跨剧本 BMR 保护（水手/茶艺师/弄臣）
+	if state.BMR != nil {
+		if blocked, reason := isProtectedFromDeathBMR(state, targetID, state.BMR, false, true); blocked {
+			slog.Info("night.resolve: bmr protection effective", "target", targetID, "by", reason)
 			return events
 		}
 	}
 
 	// 优先级 3：镇长转移（接入 AI 说书人动态平衡裁决）
-	if target.TrueRole == "mayor" && !targetPoisoned && !target.IsPoisoned {
+	if hasEffectiveAbility(state, targetID, "mayor") && !targetPoisoned {
 		bounceTarget, shouldBounce, aiReason := decideMayorBounceTarget(targetID, demonID, poisonTargetID, protectTargetID, monkID, state, judge)
 		if aiReason != "" {
 			given := "mayor_dies"
@@ -201,7 +208,7 @@ func resolveDemonKill(targetID, demonID, poisonTargetID, protectTargetID, monkID
 	return events
 }
 
-// resolveStarpass 处理小恶魔自杀触发的红唇女郎继承。
+// resolveStarpass 处理小恶魔主动自杀传位（官方规则：属于小恶魔自身能力，无 5 人存活门槛，任何存活爪牙皆可接任！）。
 func resolveStarpass(demonID string, state State, cmd types.CommandEnvelope) []types.Event {
 	events := []types.Event{}
 
@@ -211,28 +218,34 @@ func resolveStarpass(demonID string, state State, cmd types.CommandEnvelope) []t
 		"cause":   "starpass",
 	}))
 
-	// 检查红唇女郎继承条件
-	if state.ScarletWomanTriggered {
-		return events
-	}
-
-	aliveCount := state.GetAliveCount()
-	// 自杀后存活数要减 1
-	aliveCount--
-	if aliveCount < 5 {
-		slog.Info("night.resolve: starpass but alive<5, no inherit")
-		return events
-	}
-
-	// 优先找红唇女郎
+	// 收集所有存活的爪牙（优先红唇女郎；小恶魔自杀不限 5 人存活，哪怕 3/4 人残局也可传位）
 	var scarletWomanID string
 	var candidateMinions []string
+	seen := make(map[string]bool)
 	for _, minionID := range state.MinionIDs {
-		p := state.Players[minionID]
-		if p.Alive && minionID != demonID {
-			candidateMinions = append(candidateMinions, minionID)
-			if p.TrueRole == "scarletwoman" {
-				scarletWomanID = minionID
+		if minionID == demonID || seen[minionID] {
+			continue
+		}
+		if p, ok := state.Players[minionID]; ok && p.Alive && !p.IsDM {
+			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleMinion {
+				seen[minionID] = true
+				candidateMinions = append(candidateMinions, minionID)
+				if p.TrueRole == "scarletwoman" && !isPlayerMalfunctioning(state, minionID) {
+					scarletWomanID = minionID
+				}
+			}
+		}
+	}
+	// 兜底扫描全部 Players（防止 Pit-Hag / 动态新增爪牙未在 MinionIDs 中）
+	for uid, p := range state.Players {
+		if uid == demonID || seen[uid] || !p.Alive || p.IsDM {
+			continue
+		}
+		if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleMinion {
+			seen[uid] = true
+			candidateMinions = append(candidateMinions, uid)
+			if p.TrueRole == "scarletwoman" && !isPlayerMalfunctioning(state, uid) {
+				scarletWomanID = uid
 			}
 		}
 	}
@@ -243,7 +256,6 @@ func resolveStarpass(demonID string, state State, cmd types.CommandEnvelope) []t
 
 	newDemonID := scarletWomanID
 	if newDemonID == "" {
-		// 没有红唇女郎，随机选一个存活爪牙
 		idx, err := rand.Int(rand.Reader, big.NewInt(int64(len(candidateMinions))))
 		if err != nil {
 			newDemonID = candidateMinions[0]
@@ -252,11 +264,28 @@ func resolveStarpass(demonID string, state State, cmd types.CommandEnvelope) []t
 		}
 	}
 
-	events = append(events, newEvent(cmd, "demon.changed", map[string]string{
-		"old_demon": demonID,
-		"new_demon": newDemonID,
-		"reason":    "scarletwoman",
-	}))
+	events = append(events,
+		newEvent(cmd, "demon.changed", map[string]string{
+			"old_demon": demonID,
+			"new_demon": newDemonID,
+			"new_role":  "imp",
+			"reason":    "starpass",
+		}),
+		newEvent(cmd, "role.changed", map[string]string{
+			"user_id":   newDemonID,
+			"role":      "imp",
+			"true_role": "imp",
+			"team":      "evil",
+			"reason":    "starpass",
+		}),
+		newEvent(cmd, "night.info", map[string]string{
+			"user_id":   newDemonID,
+			"role_id":   "imp",
+			"info_type": "starpass",
+			"content":   "{}",
+			"message":   "小恶魔今晚自杀传位！你现在成为了新的【小恶魔】！",
+		}),
+	)
 
 	slog.Info("night.resolve: starpass inherit",
 		"old_demon", demonID, "new_demon", newDemonID)
@@ -341,83 +370,8 @@ func isPlayerDiedInEvents(userID string, events []types.Event) bool {
 	return false
 }
 
-// applyResolveEffects 将结算层产生的事件效果应用到 state 副本上，
-// 供信息分发层使用最终状态。
+// applyResolveEffects 将结算层产生的全部事件效果（含 exp.state.patch / role.changed 等）
+// 统一通过 State.Reduce 应用到 state 副本上，确保单一数据源、绝不丢失或覆盖任何状态。
 func applyResolveEffects(state *State, events []types.Event) {
-	for _, e := range events {
-		var payload map[string]string
-		_ = json.Unmarshal(e.Payload, &payload)
-
-		switch e.EventType {
-		case "player.died":
-			uid := payload["user_id"]
-			if p, ok := state.Players[uid]; ok {
-				p.Alive = false
-				state.Players[uid] = p
-			}
-		case "player.poisoned":
-			uid := payload["user_id"]
-			if p, ok := state.Players[uid]; ok {
-				p.IsPoisoned = true
-				state.Players[uid] = p
-			}
-		case "poison.rollback":
-			uid := payload["user_id"]
-			if p, ok := state.Players[uid]; ok {
-				p.IsPoisoned = false
-				state.Players[uid] = p
-			}
-		case "player.protected":
-			uid := payload["user_id"]
-			if p, ok := state.Players[uid]; ok {
-				p.IsProtected = true
-				state.Players[uid] = p
-			}
-		case "demon.changed":
-			newDemon := payload["new_demon"]
-			state.DemonID = newDemon
-			state.ScarletWomanTriggered = true
-		case "player.revived":
-			uid := payload["user_id"]
-			if p, ok := state.Players[uid]; ok {
-				p.Alive = true
-				state.Players[uid] = p
-			}
-		case "player.alignment.changed":
-			uid := payload["user_id"]
-			if p, ok := state.Players[uid]; ok && payload["team"] != "" {
-				p.Team = payload["team"]
-				state.Players[uid] = p
-			}
-		case "bmr.state.patch":
-			if raw, ok := payload["bmr"]; ok && raw != "" {
-				var bmr BMRState
-				if err := json.Unmarshal([]byte(raw), &bmr); err == nil {
-					state.BMR = &bmr
-				}
-			}
-		case "snv.state.patch":
-			if raw, ok := payload["snv"]; ok && raw != "" {
-				var snv SnVState
-				if err := json.Unmarshal([]byte(raw), &snv); err == nil {
-					state.SnV = &snv
-				}
-			}
-		case "role.assigned":
-			if uid := payload["user_id"]; uid != "" {
-				if p, ok := state.Players[uid]; ok {
-					if payload["role"] != "" {
-						p.Role = payload["role"]
-					}
-					if payload["true_role"] != "" {
-						p.TrueRole = payload["true_role"]
-					}
-					if payload["team"] != "" {
-						p.Team = payload["team"]
-					}
-					state.Players[uid] = p
-				}
-			}
-		}
-	}
+	applyEventsToState(state, events)
 }

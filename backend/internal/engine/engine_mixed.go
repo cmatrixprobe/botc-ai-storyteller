@@ -233,11 +233,16 @@ func resolveMixedExecutionAndDusk(state State, cmd types.CommandEnvelope, judge 
 			state.Players[state.OnTheBlock.UserID] = p
 		}
 		state.ExecutedToday = state.OnTheBlock.UserID
+		state.ExecutionOccurredToday = true
+		state.OnTheBlock = nil
 	}
 	preNightWinEvents := checkWinCondition(state, cmd)
-	if hasEventType(preNightWinEvents, "game.ended") {
+	if len(preNightWinEvents) > 0 {
 		events = append(events, preNightWinEvents...)
-		return events, true
+		applyEventsToState(&state, preNightWinEvents)
+		if hasEventType(preNightWinEvents, "game.ended") {
+			return events, true
+		}
 	}
 	events = append(events, applyExpDuskTracking(state, cmd)...)
 	return events, false
@@ -285,11 +290,20 @@ func buildMixedNightOrder(state State, firstNight bool) []NightAction {
 		}
 
 		effectiveRoleID := p.TrueRole
-		if (p.TrueRole == "drunk" || p.TrueRole == "lunatic") && p.Role != "" {
+		if (p.TrueRole == "drunk" || p.TrueRole == "lunatic" || p.TrueRole == "marionette") && p.Role != "" {
 			effectiveRoleID = p.Role
 		}
 		if p.TrueRole == "philosopher" && snv.PhilosopherUsed && snv.PhilosopherAbilityRole != "" {
 			effectiveRoleID = snv.PhilosopherAbilityRole
+		}
+		// Cannibal inherits the recently executed player's active night ability on Nights 2+ (G07)
+		if p.TrueRole == "cannibal" && !firstNight && state.Exp != nil && state.Exp.CannibalLastExecRole != "" {
+			absorbed := game.GetRoleByID(state.Exp.CannibalLastExecRole)
+			if absorbed != nil && absorbed.Team == game.TeamGood && absorbed.OtherNightOrder > 0 &&
+				absorbed.NightActionType != "" && absorbed.NightActionType != game.ActionNoAction &&
+				absorbed.ID != "sage" && absorbed.ID != "ravenkeeper" {
+				effectiveRoleID = absorbed.ID
+			}
 		}
 
 		// Per-role skip guards matching BMR & SnV native builders
@@ -353,6 +367,19 @@ func buildMixedNightOrder(state State, firstNight bool) []NightAction {
 			seat:       p.SeatNumber,
 			actionType: actType,
 		})
+	}
+
+	// Barber died -> wake alive Demon to optionally swap 2 players' characters (D04)
+	if !firstNight && snv.BarberDied && state.DemonID != "" {
+		if demon, ok := state.Players[state.DemonID]; ok && demon.Alive && !demon.IsDM {
+			list = append(list, entry{
+				uid:        state.DemonID,
+				roleID:     "barber_swap",
+				order:      45,
+				seat:       demon.SeatNumber,
+				actionType: game.ActionSelectTwo,
+			})
+		}
 	}
 
 	sort.Slice(list, func(i, j int) bool {

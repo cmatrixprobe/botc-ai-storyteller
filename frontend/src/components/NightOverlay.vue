@@ -112,6 +112,16 @@
         <h3 class="night-overlay__select-title">
           {{ actionType === 'select_two' ? $t('night.selectTwoTargets') : $t('night.selectTarget') }}
         </h3>
+        <!-- Widow First Night: show full Grimoire BEFORE choosing poison target (G03) -->
+        <div v-if="widowGrimoirePlayers.length" class="night-overlay__widow-grim">
+          <div class="night-overlay__widow-grim-title">魔典一览（查看后选择下毒目标）</div>
+          <div class="night-overlay__widow-grim-list">
+            <div v-for="gp in widowGrimoirePlayers" :key="gp.user_id || gp.seat_index" class="night-overlay__widow-grim-item">
+              <span>{{ gp.seat_index }}号 {{ gp.name || '' }}</span>
+              <strong>{{ roleLabelById(gp.role) }}</strong>
+            </div>
+          </div>
+        </div>
         <div class="night-overlay__targets">
           <button
             v-for="target in targets"
@@ -273,9 +283,24 @@ export default {
         const key = 'roles.' + b;
         return this.$te(key) ? this.$t(key) : b;
       });
+    },
+    widowGrimoirePlayers() {
+      if (this.roleId !== 'widow') return [];
+      const hist = this.$store.state.night.grimoireHistory || [];
+      if (!hist.length) return [];
+      const latest = hist[hist.length - 1];
+      const list = latest && latest.content && Array.isArray(latest.content.players)
+        ? latest.content.players
+        : [];
+      return [...list].sort((a, b) => (a.seat_index || 0) - (b.seat_index || 0));
     }
   },
   methods: {
+    roleLabelById(id) {
+      if (!id) return '';
+      const key = 'roles.' + id;
+      return this.$te(key) ? this.$t(key) : id;
+    },
     goToSelecting() {
       if (this.actionType === 'no_action') {
         this.dismiss();
@@ -491,6 +516,48 @@ export default {
       animation: dot-pulse 1.5s ease-in-out infinite;
       &:nth-child(2) { animation-delay: 0.3s; }
       &:nth-child(3) { animation-delay: 0.6s; }
+    }
+  }
+
+  &__widow-grim {
+    width: 100%;
+    max-width: 380px;
+    margin: 0 auto 14px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(18, 12, 28, 0.85);
+    border: 1px solid rgba(180, 120, 255, 0.35);
+    text-align: left;
+  }
+
+  &__widow-grim-title {
+    font-size: 0.78rem;
+    color: #d8b4fe;
+    margin-bottom: 6px;
+    font-weight: 600;
+  }
+
+  &__widow-grim-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px 10px;
+    max-height: 150px;
+    overflow-y: auto;
+    font-size: 0.78rem;
+  }
+
+  &__widow-grim-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.85);
+
+    strong {
+      color: #fbbf24;
+      font-weight: 600;
     }
   }
 }

@@ -40,7 +40,7 @@ func resolveNomination(state State, cmd types.CommandEnvelope) (string, []types.
 	aliveCount := state.GetAliveCount()
 	threshold := (aliveCount + 1) / 2
 
-	result := determineBlockResult(yesVotes, threshold, state.OnTheBlock)
+	result := determineBlockResult(yesVotes, threshold, state.OnTheBlock, state.HighestVotesToday)
 
 	events := []types.Event{
 		newEvent(cmd, "nomination.resolved", map[string]string{
@@ -54,18 +54,23 @@ func resolveNomination(state State, cmd types.CommandEnvelope) (string, []types.
 	return result, events
 }
 
-// determineBlockResult decides the nomination outcome per official BotC rules.
-func determineBlockResult(yesVotes, threshold int, current *OnTheBlockInfo) string {
+// determineBlockResult decides the nomination outcome per official BotC rules,
+// preserving the highest vote watermark across ties (subsequent nominees must strictly exceed it).
+func determineBlockResult(yesVotes, threshold int, current *OnTheBlockInfo, highestVotesToday int) string {
 	if yesVotes < threshold {
 		return "not_on_the_block"
 	}
-	if current == nil {
+	high := highestVotesToday
+	if current != nil && current.VotesFor > high {
+		high = current.VotesFor
+	}
+	if high == 0 {
 		return "on_the_block"
 	}
-	if yesVotes > current.VotesFor {
+	if yesVotes > high {
 		return "on_the_block"
 	}
-	if yesVotes == current.VotesFor {
+	if yesVotes == high && current != nil {
 		return "tied"
 	}
 	return "not_on_the_block"

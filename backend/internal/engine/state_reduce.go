@@ -38,6 +38,12 @@ func (s *State) Reduce(event EventPayload) {
 		s.reduceDMReleased(event)
 	case "night.ruling.pending":
 		s.reduceNightRulingPending(event)
+	case "ravenkeeper.pending":
+		s.AwaitingRavenkeeper = true
+		s.RavenkeeperPendingID = event.Payload["user_id"]
+	case "ravenkeeper.resolved":
+		s.AwaitingRavenkeeper = false
+		s.RavenkeeperPendingID = ""
 	case "dm.player.updated":
 		s.reduceDMPlayerUpdated(event)
 	case "bmr.state.patch":
@@ -350,6 +356,8 @@ func (s *State) reducePhaseDay() {
 	s.DayCount++
 	s.SubPhase = SubPhaseDiscussion
 	s.PendingRuling = nil
+	s.AwaitingRavenkeeper = false
+	s.RavenkeeperPendingID = ""
 	s.PhaseStartedAt = time.Now().UnixMilli()
 	if durSec := s.EffectiveDiscussionDurationSec(); durSec > 0 {
 		s.PhaseEndsAt = time.Now().Add(time.Duration(durSec) * time.Second).UnixMilli()
@@ -359,8 +367,17 @@ func (s *State) reducePhaseDay() {
 	s.Nomination = nil
 	s.NominationQueue = []Nomination{}
 	s.OnTheBlock = nil
+	s.HighestVotesToday = 0
 	s.ExecutedToday = ""
+	s.ExecutionOccurredToday = false
 	s.ExtensionsUsed = 0
+	// Official BotC rule: night protections (Monk / Innkeeper) expire at dawn — never carry over to daytime executions!
+	for uid, p := range s.Players {
+		if p.IsProtected {
+			p.IsProtected = false
+			s.Players[uid] = p
+		}
+	}
 }
 
 // buildVoteOrder produces the sequential voting list (user_ids) starting
@@ -489,7 +506,7 @@ func (s *State) reduceNominationResolved(event EventPayload) {
 	s.SubPhase = SubPhaseNominationOpen
 	s.PhaseEndsAt = time.Now().Add(time.Duration(s.Config.NominationPhaseDurationSec) * time.Second).UnixMilli()
 
-	// On-the-block logic: track the nominee with the most votes
+	// On-the-block logic: track the nominee with the most votes and preserve today's high-water mark across ties
 	votesFor := 0
 	if vf, ok := event.Payload["votes_for"]; ok {
 		if parsed, err := json.Number(vf).Int64(); err == nil {
@@ -498,6 +515,9 @@ func (s *State) reduceNominationResolved(event EventPayload) {
 	}
 	switch result {
 	case "on_the_block":
+		if votesFor > s.HighestVotesToday {
+			s.HighestVotesToday = votesFor
+		}
 		nominee := s.Players[s.Nomination.Nominee]
 		s.OnTheBlock = &OnTheBlockInfo{
 			UserID:     s.Nomination.Nominee,
@@ -505,16 +525,27 @@ func (s *State) reduceNominationResolved(event EventPayload) {
 			SeatNumber: nominee.SeatNumber,
 		}
 	case "tied":
-		s.OnTheBlock = nil // Tie clears the block — no execution
+		if votesFor > s.HighestVotesToday {
+			s.HighestVotesToday = votesFor
+		}
+		s.OnTheBlock = nil // Tie clears the block, while HighestVotesToday retains the watermark!
 	}
 }
 
 func (s *State) reduceExecutionResolved(event EventPayload) {
-	if event.Payload["result"] != "executed" {
+	result := event.Payload["result"]
+	if result == "survived" {
+		s.ExecutionOccurredToday = true
+		s.OnTheBlock = nil
+		return
+	}
+	if result != "executed" {
 		return
 	}
 	executedID := event.Payload["executed"]
+	s.ExecutionOccurredToday = true
 	s.ExecutedToday = executedID
+	s.OnTheBlock = nil
 	s.reducePlayerDied(executedID)
 }
 
@@ -610,7 +641,7 @@ func (s *State) reduceDemonChanged(event EventPayload) {
 			break
 		}
 	}
-	if oldDemonID != "" && oldDemonID != newDemonID {
+	if oldDemonID != "" && oldDemonID != newDemonID && newDemonID != "" && (reason == "" || reason == "scarletwoman" || reason == "starpass") {
 		s.MinionIDs = append(s.MinionIDs, oldDemonID)
 	}
 }
@@ -810,6 +841,7 @@ func (s *State) reduceRoomReset() {
 	s.Nomination = nil
 	s.NominationQueue = []Nomination{}
 	s.OnTheBlock = nil
+	s.HighestVotesToday = 0
 	s.NightActions = []NightAction{}
 	s.CurrentAction = 0
 	s.PendingDeaths = []PendingDeath{}
@@ -817,9 +849,11 @@ func (s *State) reduceRoomReset() {
 	s.MinionIDs = []string{}
 	s.BluffRoles = []string{}
 	s.ExecutedToday = ""
+	s.ExecutionOccurredToday = false
 	s.RedHerringID = ""
 	s.ScarletWomanTriggered = false
 	s.AwaitingRavenkeeper = false
+	s.RavenkeeperPendingID = ""
 	s.Winner = ""
 	s.WinReason = ""
 	s.GameRecap = ""

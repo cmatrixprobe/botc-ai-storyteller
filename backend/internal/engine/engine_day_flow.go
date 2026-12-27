@@ -10,7 +10,6 @@ package engine
 
 import (
 	"encoding/json"
-	"fmt"
 	"sort"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
@@ -22,40 +21,42 @@ func isDaytimePhase(phase Phase) bool {
 }
 
 func buildNightTransitionEvents(state State, cmd types.CommandEnvelope) []types.Event {
+	return buildNightTransitionEventsWithJudge(state, cmd, nil)
+}
+
+func buildNightTransitionEventsWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
 	events := []types.Event{
 		newEvent(cmd, "poison.cleared", nil),
 		newEvent(cmd, "phase.night", nil),
 	}
+	applyEventsToState(&state, events)
 
-	assignments := make(map[string]game.Assignment)
-	for uid, player := range state.Players {
-		if player.Alive {
-			assignments[uid] = game.Assignment{
-				UserID:        uid,
-				TrueRole:      player.TrueRole,
-				PerceivedRole: player.Role,
-				Team:          game.Team(player.Team),
+	var queuedOtherNight []NightAction
+	switch {
+	case isMixedEditionBoard(state):
+		queuedOtherNight = buildMixedNightOrder(state, false)
+	case state.Edition == string(game.EditionBadMoonRising):
+		queuedOtherNight = buildBMRNightOrder(state, false)
+	case state.Edition == string(game.EditionSectsAndViolet):
+		queuedOtherNight = buildSnVNightOrder(state, false)
+	default:
+		assignments := make(map[string]game.Assignment)
+		for uid, player := range state.Players {
+			if player.Alive && !player.IsDM {
+				assignments[uid] = game.Assignment{
+					UserID:        uid,
+					TrueRole:      player.TrueRole,
+					PerceivedRole: player.Role,
+					Team:          game.Team(player.Team),
+				}
 			}
 		}
+		allRoles := game.GetAllRoles()
+		nightActions := game.GenerateNightOrder(allRoles, assignments, false)
+		queuedOtherNight = buildEngineNightActions(nightActions, false)
 	}
 
-	allRoles := game.GetAllRoles()
-	nightActions := game.GenerateNightOrder(allRoles, assignments, false)
-	for _, action := range nightActions {
-		actionType := ""
-		if role := game.GetRoleByID(action.RoleID); role != nil {
-			actionType = string(role.NightActionType)
-		}
-		events = append(events, newEvent(cmd, "night.action.queued", map[string]string{
-			"user_id":     action.UserID,
-			"role_id":     action.RoleID,
-			"order":       fmt.Sprintf("%d", action.Order),
-			"action_type": actionType,
-		}))
-	}
-
-	queuedActions := buildEngineNightActions(nightActions, false)
-	events = append(events, buildFirstPrompt(cmd, queuedActions)...)
+	events = append(events, emitQueuedNightOrAutoDawn(state, cmd, judge, queuedOtherNight)...)
 	return events
 }
 

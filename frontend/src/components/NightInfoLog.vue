@@ -29,7 +29,7 @@
         <p class="night-log__message">{{ entry.message }}</p>
       </div>
     </div>
-    <div v-if="isSpy && sortedGrimoireHistory.length" class="night-log__grimoire">
+    <div v-if="canViewGrimoire && sortedGrimoireHistory.length" class="night-log__grimoire">
       <div class="night-log__section-title">{{ $t('nightLog.grimoireTitle') }}</div>
       <div
         v-for="entry in sortedGrimoireHistory"
@@ -83,8 +83,8 @@ export default {
     hasContent() {
       return this.visibleNightInfoHistory.length > 0 || this.sortedGrimoireHistory.length > 0;
     },
-    isSpy() {
-      return this.myRole && this.myRole.roleId === 'spy';
+    canViewGrimoire() {
+      return this.myRole && (this.myRole.roleId === 'spy' || this.myRole.roleId === 'widow');
     },
     visibleNightInfoHistory() {
       return this.nightInfoHistory.filter(entry => entry.infoType !== 'grimoire');
@@ -113,8 +113,21 @@ export default {
       return !!this.expandedNights[nightNumber];
     },
     normalizedPlayers(content) {
-      const players = content && Array.isArray(content.players) ? content.players : [];
-      return [...players].sort((left, right) => left.seat_index - right.seat_index);
+      let raw = [];
+      if (content && Array.isArray(content.players)) {
+        raw = content.players;
+      } else if (Array.isArray(content)) {
+        raw = content.map((item, idx) => ({
+          user_id: item.user_id || `seat-${item.seat || idx}`,
+          seat_index: item.seat_index !== undefined ? item.seat_index : item.seat,
+          role: item.role || item.true_role || '',
+          is_alive: item.is_alive !== undefined ? item.is_alive : item.alive,
+          poisoned: !!item.poisoned,
+          is_drunk: !!item.is_drunk,
+          protected: !!item.protected
+        }));
+      }
+      return [...raw].sort((left, right) => (left.seat_index || 0) - (right.seat_index || 0));
     },
     seatLabel(seatIndex) {
       return this.$t('lobby.seat', { n: seatIndex });

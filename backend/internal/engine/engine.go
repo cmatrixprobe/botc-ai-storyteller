@@ -578,6 +578,11 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 	// 首夜开始时：邪恶阵营互认（爪牙认恶魔、恶魔认爪牙+伪装角色）
 	events = append(events, buildTeamRecognitionFromSetup(cmd, result)...)
 
+	// 寡妇官方规则（G03）：首夜在选下毒目标前先查看完整魔典
+	workingForWidow := state.Copy()
+	applyEventsToState(&workingForWidow, events)
+	events = append(events, buildWidowFirstNightGrimoireEvents(workingForWidow, cmd)...)
+
 	// Prompt the first actionable player (sequential night actions)
 	queuedActions := buildEngineNightActions(result.NightOrder, true)
 	autoCompleted := buildNoActionSet(result.NightOrder)
@@ -743,8 +748,13 @@ func handleNomination(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 		"deadline":   fmt.Sprintf("%d", defenseDeadline),
 	}))
 
-	// Check for Virgin ability — FIX-16: only triggers once per game
-	if nominee.TrueRole == "virgin" && !nominee.IsPoisoned {
+	// Check for Virgin ability — official BotC rules (B04 & B05):
+	// 1. The 1st time Virgin is nominated by ANY player (even Outsider/Minion/Demon or while poisoned/drunk),
+	//    Virgin's one-time "1st time" condition is permanently consumed (reminder: no_ability).
+	// 2. If Virgin is sober & healthy AND nominator is a Townsfolk, the nominator is IMMEDIATELY EXECUTED,
+	//    consuming today's execution, clearing OnTheBlock, and ending the day (entering night)!
+	virginTriggered := false
+	if hasEffectiveAbility(state, nomineeID, "virgin") {
 		virginUsed := false
 		for _, r := range nominee.Reminders {
 			if r == "no_ability" {
@@ -752,43 +762,79 @@ func handleNomination(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 				break
 			}
 		}
-		if !virginUsed && nominator.Team == "good" && game.GetRoleByID(nominator.TrueRole).Type == game.RoleTownsfolk {
-			// Townsfolk nominated virgin - nominator dies (use resolved actorID, not cmd.ActorUserID)
-			events = append(events, newEvent(cmd, "player.died", map[string]string{
-				"user_id": actorID,
-				"cause":   "virgin_ability",
-			}))
-			// Mark virgin ability as used
+		if !virginUsed {
+			// Always consume Virgin's 1st nomination regardless of nominator type or Virgin's health (B05)
 			events = append(events, newEvent(cmd, "reminder.added", map[string]string{
 				"user_id":  nomineeID,
 				"reminder": "no_ability",
 			}))
-			events = append(events, newEvent(cmd, "nomination.resolved", map[string]string{
-				"result": "cancelled",
-				"reason": "virgin_triggered",
-			}))
+			nomRole := game.GetRoleByID(nominator.TrueRole)
+			isTownsfolkNominator := nominator.Team == "good" && nomRole != nil && nomRole.Type == game.RoleTownsfolk
+			if !isPlayerMalfunctioning(state, nomineeID) && isTownsfolkNominator {
+				virginTriggered = true
+				events = append(events,
+					newEvent(cmd, "execution.resolved", map[string]string{
+						"result":   "executed",
+						"executed": actorID,
+					}),
+					newEvent(cmd, "player.died", map[string]string{
+						"user_id": actorID,
+						"cause":   "execution",
+					}),
+					newEvent(cmd, "nomination.resolved", map[string]string{
+						"result": "cancelled",
+						"reason": "virgin_triggered",
+					}),
+				)
+			}
 		}
 	}
 
-	// SnV hooks on nomination: Town Crier minion tracker + Witch curse instant kill (only when >3 alive)
-	if state.Edition == string(game.EditionSectsAndViolet) && state.SnV != nil {
-		snv := state.SnV.Copy()
+	// SnV hooks on nomination (works across ALL editions containing Witch / Town Crier, not only snv — E02!)
+	if state.SnV != nil || hasEffectiveAbility(state, actorID, "towncrier") {
+		snv := ensureSnVState(&state).Copy()
 		snvDirty := false
 		if r := game.GetRoleByID(nominator.TrueRole); r != nil && r.Type == game.RoleMinion {
 			snv.MinionNominatedToday = true
 			snvDirty = true
 		}
-		if snv.WitchCursedID == actorID && state.GetAliveCount() > 3 {
-			events = append(events, newEvent(cmd, "player.died", map[string]string{
-				"user_id": actorID,
-				"cause":   "witch_curse",
-			}))
+		if !virginTriggered && snv.WitchCursedID == actorID && state.GetAliveCount() > 3 {
+			// Verify Witch is still alive & not malfunctioning/preached
+			witchActive := false
+			for uid, wp := range state.Players {
+				if wp.TrueRole == "witch" && (wp.Alive || snv.VigormortisKeptMinions[uid]) && !isPlayerMalfunctioning(state, uid) {
+					witchActive = true
+					break
+				}
+			}
+			if witchActive {
+				events = append(events, newEvent(cmd, "player.died", map[string]string{
+					"user_id": actorID,
+					"cause":   "witch_curse",
+				}))
+			}
 			snv.WitchCursedID = ""
 			snvDirty = true
 		}
 		if snvDirty {
 			events = append(events, emitSnVPatchEvent(cmd, snv))
 		}
+	}
+
+	// If Virgin executed the nominator, check win conditions and immediately end the day (transition to night — B04)!
+	if virginTriggered {
+		resolvedState := state.Copy()
+		applyEventsToState(&resolvedState, events)
+		events = append(events, applyExpDuskTracking(resolvedState, cmd)...)
+		winEvents := checkWinCondition(resolvedState, cmd)
+		if len(winEvents) > 0 {
+			events = append(events, winEvents...)
+			applyEventsToState(&resolvedState, winEvents)
+			if hasEventType(winEvents, "game.ended") {
+				return events, acceptedResult(cmd.CommandID), nil
+			}
+		}
+		events = append(events, buildNightTransitionEvents(resolvedState, cmd)...)
 	}
 
 	return events, acceptedResult(cmd.CommandID), nil
@@ -969,8 +1015,8 @@ func handleVote(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 		"voter_seat": fmt.Sprintf("%d", voter.SeatNumber),
 	})}
 
-	// SnV Flowergirl hook: record if Demon voted "yes" today
-	if state.Edition == string(game.EditionSectsAndViolet) && vote == "yes" && cmd.ActorUserID == state.DemonID {
+	// Flowergirl hook: record if Demon voted "yes" today across ALL editions (not only snv — F02!)
+	if vote == "yes" && cmd.ActorUserID == state.DemonID && (state.SnV != nil || editionAllowsRole(state, "flowergirl")) {
 		snv := ensureSnVState(&state).Copy()
 		if !snv.DemonVotedToday {
 			snv.DemonVotedToday = true
@@ -1055,10 +1101,30 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 		return nil, nil, fmt.Errorf("not in night phase")
 	}
 
+	// If waiting for a night-killed Ravenkeeper to pick a target and host skips, resolve cleanly to dawn (G04)
+	if state.AwaitingRavenkeeper && state.RavenkeeperPendingID != "" {
+		events := []types.Event{
+			newEvent(cmd, "night.action.completed", map[string]string{
+				"user_id": state.RavenkeeperPendingID,
+				"role_id": "ravenkeeper",
+				"targets": "[]",
+				"result":  "skipped_by_host",
+			}),
+			newEvent(cmd, "ravenkeeper.resolved", map[string]string{"user_id": state.RavenkeeperPendingID}),
+		}
+		stateCopy := state.Copy()
+		applyEventsToState(&stateCopy, events)
+		events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, nil)))
+		events = append(events, checkWinCondition(stateCopy, cmd)...)
+		return events, acceptedResult(cmd.CommandID), nil
+	}
+
 	var blocking *NightAction
+	blockingIdx := -1
 	for i := range state.NightActions {
 		if !state.NightActions[i].Completed {
 			blocking = &state.NightActions[i]
+			blockingIdx = i
 			break
 		}
 	}
@@ -1075,8 +1141,8 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 	events := []types.Event{completionEvent}
 
 	allDone := true
-	for _, a := range state.NightActions {
-		if a.UserID == blocking.UserID {
+	for i, a := range state.NightActions {
+		if i == blockingIdx {
 			continue
 		}
 		if !a.Completed {
@@ -1085,7 +1151,7 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 		}
 	}
 	if !allDone {
-		events = append(events, buildNextPrompt(cmd, state.NightActions, blocking.UserID)...)
+		events = append(events, buildNextPromptAfterIdx(cmd, state.NightActions, blockingIdx)...)
 		return events, acceptedResult(cmd.CommandID), nil
 	}
 
@@ -1106,10 +1172,103 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 	infoEvents := distributeNightInfoAuto(stateCopy, cmd, judge)
 	events = append(events, infoEvents...)
 
+	if rkEvents := maybePauseForRavenkeeper(workingState, stateCopy, cmd); len(rkEvents) > 0 {
+		events = append(events, rkEvents...)
+		return events, acceptedResult(cmd.CommandID), nil
+	}
+
 	events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, resolveEvents)))
 	events = append(events, checkWinCondition(stateCopy, cmd)...)
 
 	return events, acceptedResult(cmd.CommandID), nil
+}
+
+// maybePauseForRavenkeeper checks whether a Ravenkeeper (native, Philosopher, Cannibal, or fake Drunk/Marionette)
+// died tonight during night resolution. If so, pauses before dawn and wakes them to choose 1 player (G04).
+func maybePauseForRavenkeeper(beforeState, afterState State, cmd types.CommandEnvelope) []types.Event {
+	if beforeState.Phase == PhaseFirstNight {
+		return nil
+	}
+	for uid, beforeP := range beforeState.Players {
+		if beforeP.IsDM || !beforeP.Alive {
+			continue
+		}
+		afterP, ok := afterState.Players[uid]
+		if !ok || afterP.Alive {
+			continue
+		}
+		isRealRK := hasEffectiveAbility(beforeState, uid, "ravenkeeper")
+		isFakeRK := (beforeP.TrueRole == "drunk" || beforeP.TrueRole == "marionette") && beforeP.Role == "ravenkeeper"
+		if isRealRK || isFakeRK {
+			order := len(afterState.NightActions) + 1
+			return []types.Event{
+				newEvent(cmd, "ravenkeeper.pending", map[string]string{"user_id": uid}),
+				newEvent(cmd, "night.action.queued", map[string]string{
+					"user_id":     uid,
+					"role_id":     "ravenkeeper",
+					"order":       fmt.Sprintf("%d", order),
+					"action_type": string(game.ActionSelectOne),
+				}),
+				newEvent(cmd, "night.action.prompt", map[string]string{
+					"user_id":     uid,
+					"role_id":     "ravenkeeper",
+					"order":       fmt.Sprintf("%d", order),
+					"action_type": string(game.ActionSelectOne),
+				}),
+			}
+		}
+	}
+	return nil
+}
+
+// resolveRavenkeeperWake completes the second-phase Ravenkeeper wake after they die at night and transitions to dawn.
+func resolveRavenkeeperWake(state State, cmd types.CommandEnvelope, targetIDs []string, judge game.StorytellerJudge) []types.Event {
+	rkUID := state.RavenkeeperPendingID
+	targetsJSON, _ := json.Marshal(targetIDs)
+	events := []types.Event{
+		newEvent(cmd, "night.action.completed", map[string]string{
+			"user_id": rkUID,
+			"role_id": "ravenkeeper",
+			"targets": string(targetsJSON),
+		}),
+		newEvent(cmd, "ravenkeeper.resolved", map[string]string{"user_id": rkUID}),
+	}
+
+	if len(targetIDs) > 0 {
+		tid := targetIDs[0]
+		if target, ok := state.Players[tid]; ok && !target.IsDM {
+			mal := isPlayerMalfunctioning(state, rkUID) || isVortoxActiveOnBoard(state)
+			shownRole := target.TrueRole
+			if mal {
+				// Pick a plausible different role when malfunctioning / Vortox
+				for _, r := range game.GetRolesByEdition(game.Edition(state.Edition)) {
+					if r.ID != target.TrueRole {
+						shownRole = r.ID
+						break
+					}
+				}
+			}
+			roleCN := roleNameCN(shownRole)
+			infoPayload := map[string]string{
+				"user_id":   rkUID,
+				"role_id":   "ravenkeeper",
+				"info_type": "ravenkeeper",
+				"content":   fmt.Sprintf(`{"target":"%s","role":"%s"}`, tid, shownRole),
+				"message":   fmt.Sprintf("你临终查验了 %d号(%s)，得知其角色为【%s】", target.SeatNumber, target.Name, roleCN),
+			}
+			if mal {
+				infoPayload["is_false"] = "true"
+			}
+			events = append(events, newEvent(cmd, "night.info", infoPayload))
+		}
+	}
+
+	stateCopy := state.Copy()
+	applyEventsToState(&stateCopy, events)
+	_ = judge
+	events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, nil)))
+	events = append(events, checkWinCondition(stateCopy, cmd)...)
+	return events
 }
 
 func handleResolveNomination(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
@@ -1132,11 +1291,6 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 
 	player := state.Players[cmd.ActorUserID]
 
-	// Strict sequential enforcement: only the current action's player may act
-	if err := validateCurrentNightAction(state, cmd.ActorUserID); err != nil {
-		return nil, nil, err
-	}
-
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
 
@@ -1148,9 +1302,34 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		targetIDs = []string{target}
 	}
 
-	// 酒鬼与疯子按其自以为的角色参与夜晚行动收集与信息分发
+	// Two-phase Ravenkeeper wake after dying during night resolution (G04)
+	if state.AwaitingRavenkeeper && state.RavenkeeperPendingID != "" {
+		if cmd.ActorUserID != state.RavenkeeperPendingID {
+			return nil, nil, fmt.Errorf("waiting for Ravenkeeper to choose a target")
+		}
+		events := resolveRavenkeeperWake(state, cmd, targetIDs, judge)
+		return events, acceptedResult(cmd.CommandID), nil
+	}
+
+	// Strict sequential enforcement: only the current action's player may act
+	if err := validateCurrentNightAction(state, cmd.ActorUserID); err != nil {
+		return nil, nil, err
+	}
+
+	// Locate exact uncompleted action index so a player with 2 queued turns (e.g. Demon + Barber swap) works seamlessly
+	curIdx := -1
+	for i, a := range state.NightActions {
+		if !a.Completed {
+			curIdx = i
+			break
+		}
+	}
+
+	// Prefer the exact queued RoleID (handles Marionette/Drunk/Lunatic/Philosopher/Cannibal/Barber swap accurately!)
 	effectiveRoleID := player.TrueRole
-	if (player.TrueRole == "drunk" || player.TrueRole == "lunatic") && player.Role != "" {
+	if curIdx >= 0 && state.NightActions[curIdx].RoleID != "" {
+		effectiveRoleID = state.NightActions[curIdx].RoleID
+	} else if (player.TrueRole == "drunk" || player.TrueRole == "lunatic" || player.TrueRole == "marionette") && player.Role != "" {
 		effectiveRoleID = player.Role
 	}
 
@@ -1171,8 +1350,8 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 
 	// Prompt next player or trigger resolution
 	allDone := true
-	for _, a := range state.NightActions {
-		if a.UserID == cmd.ActorUserID {
+	for i, a := range state.NightActions {
+		if i == curIdx {
 			continue // this one is being completed now
 		}
 		if !a.Completed {
@@ -1181,8 +1360,8 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		}
 	}
 	if !allDone {
-		// Emit prompt for next player in sequence
-		promptEvents := buildNextPrompt(cmd, state.NightActions, cmd.ActorUserID)
+		// Emit prompt for next uncompleted action in sequence
+		promptEvents := buildNextPromptAfterIdx(cmd, state.NightActions, curIdx)
 		events = append(events, promptEvents...)
 	}
 	if allDone && len(state.NightActions) > 0 {
@@ -1195,16 +1374,22 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 			return events, acceptedResult(cmd.CommandID), nil
 		}
 
-		// AI 自动说书人模式：所有行动收集完毕 → 统一结算 → 信息分发 → 天亮
+		// AI 自动说书人模式：所有行动收集完毕 → 统一结算 → 信息分发 →（若守鸦人夜死则插队唤醒）→ 天亮
 		resolveEvents := resolveNightAuto(workingState, cmd, judge)
 		events = append(events, resolveEvents...)
 
-		// 应用结算效果到 state 副本，用于信息分发
+		// 应用结算效果到 state 副本，用于信息分发（全量走 State.Reduce，包含 exp.state.patch / role.changed）
 		stateCopy := workingState.Copy()
 		applyResolveEffects(&stateCopy, resolveEvents)
 
 		infoEvents := distributeNightInfoAuto(stateCopy, cmd, judge)
 		events = append(events, infoEvents...)
+
+		// 守鸦人夜死二段唤醒（G04）：暂停天亮，先唤醒守鸦人查验一名玩家
+		if rkEvents := maybePauseForRavenkeeper(workingState, stateCopy, cmd); len(rkEvents) > 0 {
+			events = append(events, rkEvents...)
+			return events, acceptedResult(cmd.CommandID), nil
+		}
 
 		events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, resolveEvents)))
 
@@ -1329,12 +1514,17 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 				state.Players[state.OnTheBlock.UserID] = p
 			}
 			state.ExecutedToday = state.OnTheBlock.UserID
+			state.ExecutionOccurredToday = true
+			state.OnTheBlock = nil
 		}
 
 		preNightWinEvents := checkWinCondition(state, cmd)
-		if hasEventType(preNightWinEvents, "game.ended") {
+		if len(preNightWinEvents) > 0 {
 			events = append(events, preNightWinEvents...)
-			return events, acceptedResult(cmd.CommandID), nil
+			applyEventsToState(&state, preNightWinEvents)
+			if hasEventType(preNightWinEvents, "game.ended") {
+				return events, acceptedResult(cmd.CommandID), nil
+			}
 		}
 
 		// Clear poison at dusk (official rule: poisoned "tonight and tomorrow day")
@@ -1475,7 +1665,7 @@ func handleSlayerShot(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 	if !ok {
 		return nil, nil, ErrPlayerNotFound
 	}
-	isTrueSlayer := shooter.TrueRole == "slayer"
+	isTrueSlayer := hasEffectiveAbility(state, cmd.ActorUserID, "slayer")
 	for _, reminder := range shooter.Reminders {
 		if reminder == "slayer_claim_used" {
 			return nil, nil, fmt.Errorf("player has already claimed a slayer shot")
@@ -1515,7 +1705,7 @@ func handleSlayerShot(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 		}))
 	}
 
-	if isTrueSlayer && targetID == state.DemonID && !shooter.IsPoisoned {
+	if isTrueSlayer && targetID == state.DemonID && target.Alive && !isPlayerMalfunctioning(state, cmd.ActorUserID) {
 		playerDiedEvent := newEvent(cmd, "player.died", map[string]string{
 			"user_id": targetID,
 			"cause":   "slayer",
@@ -1527,15 +1717,9 @@ func handleSlayerShot(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 		winEvents := checkWinCondition(resolvedState, cmd)
 		postShotEvents = append(postShotEvents, winEvents...)
 
-		if hasEventType(winEvents, "game.ended") {
-			shotResult = "killed"
-		} else if hasEventType(winEvents, "demon.changed") {
-			applyEventsToState(&resolvedState, winEvents)
-			postShotEvents = append(postShotEvents, buildNightTransitionEvents(resolvedState, cmd)...)
-			shotResult = "killed_night"
-		} else {
-			shotResult = "killed"
-		}
+		// Official BotC rule (F04): Slayer shot is NOT an execution — if Scarlet Woman inherits,
+		// the game stays in the SAME daytime phase (do NOT force phase.night!).
+		shotResult = "killed"
 	}
 
 	events := []types.Event{newEvent(cmd, "slayer.shot", map[string]string{
@@ -1638,30 +1822,44 @@ func checkWinCondition(state State, cmd types.CommandEnvelope) []types.Event {
 		})}
 	}
 
-	// Check if demon died but game continues (Scarlet Woman case)
-	if demon, ok := stateCopy.Players[stateCopy.DemonID]; ok && !demon.Alive {
-		for uid, p := range stateCopy.Players {
-			preached := stateCopy.Exp != nil && stateCopy.Exp.PreachedMinions[uid]
-			if p.TrueRole == "scarletwoman" && p.Alive && !p.IsPoisoned && !preached {
-				if stateCopy.GetAliveCount() >= 5 {
-					inherited := demon.TrueRole
-					if inherited == "" {
-						inherited = "imp"
-					}
-					return []types.Event{
-						newEvent(cmd, "demon.changed", map[string]string{
-							"old_demon": stateCopy.DemonID,
-							"new_demon": uid,
-							"new_role":  inherited,
-							"reason":    "scarletwoman",
-						}),
-						newEvent(cmd, "role.changed", map[string]string{
-							"user_id":   uid,
-							"role":      inherited,
-							"true_role": inherited,
-							"team":      "evil",
-							"reason":    "scarletwoman",
-						}),
+	// Check if demon died (not Zombuul fake-dead, not Mastermind extra day) and Scarlet Woman takes over (B01 & B02)
+	if stateCopy.BMR != nil && stateCopy.BMR.MastermindDayActive {
+		return nil
+	}
+	if demon, ok := stateCopy.Players[stateCopy.DemonID]; ok && !demon.Alive && isDemonRoleType(demon.TrueRole) {
+		zombuulFakeDead := demon.TrueRole == "zombuul" && stateCopy.BMR != nil && stateCopy.BMR.ZombuulFakeDead
+		if !zombuulFakeDead && !isEvilTwinPairActive(stateCopy) {
+			// Official BotC rule: 5+ alive BEFORE the Demon died (demon is already !Alive here, so aliveCount + 1 >= 5)
+			aliveBeforeDemonDeath := stateCopy.GetAliveCount() + 1
+			if aliveBeforeDemonDeath >= 5 {
+				for uid, p := range stateCopy.Players {
+					if p.TrueRole == "scarletwoman" && p.Alive && !isPlayerMalfunctioning(stateCopy, uid) {
+						inherited := demon.TrueRole
+						if inherited == "" {
+							inherited = "imp"
+						}
+						return []types.Event{
+							newEvent(cmd, "demon.changed", map[string]string{
+								"old_demon": stateCopy.DemonID,
+								"new_demon": uid,
+								"new_role":  inherited,
+								"reason":    "scarletwoman",
+							}),
+							newEvent(cmd, "role.changed", map[string]string{
+								"user_id":   uid,
+								"role":      inherited,
+								"true_role": inherited,
+								"team":      "evil",
+								"reason":    "scarletwoman",
+							}),
+							newEvent(cmd, "night.info", map[string]string{
+								"user_id":   uid,
+								"role_id":   inherited,
+								"info_type": "scarletwoman_takeover",
+								"content":   "{}",
+								"message":   fmt.Sprintf("恶魔已死亡！红唇女郎能力生效，你现在成为了新的恶魔【%s】！", roleNameCN(inherited)),
+							}),
+						}
 					}
 				}
 			}
@@ -1716,8 +1914,16 @@ func buildGameContextWithJudge(state State, judge game.StorytellerJudge) *game.G
 			SpyApparentRole: p.SpyApparentRole,
 		}
 
-		if p.IsPoisoned {
-			ctx.PoisonedIDs[uid] = true
+		if p.IsPoisoned || isPlayerMalfunctioning(state, uid) {
+			if p.TrueRole != "drunk" {
+				ctx.PoisonedIDs[uid] = true
+			}
+		}
+		// Vortox forces all Townsfolk info abilities (including TB Townsfolk on mixed boards) to yield false info
+		if isVortoxActiveOnBoard(state) {
+			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
+				ctx.PoisonedIDs[uid] = true
+			}
 		}
 		if p.IsProtected {
 			ctx.ProtectedIDs[uid] = true

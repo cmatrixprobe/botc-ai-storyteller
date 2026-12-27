@@ -191,8 +191,8 @@ func TestHandleSlayerShotTriggersNightAfterScarletWomanTakeover(t *testing.T) {
 	if !hasTestEventType(events, "demon.changed") {
 		t.Fatal("expected demon.changed event after scarlet woman takeover")
 	}
-	if !hasTestEventType(events, "phase.night") {
-		t.Fatal("expected direct transition to night after scarlet woman takeover")
+	if hasTestEventType(events, "phase.night") {
+		t.Fatal("official BotC rule: slayer shot is NOT an execution — day must continue after scarlet woman takeover")
 	}
 	if hasTestEventType(events, "game.ended") {
 		t.Fatal("expected no immediate game end when scarlet woman takes over")

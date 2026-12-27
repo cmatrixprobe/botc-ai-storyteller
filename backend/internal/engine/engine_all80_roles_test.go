@@ -347,45 +347,48 @@ func TestAll80Roles_FullMultiNightMatrix(t *testing.T) {
 func TestAudit_CrossEditionDeepFixes(t *testing.T) {
 	// 1 & 2. Monk protects against No Dashii, and Exorcist blocks No Dashii in Uncertain Death (ud)
 	t.Run("UD_MonkAndExorcistVsNoDashii", func(t *testing.T) {
+		// Seat Monk(u2) away from No Dashii(u5)'s adjacent Townsfolk neighbors (u1 & u4) so Monk is sober & healthy!
 		st := NewState("fix-ud-monk")
 		st.Edition = "ud"
 		st.Phase = PhaseNight
 		st.NightCount = 2
-		st.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "monk", TrueRole: "monk", Team: "good", Alive: true}
-		st.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "empath", TrueRole: "empath", Team: "good", Alive: true}
-		st.Players["u3"] = Player{UserID: "u3", SeatNumber: 3, Role: "slayer", TrueRole: "slayer", Team: "good", Alive: true}
-		st.Players["u4"] = Player{UserID: "u4", SeatNumber: 4, Role: "nodashii", TrueRole: "nodashii", Team: "evil", Alive: true}
-		st.SeatOrder = []string{"u1", "u2", "u3", "u4"}
-		st.DemonID = "u4"
+		st.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "chef", TrueRole: "chef", Team: "good", Alive: true}
+		st.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "monk", TrueRole: "monk", Team: "good", Alive: true}
+		st.Players["u3"] = Player{UserID: "u3", SeatNumber: 3, Role: "empath", TrueRole: "empath", Team: "good", Alive: true}
+		st.Players["u4"] = Player{UserID: "u4", SeatNumber: 4, Role: "slayer", TrueRole: "slayer", Team: "good", Alive: true}
+		st.Players["u5"] = Player{UserID: "u5", SeatNumber: 5, Role: "nodashii", TrueRole: "nodashii", Team: "evil", Alive: true}
+		st.SeatOrder = []string{"u1", "u2", "u3", "u4", "u5"}
+		st.DemonID = "u5"
 		st.NightActions = []NightAction{
-			{UserID: "u1", RoleID: "monk", Order: 1, Completed: true, TargetIDs: []string{"u2"}},
-			{UserID: "u4", RoleID: "nodashii", Order: 2, Completed: true, TargetIDs: []string{"u2"}},
+			{UserID: "u2", RoleID: "monk", Order: 1, Completed: true, TargetIDs: []string{"u3"}},
+			{UserID: "u5", RoleID: "nodashii", Order: 2, Completed: true, TargetIDs: []string{"u3"}},
 		}
-		evs := resolveNightAuto(st, makeCmd(st.RoomID, "u4", "ability.use", nil), nil)
+		evs := resolveNightAuto(st, makeCmd(st.RoomID, "u5", "ability.use", nil), nil)
 		applyEventsToState(&st, evs)
-		if !st.Players["u2"].Alive {
-			t.Fatal("Monk protection must save u2 from No Dashii attack!")
+		if !st.Players["u3"].Alive {
+			t.Fatal("Healthy Monk protection must save u3 from No Dashii attack!")
 		}
 
-		// Exorcist blocks No Dashii
+		// Exorcist (non-adjacent to No Dashii) blocks No Dashii
 		st2 := NewState("fix-ud-exorcist")
 		st2.Edition = "ud"
 		st2.Phase = PhaseNight
 		st2.NightCount = 2
-		st2.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "exorcist", TrueRole: "exorcist", Team: "good", Alive: true}
-		st2.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "slayer", TrueRole: "slayer", Team: "good", Alive: true}
-		st2.Players["u3"] = Player{UserID: "u3", SeatNumber: 3, Role: "nodashii", TrueRole: "nodashii", Team: "evil", Alive: true}
-		st2.SeatOrder = []string{"u1", "u2", "u3"}
-		st2.DemonID = "u3"
+		st2.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "chef", TrueRole: "chef", Team: "good", Alive: true}
+		st2.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "exorcist", TrueRole: "exorcist", Team: "good", Alive: true}
+		st2.Players["u3"] = Player{UserID: "u3", SeatNumber: 3, Role: "slayer", TrueRole: "slayer", Team: "good", Alive: true}
+		st2.Players["u4"] = Player{UserID: "u4", SeatNumber: 4, Role: "nodashii", TrueRole: "nodashii", Team: "evil", Alive: true}
+		st2.SeatOrder = []string{"u1", "u2", "u3", "u4"}
+		st2.DemonID = "u4"
 		st2.BMR = &BMRState{}
 		st2.NightActions = []NightAction{
-			{UserID: "u1", RoleID: "exorcist", Order: 1, Completed: true, TargetIDs: []string{"u3"}},
-			{UserID: "u3", RoleID: "nodashii", Order: 2, Completed: true, TargetIDs: []string{"u2"}},
+			{UserID: "u2", RoleID: "exorcist", Order: 1, Completed: true, TargetIDs: []string{"u4"}},
+			{UserID: "u4", RoleID: "nodashii", Order: 2, Completed: true, TargetIDs: []string{"u3"}},
 		}
-		evs2 := resolveNightAuto(st2, makeCmd(st2.RoomID, "u3", "ability.use", nil), nil)
+		evs2 := resolveNightAuto(st2, makeCmd(st2.RoomID, "u4", "ability.use", nil), nil)
 		applyEventsToState(&st2, evs2)
-		if !st2.Players["u2"].Alive {
-			t.Fatal("Exorcist picking No Dashii must prevent No Dashii from killing u2!")
+		if !st2.Players["u3"].Alive {
+			t.Fatal("Healthy Exorcist picking No Dashii must prevent No Dashii from killing u3!")
 		}
 	})
 

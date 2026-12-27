@@ -1,0 +1,100 @@
+package projection
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
+)
+
+func TestProjection_D05_PhilosopherAbilityProjectedStrictlyToSelf(t *testing.T) {
+	st := engine.NewState("proj-d05")
+	st.Phase = engine.PhaseDay
+	st.Players["ph"] = engine.Player{UserID: "ph", SeatNumber: 1, Role: "philosopher", TrueRole: "philosopher", Team: "good", Alive: true}
+	st.Players["g2"] = engine.Player{UserID: "g2", SeatNumber: 2, Role: "savant", TrueRole: "savant", Team: "good", Alive: true}
+	st.SnV = &engine.SnVState{
+		PhilosopherUsed:        true,
+		PhilosopherID:          "ph",
+		PhilosopherAbilityRole: "savant",
+		PhilosopherDrunkID:     "g2",
+	}
+
+	// Philosopher sees own philosopher_ability_role
+	phProj := ProjectedState(st, types.Viewer{UserID: "ph", IsDM: false})
+	if phProj.Players["ph"].PhilosopherAbilityRole != "savant" {
+		t.Fatalf("D05 failed: Philosopher must receive own philosopher_ability_role, got %q", phProj.Players["ph"].PhilosopherAbilityRole)
+	}
+	if phProj.SnV != nil {
+		t.Fatal("D05/N01 failed: SnV internal state must still be hidden from non-DM")
+	}
+
+	// Other player must NOT see Philosopher's gained role
+	otherProj := ProjectedState(st, types.Viewer{UserID: "g2", IsDM: false})
+	if otherProj.Players["ph"].PhilosopherAbilityRole != "" || otherProj.Players["g2"].PhilosopherAbilityRole != "" {
+		t.Fatalf("D05 leak: non-Philosopher saw philosopher_ability_role: %+v", otherProj.Players)
+	}
+}
+
+func TestProjection_N01_NoSecretStateLeakToNonDM(t *testing.T) {
+	st := engine.NewState("proj-n01")
+	st.Phase = engine.PhaseDay
+	st.Players["p1"] = engine.Player{
+		UserID:      "p1",
+		SeatNumber:  1,
+		Role:        "slayer",
+		TrueRole:    "slayer",
+		Team:        "good",
+		Alive:       true,
+		IsPoisoned:  true,
+		IsProtected: true,
+		Reminders:   []string{"slayer_claim_used", "no_ability"},
+	}
+	st.Players["p2"] = engine.Player{
+		UserID:      "p2",
+		SeatNumber:  2,
+		Role:        "empath",
+		TrueRole:    "marionette",
+		Team:        "evil",
+		Alive:       true,
+		IsPoisoned:  true,
+		IsProtected: true,
+		Reminders:   []string{"secret_mark"},
+	}
+
+	proj := ProjectedState(st, types.Viewer{UserID: "p1", IsDM: false})
+	if proj.Players["p1"].IsPoisoned || proj.Players["p1"].IsProtected {
+		t.Fatalf("N01 leak: player saw own poison/protection flags: %+v", proj.Players["p1"])
+	}
+	if proj.Players["p2"].IsPoisoned || proj.Players["p2"].IsProtected || len(proj.Players["p2"].Reminders) != 0 {
+		t.Fatalf("N01 leak: player saw other player's poison/protection/reminders: %+v", proj.Players["p2"])
+	}
+	if len(proj.Players["p1"].Reminders) != 1 || proj.Players["p1"].Reminders[0] != "slayer_claim_used" {
+		t.Fatalf("N01 failed: expected only safe self UI reminder slayer_claim_used, got %v", proj.Players["p1"].Reminders)
+	}
+
+	// night.info must strip is_false, is_poisoned, is_drunk for non-DM!
+	raw, _ := json.Marshal(map[string]string{
+		"user_id":     "p1",
+		"role_id":     "empath",
+		"message":     "邻居有 1 名邪恶玩家",
+		"is_false":    "true",
+		"is_poisoned": "true",
+		"is_drunk":    "true",
+	})
+	pe := Project(types.Event{EventType: "night.info", Payload: raw}, st, types.Viewer{UserID: "p1", IsDM: false})
+	if pe == nil {
+		t.Fatal("expected projected night.info for p1")
+	}
+	var out map[string]string
+	_ = json.Unmarshal(pe.Data, &out)
+	if out["is_false"] != "" || out["is_poisoned"] != "" || out["is_drunk"] != "" {
+		t.Fatalf("N01 leak: night.info leaked secret flags: %+v", out)
+	}
+
+	// Marionette must NOT see evil_team.chat!
+	evilMsg := types.Event{EventType: "evil_team.chat", Payload: []byte(`{"message":"kill 1"}`)}
+	if Project(evilMsg, st, types.Viewer{UserID: "p2", IsDM: false}) != nil {
+		t.Fatal("N01/Marionette leak: Marionette must NOT receive evil_team.chat!")
+	}
+}

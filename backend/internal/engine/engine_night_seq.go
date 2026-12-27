@@ -32,6 +32,23 @@ func buildFirstPrompt(cmd types.CommandEnvelope, nightActions []NightAction) []t
 	return nil
 }
 
+// buildNextPromptAfterIdx emits a night.action.prompt for the next uncompleted
+// action after the just-completed action index (safely supports the same user acting twice, e.g. Demon + Barber swap).
+func buildNextPromptAfterIdx(cmd types.CommandEnvelope, nightActions []NightAction, justCompletedIdx int) []types.Event {
+	for i, a := range nightActions {
+		if i == justCompletedIdx || a.Completed {
+			continue
+		}
+		if i > justCompletedIdx {
+			slog.Info("night.seq: buildNextPromptAfterIdx",
+				"justCompletedIdx", justCompletedIdx,
+				"nextUser", a.UserID, "nextRole", a.RoleID, "order", a.Order)
+			return []types.Event{buildPromptEvent(cmd, a)}
+		}
+	}
+	return nil
+}
+
 // buildNextPrompt emits a night.action.prompt for the next uncompleted
 // action after the just-completed one. Returns nil if all done.
 func buildNextPrompt(cmd types.CommandEnvelope, nightActions []NightAction, justCompletedUserID string) []types.Event {

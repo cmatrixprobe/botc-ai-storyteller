@@ -76,13 +76,13 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 	case "poison.rollback":
 		// Internal resolution event; never shown to players
 		return false
-	// FIX-6: Filter evil_team.chat so only evil players can see it
+	// FIX-6: Filter evil_team.chat so only evil players (excluding Marionette!) can see it
 	case "evil_team.chat":
 		player, ok := state.Players[viewer.UserID]
 		if !ok {
 			return false
 		}
-		return player.Team == "evil"
+		return player.Team == "evil" && player.TrueRole != "marionette"
 	case "night.info":
 		// Only the target player sees their own night info
 		var payload map[string]string
@@ -93,7 +93,7 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		return viewer.UserID == payload["user_id"]
-	case "night.action.queued", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch", "exp.state.patch":
+	case "night.action.queued", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch", "exp.state.patch", "ravenkeeper.pending", "ravenkeeper.resolved":
 		// Internal/DM-only state events; players see projected effects only
 		return false
 	case "player.alignment.changed":
@@ -149,11 +149,13 @@ func sanitizePayload(event types.Event, viewer types.Viewer) json.RawMessage {
 		b, _ := json.Marshal(payload)
 		return b
 	}
-	// Strip is_false from night.info — players should not know if info is real/fake
+	// Strip is_false / is_poisoned / is_drunk from night.info — players must never know if info is real/fake or poisoned (N01)
 	if !viewer.IsDM && event.EventType == "night.info" {
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		delete(payload, "is_false")
+		delete(payload, "is_poisoned")
+		delete(payload, "is_drunk")
 		b, _ := json.Marshal(payload)
 		return b
 	}
@@ -194,22 +196,47 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		cp.Exp = nil
 		cp.RedHerringID = ""
 		cp.PendingDeaths = nil
+		cp.ScarletWomanTriggered = false
+		cp.AwaitingRavenkeeper = false
+		cp.RavenkeeperPendingID = ""
+
+		// Project Philosopher's own gained ability role strictly to the Philosopher player (D05)
+		philAbilityForViewer := ""
+		if state.SnV != nil && state.SnV.PhilosopherUsed && state.SnV.PhilosopherID == viewer.UserID && state.SnV.PhilosopherAbilityRole != "" {
+			philAbilityForViewer = state.SnV.PhilosopherAbilityRole
+		}
 
 		for id, p := range cp.Players {
 			isTargetMarionette := p.TrueRole == "marionette"
 			p.TrueRole = ""
+			// Never leak poison/protection/spy disguise/secret reminders to non-DM players (N01)
+			p.IsPoisoned = false
+			p.IsProtected = false
+			p.SpyApparentRole = ""
+			p.ButlerMaster = ""
 			if id == viewer.UserID {
 				// Marionette believes they are Good!
 				if isTargetMarionette {
 					p.Team = "good"
 				}
+				if philAbilityForViewer != "" {
+					p.PhilosopherAbilityRole = philAbilityForViewer
+				}
+				// Keep only player-known UI state reminders (e.g., slayer_claim_used)
+				var safeReminders []string
+				for _, r := range p.Reminders {
+					if r == "slayer_claim_used" || (len(r) > 7 && r[:7] == "master:") {
+						safeReminders = append(safeReminders, r)
+					}
+				}
+				p.Reminders = safeReminders
 			} else {
 				p.Team = ""
+				p.Role = ""
+				p.Reminders = nil
+				p.PhilosopherAbilityRole = ""
 			}
 			p.NightInfo = nil
-			if id != viewer.UserID {
-				p.Role = ""
-			}
 			cp.Players[id] = p
 		}
 	}

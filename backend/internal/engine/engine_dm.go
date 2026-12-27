@@ -388,11 +388,11 @@ func handleDMResolveNight(state State, cmd types.CommandEnvelope) ([]types.Event
 	_ = json.Unmarshal(cmd.Payload, &req)
 
 	// Run night resolution with DM's explicit Mayor bounce choice (via custom single-purpose judge adapter)
+	dmJudge := &dmMayorOverrideJudge{bounceTarget: req.MayorBounceTarget}
 	var resolveEvents []types.Event
 	if state.Edition == string(game.EditionBadMoonRising) || state.Edition == string(game.EditionSectsAndViolet) || isMixedEditionBoard(state) {
-		resolveEvents = resolveNightAuto(state, cmd, nil)
+		resolveEvents = resolveNightAuto(state, cmd, dmJudge)
 	} else {
-		dmJudge := &dmMayorOverrideJudge{bounceTarget: req.MayorBounceTarget}
 		resolveEvents = resolveNightWithJudge(state, cmd, dmJudge)
 	}
 	events := append([]types.Event{}, resolveEvents...)

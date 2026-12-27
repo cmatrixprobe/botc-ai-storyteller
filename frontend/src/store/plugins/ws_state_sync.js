@@ -110,7 +110,7 @@ function syncPlayers(playersMap, store) {
       hasGhostVote: p.has_ghost_vote !== undefined ? p.has_ghost_vote : true,
       isNominatedToday: p.was_nominated || false,
       hasNominatedToday: p.has_nominated || false,
-      isPoisoned: isMe ? !!p.is_poisoned : false,
+      isPoisoned: false,
       reminders: isMe && Array.isArray(p.reminders) ? p.reminders : [],
       isMe
     });
@@ -133,7 +133,8 @@ function syncOwnRole(playersMap, store) {
       roleName: roleData ? roleData.name : meData.role,
       team: meData.team || '',
       ability: roleData ? roleData.ability : '',
-      isPoisoned: !!meData.is_poisoned,
+      philosopherAbilityRole: meData.philosopher_ability_role || '',
+      isPoisoned: false,
       reminders: Array.isArray(meData.reminders) ? meData.reminders : []
     });
   } else if (!meData || !meData.role) {

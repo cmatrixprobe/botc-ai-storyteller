@@ -86,6 +86,9 @@ func emitExpPatchEvent(cmd types.CommandEnvelope, ex *ExpState) types.Event {
 }
 
 func hasExperimentalRoles(state State) bool {
+	if state.SnV != nil && isExpRoleID(state.SnV.PhilosopherAbilityRole) {
+		return true
+	}
 	for _, p := range state.Players {
 		if p.IsDM {
 			continue
@@ -156,36 +159,14 @@ func buildExpInitEvents(cmd types.CommandEnvelope, result *game.SetupResult) []t
 }
 
 func isExpPlayerMalfunctioning(state State, uid string) bool {
-	p, ok := state.Players[uid]
-	if !ok {
+	if _, ok := state.Players[uid]; !ok {
 		return true
 	}
-	if p.IsPoisoned || p.TrueRole == "drunk" || p.TrueRole == "marionette" || p.TrueRole == "lunatic" {
-		return true
-	}
-	if state.Exp != nil {
-		if state.Exp.PreachedMinions[uid] {
-			return true
-		}
-		if state.Exp.WidowPoisonedID == uid && isWidowAliveAndActive(state) {
-			return true
-		}
-	}
-	if isBMRMalfunctioning(state, uid) || isSnVMalfunctioning(state, uid) {
-		return true
-	}
-	return false
+	return isPlayerMalfunctioning(state, uid)
 }
 
 func isWidowAliveAndActive(state State) bool {
-	for uid, p := range state.Players {
-		if p.TrueRole == "widow" && p.Alive && !p.IsPoisoned {
-			if state.Exp == nil || !state.Exp.PreachedMinions[uid] {
-				return true
-			}
-		}
-	}
-	return false
+	return isWidowActiveRaw(state)
 }
 
 func expSeatLabel(state State, uid string) string {
@@ -209,11 +190,10 @@ func resolveNightExpPre(state State, cmd types.CommandEnvelope) []types.Event {
 	ex.PreachedTonightID = ""
 	ex.FarmerConvertedID = ""
 
-	intentByRole := buildIntentMap(state)
 	var events []types.Event
 
-	// 1. Preacher: permanently disable chosen Minion
-	if intent, ok := intentByRole["preacher"]; ok && len(intent.TargetIDs) > 0 {
+	// 1. Preacher: permanently disable chosen Minion (real Preacher / Philosopher / Cannibal only)
+	if intent, ok := findFirstCompletedActionForRole(state, "preacher"); ok && len(intent.TargetIDs) > 0 {
 		if !isExpPlayerMalfunctioning(state, intent.UserID) {
 			tid := intent.TargetIDs[0]
 			if target, exists := state.Players[tid]; exists {
@@ -230,7 +210,7 @@ func resolveNightExpPre(state State, cmd types.CommandEnvelope) []types.Event {
 
 	// 2. Widow: First Night selects permanent poison target; subsequent nights sustain poison while Widow lives
 	if state.Phase == PhaseFirstNight {
-		if intent, ok := intentByRole["widow"]; ok && len(intent.TargetIDs) > 0 {
+		if intent, ok := findFirstCompletedActionForRole(state, "widow"); ok && len(intent.TargetIDs) > 0 {
 			if !isExpPlayerMalfunctioning(state, intent.UserID) {
 				tid := intent.TargetIDs[0]
 				if _, exists := state.Players[tid]; exists {
@@ -275,6 +255,9 @@ func resolveNightExpPost(state State, cmd types.CommandEnvelope, preNightAlive m
 			if target, exists := state.Players[ex.MezephelesPendingID]; exists && target.Team == "good" {
 				ex.MezephelesConvertedID = ex.MezephelesPendingID
 				ex.MezephelesPendingID = ""
+				// Immediately update local state snapshot so Farmer below will NEVER pick this newly evil player! (E04)
+				target.Team = "evil"
+				state.Players[ex.MezephelesConvertedID] = target
 				events = append(events, newEvent(cmd, "player.alignment.changed", map[string]string{
 					"user_id": ex.MezephelesConvertedID,
 					"team":    "evil",
@@ -287,7 +270,7 @@ func resolveNightExpPost(state State, cmd types.CommandEnvelope, preNightAlive m
 	// 4. Farmer: if a sober Farmer died tonight, convert 1 living Good non-Farmer player into a Farmer
 	if state.Phase != PhaseFirstNight && preNightAlive != nil {
 		for uid, p := range state.Players {
-			if p.TrueRole == "farmer" && preNightAlive[uid] && !p.Alive && !p.IsPoisoned {
+			if p.TrueRole == "farmer" && preNightAlive[uid] && !p.Alive && !isExpPlayerMalfunctioning(state, uid) {
 				var goodCands []string
 				for otherID, op := range state.Players {
 					if otherID != uid && !op.IsDM && op.Alive && op.Team == "good" && op.TrueRole != "farmer" {
@@ -314,6 +297,35 @@ func resolveNightExpPost(state State, cmd types.CommandEnvelope, preNightAlive m
 	return events
 }
 
+// buildWidowFirstNightGrimoireEvents emits the full unified Grimoire to Widow at First Night START
+// BEFORE Widow chooses a poison target (official BotC rule: look at Grimoire, THEN choose poison target).
+func buildWidowFirstNightGrimoireEvents(state State, cmd types.CommandEnvelope) []types.Event {
+	if !hasExperimentalRoles(state) {
+		return nil
+	}
+	ex := ensureExpState(&state).Copy()
+	if ex.WidowGrimoireSent {
+		return nil
+	}
+	for uid, p := range state.Players {
+		if p.TrueRole == "widow" && p.Alive && !p.IsDM {
+			ex.WidowGrimoireSent = true
+			snap := buildUnifiedGrimoireJSON(state)
+			return []types.Event{
+				emitExpPatchEvent(cmd, ex),
+				newEvent(cmd, "night.info", map[string]string{
+					"user_id":   uid,
+					"role_id":   "widow",
+					"info_type": "grimoire",
+					"content":   snap,
+					"message":   "寡妇查看了完整魔典（请查看全员身份后再选择下毒目标）。",
+				}),
+			}
+		}
+	}
+	return nil
+}
+
 // distributeNightInfoExp delivers private night.info events for Marionette(to Demon),
 // Preacher(to Minion), Widow(Grimoire + Good alert), Mezepheles, Farmer, Balloonist, Cannibal, Amnesiac.
 func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Event {
@@ -335,7 +347,7 @@ func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Even
 		}))
 	}
 
-	// 2. Preacher notifies newly disabled Minion
+	// 2. Preacher notifies newly disabled Minion (once, then clear PreachedTonightID)
 	if ex.PreachedTonightID != "" {
 		if mp, ok := state.Players[ex.PreachedTonightID]; ok {
 			events = append(events, newEvent(cmd, "night.info", map[string]string{
@@ -345,20 +357,25 @@ func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Even
 				"message":   "传教士今晚选中了你！从现在起你失去了爪牙能力。",
 			}))
 		}
+		ex.PreachedTonightID = ""
+		stateDirty = true
 	}
 
-	// 3. Widow First Night: full Grimoire snapshot to Widow + 1 Good player learns Widow is in play
+	// 3. Widow First Night: fallback Grimoire (if not already sent before target selection) + Good player alert
 	if isFirstNight && !ex.WidowNoticeSent {
 		for uid, p := range state.Players {
 			if p.TrueRole == "widow" && p.Alive {
-				snap := buildGrimoireSummaryForWidow(state)
-				events = append(events, newEvent(cmd, "night.info", map[string]string{
-					"user_id":   uid,
-					"role_id":   "widow",
-					"info_type": "grimoire",
-					"content":   snap,
-					"message":   "寡妇查看了完整魔典（请在技能页查看全员身份）。你选中的目标已永久中毒。",
-				}))
+				if !ex.WidowGrimoireSent {
+					snap := buildUnifiedGrimoireJSON(state)
+					events = append(events, newEvent(cmd, "night.info", map[string]string{
+						"user_id":   uid,
+						"role_id":   "widow",
+						"info_type": "grimoire",
+						"content":   snap,
+						"message":   "寡妇查看了完整魔典（请在技能页查看全员身份）。你选中的目标已永久中毒。",
+					}))
+					ex.WidowGrimoireSent = true
+				}
 				if ex.WidowNotifiedGoodID != "" {
 					events = append(events, newEvent(cmd, "night.info", map[string]string{
 						"user_id":   ex.WidowNotifiedGoodID,
@@ -405,7 +422,7 @@ func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Even
 		}
 	}
 
-	// 5. Newly transformed Farmer notification
+	// 5. Newly transformed Farmer notification (deliver once, then clear FarmerConvertedID — N04)
 	if ex.FarmerConvertedID != "" {
 		events = append(events, newEvent(cmd, "night.info", map[string]string{
 			"user_id":   ex.FarmerConvertedID,
@@ -413,17 +430,27 @@ func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Even
 			"info_type": "farmer_converted",
 			"message":   "由于昨夜有农夫死亡，你已变成新的「农夫」（善良镇民）！",
 		}))
+		ex.FarmerConvertedID = ""
+		stateDirty = true
 	}
 
 	// 6. Balloonist: each night learn 1 player of a DIFFERENT character type than last night
+	// Supports native Balloonist, Philosopher-Balloonist (G06), Cannibal-Balloonist (G07), and Drunk/Marionette fake Balloonist!
 	for uid, p := range state.Players {
-		if p.TrueRole == "balloonist" && p.Alive {
-			mal := isExpPlayerMalfunctioning(state, uid) || isVortoxActiveOnBoard(state)
+		if p.IsDM || !p.Alive {
+			continue
+		}
+		isRealBalloonist := hasEffectiveAbility(state, uid, "balloonist")
+		isFakeBalloonist := (p.TrueRole == "drunk" || p.TrueRole == "marionette") && p.Role == "balloonist"
+		if isRealBalloonist || isFakeBalloonist {
+			mal := isFakeBalloonist || isExpPlayerMalfunctioning(state, uid) || isVortoxActiveOnBoard(state)
 			chosenID, chosenType := pickBalloonistTarget(state, uid, ex.BalloonistLastType, ex.BalloonistSeenIDs, mal)
 			if chosenID != "" {
-				ex.BalloonistLastType = chosenType
-				ex.BalloonistSeenIDs = append(ex.BalloonistSeenIDs, chosenID)
-				stateDirty = true
+				if isRealBalloonist {
+					ex.BalloonistLastType = chosenType
+					ex.BalloonistSeenIDs = append(ex.BalloonistSeenIDs, chosenID)
+					stateDirty = true
+				}
 				events = append(events, newEvent(cmd, "night.info", map[string]string{
 					"user_id":   uid,
 					"role_id":   "balloonist",
@@ -435,28 +462,35 @@ func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Even
 		}
 	}
 
-	// 7. Cannibal: on Nights 2+, deliver info mimicking the recently executed player's role (false if evil executee)
+	// 7. Cannibal: on Nights 2+, deliver passive info for recently executed player's role (when not already handled by Balloonist/Amnesiac/NightActions)
 	if !isFirstNight && ex.CannibalLastExecRole != "" {
 		for uid, p := range state.Players {
 			if p.TrueRole == "cannibal" && p.Alive {
 				isFalse := ex.CannibalPoisoned || isExpPlayerMalfunctioning(state, uid) || isVortoxActiveOnBoard(state)
 				msg := buildCannibalNightInfo(state, uid, ex.CannibalLastExecRole, isFalse)
-				events = append(events, newEvent(cmd, "night.info", map[string]string{
-					"user_id":   uid,
-					"role_id":   "cannibal",
-					"info_type": "cannibal",
-					"is_false":  fmt.Sprintf("%v", isFalse),
-					"message":   msg,
-				}))
+				if msg != "" {
+					events = append(events, newEvent(cmd, "night.info", map[string]string{
+						"user_id":   uid,
+						"role_id":   "cannibal",
+						"info_type": "cannibal",
+						"is_false":  fmt.Sprintf("%v", isFalse),
+						"message":   msg,
+					}))
+				}
 			}
 		}
 	}
 
-	// 8. Amnesiac: evaluate hidden preset ability each night and deliver cryptic clue
+	// 8. Amnesiac: evaluate hidden preset ability each night (supports native, Philosopher-Amnesiac, Cannibal-Amnesiac, and Drunk/Marionette fake)
 	if ex.AmnesiacAbilityID != "" {
 		for uid, p := range state.Players {
-			if p.TrueRole == "amnesiac" && p.Alive {
-				isFalse := isExpPlayerMalfunctioning(state, uid) || isVortoxActiveOnBoard(state)
+			if p.IsDM || !p.Alive {
+				continue
+			}
+			isRealAmn := hasEffectiveAbility(state, uid, "amnesiac")
+			isFakeAmn := (p.TrueRole == "drunk" || p.TrueRole == "marionette") && p.Role == "amnesiac"
+			if isRealAmn || isFakeAmn {
+				isFalse := isFakeAmn || isExpPlayerMalfunctioning(state, uid) || isVortoxActiveOnBoard(state)
 				msg := evaluateAmnesiacClue(state, uid, ex.AmnesiacAbilityID, isFalse)
 				events = append(events, newEvent(cmd, "night.info", map[string]string{
 					"user_id":   uid,
@@ -514,7 +548,7 @@ func handleAmnesiacGuess(state State, cmd types.CommandEnvelope) ([]types.Event,
 		return nil, nil, fmt.Errorf("失忆者只能在白天私下猜测自己的能力")
 	}
 	p, ok := state.Players[cmd.ActorUserID]
-	if !ok || !p.Alive || p.TrueRole != "amnesiac" {
+	if !ok || !p.Alive || !hasEffectiveAbility(state, cmd.ActorUserID, "amnesiac") {
 		return nil, nil, fmt.Errorf("只有存活的失忆者可以使用此功能")
 	}
 	ex := ensureExpState(&state).Copy()
@@ -614,30 +648,53 @@ func pickBalloonistTarget(state State, selfID, lastType string, seen []string, m
 }
 
 func buildCannibalNightInfo(state State, cannibalUID, absorbedRole string, isFalse bool) string {
-	// Evaluate an accurate (or falsified) digest based on the recently executed player's ability
-	evilAlive := 0
+	// Roles whose abilities are natively executed via NightActions or dedicated distributors
+	// (Balloonist, Amnesiac, Dreamer, Fortune Teller, Seamstress, Chambermaid, Flowergirl, Town Crier,
+	// Oracle, Mathematician, Monk, Gambler, Exorcist, Sailor, Innkeeper, Snake Charmer, etc.)
+	// should NOT receive a second fabricated summary here.
+	// Passive/non-info roles (Soldier, Mayor, Virgin, Slayer, Farmer, Fool, Tea Lady, etc.) produce no night info.
 	evilDead := 0
 	for _, p := range state.Players {
-		if p.IsDM {
-			continue
-		}
-		if p.Team == "evil" {
-			if p.Alive {
-				evilAlive++
-			} else {
-				evilDead++
-			}
+		if !p.IsDM && p.Team == "evil" && !p.Alive {
+			evilDead++
 		}
 	}
-	val := evilDead
-	label := "食人族继承了被处决者的能力，今晚得知死亡邪恶玩家数为"
 	switch absorbedRole {
-	case "empath", "chef", "clockmaker":
-		val = countAdjacentEvilForUser(state, cannibalUID)
-		label = "食人族继承了被处决者的探测能力，今晚得知邪恶邻座数为"
+	case "empath":
+		val := countAdjacentEvilForUser(state, cannibalUID)
+		if isFalse {
+			val = (val + 1) % 3
+		}
+		return fmt.Sprintf("食人族继承了共情者的能力，今晚得知存活邻座中有 %d 名邪恶玩家", val)
+	case "chef":
+		val := computeChefAdjacentEvilPairs(state)
+		if isFalse {
+			val = (val + 1) % 3
+		}
+		return fmt.Sprintf("食人族继承了厨师的能力，今晚得知全场共有 %d 对相邻的邪恶玩家", val)
+	case "clockmaker":
+		val := computeDemonToMinionDistance(state)
+		if isFalse {
+			maxD := len(state.SeatOrder) / 2
+			if maxD < 2 {
+				maxD = 2
+			}
+			val = (val % maxD) + 1
+			if val == computeDemonToMinionDistance(state) {
+				val++
+			}
+		}
+		return fmt.Sprintf("食人族继承了钟表匠的能力，今晚得知恶魔与最近爪牙之间的距离为 %d 步", val)
 	case "oracle":
-		val = evilDead
-		label = "食人族继承了神谕者的能力，今晚得知已死亡的邪恶玩家数为"
+		val := evilDead
+		if isFalse {
+			if val == 0 {
+				val = 1
+			} else {
+				val--
+			}
+		}
+		return fmt.Sprintf("食人族继承了神谕者的能力，今晚得知已死亡的邪恶玩家数为 %d", val)
 	case "undertaker":
 		if state.Exp != nil && state.Exp.CannibalLastExecID != "" {
 			rName := absorbedRole
@@ -647,16 +704,48 @@ func buildCannibalNightInfo(state State, cannibalUID, absorbedRole string, isFal
 			if isFalse {
 				rName = "厨师"
 			}
-			return fmt.Sprintf("食人族继承了处决能力，感应到昨日被处决者似为【%s】", rName)
+			return fmt.Sprintf("食人族继承了送葬者的能力，感应到昨日被处决者似为【%s】", rName)
+		}
+	case "washerwoman", "librarian", "investigator":
+		// One-shot First Night info roles inherited by Cannibal: provide a truthful (or falsified) seat pair clue
+		targetType := game.RoleTownsfolk
+		typeCN := "镇民"
+		if absorbedRole == "librarian" {
+			targetType = game.RoleOutsider
+			typeCN = "外来者"
+		} else if absorbedRole == "investigator" {
+			targetType = game.RoleMinion
+			typeCN = "爪牙"
+		}
+		var matchUID, otherUID string
+		for uid, pl := range state.Players {
+			if uid == cannibalUID || pl.IsDM {
+				continue
+			}
+			r := game.GetRoleByID(pl.TrueRole)
+			if r != nil && r.Type == targetType && matchUID == "" {
+				matchUID = uid
+			} else if otherUID == "" {
+				otherUID = uid
+			}
+		}
+		if matchUID != "" && otherUID != "" {
+			roleCN := roleNameCN(state.Players[matchUID].TrueRole)
+			if isFalse {
+				roleCN = "共情者"
+			}
+			return fmt.Sprintf("食人族继承了首夜查验能力，感应到 %s 或 %s 中有一人是【%s】（%s）",
+				expSeatLabel(state, matchUID), expSeatLabel(state, otherUID), roleCN, typeCN)
 		}
 	default:
-		val = evilAlive
-		label = "食人族吞噬了被处决者的能力，今晚感应到存活邪恶阵营人数约为"
+		// If Cannibal ate an Evil player (poisoned), give plausible false info without leaking the evil role!
+		if isFalse && state.Exp != nil && state.Exp.CannibalPoisoned {
+			fakeVal := (countAdjacentEvilForUser(state, cannibalUID) + 1) % 3
+			return fmt.Sprintf("食人族感应到模糊的邪恶气息：邻座异常指数为 %d", fakeVal)
+		}
+		return ""
 	}
-	if isFalse {
-		val = (val + 1) % 3
-	}
-	return fmt.Sprintf("%s %d", label, val)
+	return ""
 }
 
 func countAdjacentEvilForUser(state State, uid string) int {
@@ -765,25 +854,5 @@ func evaluateAmnesiacClue(state State, uid, abilityID string, isFalse bool) stri
 }
 
 func buildGrimoireSummaryForWidow(state State) string {
-	type entry struct {
-		Seat  int    `json:"seat"`
-		Name  string `json:"name"`
-		Role  string `json:"role"`
-		Alive bool   `json:"alive"`
-	}
-	list := make([]entry, 0, len(state.SeatOrder))
-	for _, uid := range state.SeatOrder {
-		p, ok := state.Players[uid]
-		if !ok || p.IsDM {
-			continue
-		}
-		list = append(list, entry{
-			Seat:  p.SeatNumber,
-			Name:  p.Name,
-			Role:  p.TrueRole,
-			Alive: p.Alive,
-		})
-	}
-	raw, _ := json.Marshal(list)
-	return string(raw)
+	return buildUnifiedGrimoireJSON(state)
 }
