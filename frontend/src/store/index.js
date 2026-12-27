@@ -226,8 +226,7 @@ export default new Vuex.Store({
     /**
      * Create a new game room via REST API (with JWT auth).
      */
-    async createRoom(context) {
-      const { commit, dispatch } = context;
+    async createRoom({ commit, dispatch, state, getters }) {
       await dispatch('ensureAuth');
       const data = await apiService.createRoom();
       apiService.saveRoomSession(data.room_id);
@@ -235,7 +234,7 @@ export default new Vuex.Store({
       commit('setIsRoomOwner', true);
       try {
         const initialState = await apiService.getRoomState(data.room_id);
-        syncRoomState(initialState, { state: context.state, getters: context.getters, commit });
+        syncRoomState(initialState, { state, getters, commit });
       } catch (_e) {
         commit('ui/setScreen', 'lobby');
       }
