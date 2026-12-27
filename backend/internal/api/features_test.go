@@ -413,4 +413,37 @@ func TestCreateAndJoinRoomSeatPlayersSynchronously(t *testing.T) {
 	if len(players) != 2 {
 		t.Fatalf("expected 2 seated players in /state immediately after REST join, got %d: %v", len(players), players)
 	}
+
+	// 4. Synchronously lower max_players from 7 -> 6 -> 5 via REST POST /settings (even with zero WS!)
+	req = httptest.NewRequest(http.MethodPost, "/v1/rooms/"+created.RoomID+"/settings", bytes.NewBufferString(`{"max_players":"6"}`))
+	req.Header.Set("Authorization", "Bearer "+tok1)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("updateRoomSettings(6) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var setResp map[string]interface{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &setResp)
+	if int(setResp["max_players"].(float64)) != 6 {
+		t.Fatalf("expected max_players=6, got %+v", setResp)
+	}
+
+	// Verify GET /state persists max_players=6 and does NOT revert to 7!
+	req = httptest.NewRequest(http.MethodGet, "/v1/rooms/"+created.RoomID+"/state", nil)
+	req.Header.Set("Authorization", "Bearer "+tok1)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	_ = json.Unmarshal(rec.Body.Bytes(), &stateResp)
+	if int(stateResp["max_players"].(float64)) != 6 {
+		t.Fatalf("expected persisted state max_players=6, got %v", stateResp["max_players"])
+	}
+
+	// Lower to 5 as well
+	req = httptest.NewRequest(http.MethodPost, "/v1/rooms/"+created.RoomID+"/settings", bytes.NewBufferString(`{"max_players":"5"}`))
+	req.Header.Set("Authorization", "Bearer "+tok1)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("updateRoomSettings(5) failed: %d %s", rec.Code, rec.Body.String())
+	}
 }

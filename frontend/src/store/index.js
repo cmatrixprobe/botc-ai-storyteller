@@ -27,7 +27,7 @@ import websocket from "./plugins/websocket";
 
 // Services
 import apiService, { parseRoomHash } from "../services/ApiService";
-import { syncRoomState } from "./plugins/ws_state_sync";
+import { syncRoomState, recordRoomSeq } from "./plugins/ws_state_sync";
 
 // Game data
 import editionJSON from "../editions.json";
@@ -420,14 +420,33 @@ export default new Vuex.Store({
     },
 
     /**
-     * Update room settings (edition, max_players).
-     * Backend command: "room_settings"
+     * Update room settings (edition, max_players, discussion_duration_sec).
+     * Uses authoritative synchronous HTTP REST endpoint so changes never vanish when WS is connecting/reconnecting.
      */
-    updateRoomSettings({ commit }, settings) {
-      commit('sendCommand', {
-        type: 'room_settings',
-        data: settings
-      });
+    async updateRoomSettings({ state, commit }, settings) {
+      if (!state.roomId) return;
+      try {
+        const res = await apiService.updateRoomSettings(state.roomId, settings);
+        if (res && res.last_seq) {
+          recordRoomSeq(state.roomId, res.last_seq);
+        }
+        if (res && res.max_players) {
+          commit('setSeatCount', res.max_players);
+        }
+        if (res && res.edition) {
+          commit('setEdition', res.edition);
+        }
+        if (res && res.discussion_duration_sec !== undefined) {
+          commit('setDiscussionDurationSec', res.discussion_duration_sec);
+        }
+      } catch (err) {
+        const msg = (err && err.message) ? err.message.replace(/^API error \d+:\s*/, '') : '修改房间设置失败';
+        commit('ui/showToast', { message: msg, type: 'error' });
+        try {
+          const fresh = await apiService.getRoomState(state.roomId);
+          syncRoomState(fresh, { state, getters: this.getters, commit });
+        } catch (_e) { /* ignore */ }
+      }
     },
 
     /**

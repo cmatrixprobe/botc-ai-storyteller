@@ -124,6 +124,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 		r.Post("/", s.createRoom)
 		r.Delete("/{room_id}", s.destroyRoom)
 		r.Post("/{room_id}/join", s.joinRoom)
+		r.Post("/{room_id}/settings", s.updateRoomSettings)
 		r.Get("/{room_id}/events", s.fetchEvents)
 		r.Get("/{room_id}/state", s.fetchState)
 		r.Get("/{room_id}/replay", s.replay)
@@ -492,6 +493,51 @@ func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 		InviteToken: s.inviteTokenForRoom(rm.ID),
 		SeatNumber:  seatNum,
 		SeatError:   seatErr,
+	})
+}
+
+// updateRoomSettings synchronously applies lobby settings (max_players, edition, discussion_duration_sec)
+// over HTTP REST so setting changes never get silently lost when WebSocket is connecting or reconnecting.
+func (s *Server) updateRoomSettings(w http.ResponseWriter, r *http.Request) {
+	userID := r.Context().Value(userIDKey).(string)
+	roomID := strings.TrimSpace(chi.URLParam(r, "room_id"))
+	ok, _, _ := s.store.IsMember(r.Context(), roomID, userID)
+	if !ok {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var payload map[string]string
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	ra, err := s.roomMgr.GetOrCreate(r.Context(), roomID)
+	if err != nil {
+		http.Error(w, "room error", http.StatusInternalServerError)
+		return
+	}
+	raw, _ := json.Marshal(payload)
+	cmdID := uuid.NewString()
+	resp := ra.Dispatch(types.CommandEnvelope{
+		CommandID:      cmdID,
+		IdempotencyKey: cmdID,
+		RoomID:         roomID,
+		Type:           "room_settings",
+		ActorUserID:    userID,
+		Payload:        raw,
+	})
+	if resp.Err != nil {
+		http.Error(w, resp.Err.Error(), http.StatusBadRequest)
+		return
+	}
+	st := ra.GetState()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":                  "ok",
+		"edition":                 st.Edition,
+		"max_players":             st.MaxPlayers,
+		"discussion_duration_sec": st.Config.DiscussionDurationSec,
+		"last_seq":                st.LastSeq,
 	})
 }
 

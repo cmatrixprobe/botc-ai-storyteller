@@ -23,7 +23,7 @@
 import apiService from "../../services/ApiService";
 import voiceService from "../../services/VoiceService";
 import { processGameEvent, clearProcessedSeqs } from "./ws_game_events";
-import { syncRoomState } from "./ws_state_sync";
+import { syncRoomState, recordRoomSeq, resetRoomSeq } from "./ws_state_sync";
 
 const USE_SAME_ORIGIN =
   process.env.VUE_APP_SAME_ORIGIN === 'true' || process.env.NODE_ENV === 'production';
@@ -49,6 +49,7 @@ class WebSocketManager {
     this._pingInterval = 25000;
     this._roomId = null;
     this._pendingRequests = {};
+    this._outboundQueue = [];
     this._bindForegroundResume();
   }
 
@@ -73,7 +74,9 @@ class WebSocketManager {
     if (!token) return;
 
     if (!preserveSeq) {
+      if (this._roomId) resetRoomSeq(this._roomId);
       this._lastSeq = 0;
+      this._outboundQueue = [];
       clearProcessedSeqs();
     }
     this._roomId = roomId;
@@ -113,7 +116,9 @@ class WebSocketManager {
     voiceService.leave({ notifyServer: true });
     this._roomId = null;
     if (!preserveSeq) {
+      if (this._roomId) resetRoomSeq(this._roomId);
       this._lastSeq = 0;
+      this._outboundQueue = [];
       clearProcessedSeqs();
     }
     this._store.commit('setReconnecting', false);
@@ -138,7 +143,21 @@ class WebSocketManager {
           data: data
         }
       }));
+      return;
     }
+    // Queue command while socket is connecting/reconnecting instead of silently dropping it
+    if (this._roomId && command !== 'join') {
+      this._outboundQueue.push({ command, data });
+      if (!this._socket || this._socket.readyState === WebSocket.CLOSED) {
+        this.connect(this._roomId, { preserveSeq: true });
+      }
+    }
+  }
+
+  _flushOutboundQueue() {
+    if (!this._outboundQueue.length) return;
+    const queued = this._outboundQueue.splice(0, this._outboundQueue.length);
+    queued.forEach(item => this.send(item.command, item.data));
   }
 
   _send(type, payload) {
@@ -162,6 +181,7 @@ class WebSocketManager {
             !this._store.getters.isSeated && !this._store.state.isDM) {
           this.send('join', { name: apiService.displayName || 'Player' });
         }
+        this._flushOutboundQueue();
         setTimeout(() => this._fetchRoomState(), 400);
         break;
       case 'pong':
@@ -199,7 +219,10 @@ class WebSocketManager {
         } else {
           pe = parsed.payload;
         }
-        if (pe && pe.seq) this._lastSeq = Math.max(this._lastSeq, pe.seq);
+        if (pe && pe.seq) {
+          this._lastSeq = Math.max(this._lastSeq, pe.seq);
+          recordRoomSeq(this._roomId, pe.seq);
+        }
         processGameEvent(pe, this._store);
         break;
       }

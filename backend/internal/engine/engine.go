@@ -376,6 +376,7 @@ func handleRoomSettings(state State, cmd types.CommandEnvelope) ([]types.Event, 
 	_ = json.Unmarshal(cmd.Payload, &payload)
 
 	eventPayload := map[string]string{}
+	var extraEvents []types.Event
 	if ed, ok := payload["edition"]; ok {
 		edition, err := game.NormalizeEdition(ed)
 		if err != nil {
@@ -385,17 +386,39 @@ func handleRoomSettings(state State, cmd types.CommandEnvelope) ([]types.Event, 
 	}
 	if mp, ok := payload["max_players"]; ok {
 		if parsed, err := json.Number(mp).Int64(); err == nil {
+			newMax := int(parsed)
 			seatedCount := 0
-			for _, p := range state.Players {
+			usedSeats := make(map[int]bool, len(state.Players))
+			var overflowUIDs []string
+			for uid, p := range state.Players {
 				if !p.IsDM {
 					seatedCount++
+					if p.SeatNumber > 0 && p.SeatNumber <= newMax {
+						usedSeats[p.SeatNumber] = true
+					} else if p.SeatNumber > newMax {
+						overflowUIDs = append(overflowUIDs, uid)
+					}
 				}
 			}
-			if int(parsed) < 5 || int(parsed) > 15 {
+			if newMax < 5 || newMax > 15 {
 				return nil, nil, fmt.Errorf("人数上限需在 5~15 之间")
 			}
-			if int(parsed) < seatedCount {
+			if newMax < seatedCount {
 				return nil, nil, fmt.Errorf("当前已有 %d 人入座，请先踢出多余玩家再调小人数上限", seatedCount)
+			}
+			// Compact any player sitting on a seat index > newMax into the lowest free seat <= newMax
+			// so reducing from 7 -> 6/5 cleanly collapses the lobby grid to 6/5 seats!
+			for _, uid := range overflowUIDs {
+				targetSeat := 1
+				for usedSeats[targetSeat] && targetSeat <= newMax {
+					targetSeat++
+				}
+				if targetSeat <= newMax {
+					usedSeats[targetSeat] = true
+					ev := newEvent(cmd, "seat.claimed", map[string]string{"seat_number": fmt.Sprintf("%d", targetSeat)})
+					ev.ActorUserID = uid
+					extraEvents = append(extraEvents, ev)
+				}
 			}
 		}
 		eventPayload["max_players"] = mp
@@ -404,7 +427,8 @@ func handleRoomSettings(state State, cmd types.CommandEnvelope) ([]types.Event, 
 		eventPayload["discussion_duration_sec"] = ds
 	}
 
-	return []types.Event{newEvent(cmd, "room.settings.changed", eventPayload)}, acceptedResult(cmd.CommandID), nil
+	events := append([]types.Event{newEvent(cmd, "room.settings.changed", eventPayload)}, extraEvents...)
+	return events, acceptedResult(cmd.CommandID), nil
 }
 
 func handleStartGame(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {

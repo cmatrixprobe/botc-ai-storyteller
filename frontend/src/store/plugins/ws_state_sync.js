@@ -5,13 +5,40 @@
 // [POS] 初次连接或重连后同步完整游戏状态
 import apiService from "../../services/ApiService";
 
+const _roomMaxSeq = {};
+
+export function recordRoomSeq(roomId, seq) {
+  if (!roomId || !seq) return;
+  const n = Number(seq) || 0;
+  if (n > (_roomMaxSeq[roomId] || 0)) {
+    _roomMaxSeq[roomId] = n;
+  }
+}
+
+export function resetRoomSeq(roomId) {
+  if (roomId) {
+    delete _roomMaxSeq[roomId];
+  }
+}
+
 /**
  * Sync full room state from REST API response into Vuex store.
+ * Ignores stale out-of-order HTTP responses older than already-applied events/updates.
  * @param {object} state - Backend room state object
  * @param {object} store - Vuex store instance
  */
 export function syncRoomState(state, store) {
   if (!state) return;
+
+  const rid = state.room_id || (store.state && store.state.roomId) || '';
+  const incomingSeq = Number(state.last_seq) || 0;
+  if (rid && incomingSeq > 0 && _roomMaxSeq[rid] && incomingSeq < _roomMaxSeq[rid]) {
+    // Discard stale in-flight /state response so e.g. max_players=6 never gets overwritten back to 7!
+    return;
+  }
+  if (rid && incomingSeq > 0) {
+    _roomMaxSeq[rid] = incomingSeq;
+  }
 
   if (typeof state.owner_id === 'string' && state.owner_id) {
     store.commit('setIsRoomOwner', state.owner_id === apiService.userId);

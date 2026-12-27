@@ -94,7 +94,7 @@
             <span class="lobby-label">人数</span>
             <button
               class="lobby-counter-btn"
-              :disabled="seatCount <= Math.max(5, playerCount)"
+              :disabled="seatCount <= 5"
               @click="adjustSeatCount(-1)"
               :title="seatCount <= playerCount ? '请先踢出多余玩家再调小人数上限' : ''"
             >−</button>
@@ -280,7 +280,7 @@ export default {
     },
     teamPreview() {
       if (!this.edition) return "";
-      const count = Math.max(5, this.playerCount || this.seatCount);
+      const count = Math.max(5, Math.min(15, Math.max(this.playerCount || 0, this.seatCount || 7)));
       const configs = {
         5: { t: 3, o: 0, m: 1, d: 1 },
         6: { t: 3, o: 1, m: 1, d: 1 },
@@ -476,8 +476,14 @@ export default {
     },
     adjustSeatCount(delta) {
       const newCount = this.seatCount + delta;
-      const minAllowed = Math.max(5, this.playerCount);
-      if (newCount < minAllowed || newCount > 15) return;
+      if (newCount < 5 || newCount > 15) return;
+      if (newCount < this.playerCount) {
+        this.$store.commit("ui/showToast", {
+          message: `当前已有 ${this.playerCount} 人入座，请先点座位右上角 × 踢出多余玩家/机器人后再减人数`,
+          type: "error"
+        });
+        return;
+      }
       this.$store.commit("setSeatCount", newCount);
       this.$store.dispatch("updateRoomSettings", { max_players: String(newCount) });
     },

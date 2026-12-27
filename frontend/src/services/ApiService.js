@@ -382,6 +382,17 @@ class ApiService {
   }
 
   /**
+   * Synchronously update lobby settings (max_players, edition, discussion_duration_sec) via REST.
+   * Backend: POST /v1/rooms/{room_id}/settings (auth required)
+   */
+  async updateRoomSettings(roomId, settings) {
+    return this._fetch(`/v1/rooms/${roomId}/settings`, {
+      method: 'POST',
+      body: JSON.stringify(settings || {})
+    });
+  }
+
+  /**
    * Permanently destroy a room (room owner or DM only).
    * Backend: DELETE /v1/rooms/{room_id} (auth required)
    */
