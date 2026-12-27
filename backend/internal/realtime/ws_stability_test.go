@@ -336,3 +336,40 @@ func TestWS_ConcurrentBroadcastAndCloseRaceFree(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestWSDisconnectAfterDestroyRoomDoesNotSpawnZombieActor(t *testing.T) {
+	_, st, jwtMgr, roomMgr, ts, cleanup := setupTestWSServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	roomID := "room-no-zombie"
+	_ = st.CreateRoom(ctx, store.Room{ID: roomID, CreatedBy: "u1", CreatedAt: time.Now()})
+	_ = st.AddRoomMember(ctx, store.RoomMember{RoomID: roomID, UserID: "u1", Role: "player", Joined: time.Now()})
+
+	tok, err := jwtMgr.Generate("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := dialTestWS(t, ts, tok)
+	writeWSJSON(t, conn, WSMessage{
+		Type:      "subscribe",
+		RequestID: "sub-z",
+		Payload:   mustMarshal(SubscribePayload{RoomID: roomID, LastSeq: 0}),
+	})
+	_ = readWSMsg(t, conn, 2*time.Second)
+
+	if roomMgr.Get(roomID) == nil {
+		t.Fatal("expected RoomActor to be loaded after WS subscribe")
+	}
+
+	// Destroy room while WS client is still open, then close WS client
+	roomMgr.DestroyRoom(roomID, "destroyed")
+	_ = conn.Close()
+
+	// Wait briefly for readPump defer cleanup to finish
+	time.Sleep(120 * time.Millisecond)
+
+	if zombie := roomMgr.Get(roomID); zombie != nil {
+		t.Fatalf("goroutine leak: WS disconnect recreated a zombie RoomActor for already-destroyed room %s", roomID)
+	}
+}

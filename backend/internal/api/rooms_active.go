@@ -76,10 +76,10 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	active := make([]ActiveRoomInfo, 0, len(rooms))
 	for _, rm := range rooms {
-		// Reconstruct current room state from RoomManager (if loaded) or stored events
+		// Use loaded RoomActor if already active; otherwise reconstruct read-only from store without spawning zombie actors
 		var st engine.State
 		if s.roomMgr != nil {
-			if ra, err := s.roomMgr.GetOrCreate(r.Context(), rm.ID); err == nil && ra != nil {
+			if ra := s.roomMgr.Get(rm.ID); ra != nil {
 				st = ra.GetState()
 			}
 		}

@@ -217,8 +217,7 @@ func (s *Session) readPump() {
 			s.voiceHub.UnregisterSession(subRoom, s.id, s.userID)
 		}
 		if subID != "" && subRoom != "" {
-			ra, _ := s.roomMgr.GetOrCreate(context.Background(), subRoom)
-			if ra != nil {
+			if ra := s.roomMgr.Get(subRoom); ra != nil {
 				ra.Unsubscribe(subID)
 			}
 		}
@@ -470,7 +469,7 @@ func (s *Session) handleVoiceJoin(reqID string, payload VoiceJoinPayload) {
 		return
 	}
 	// Enrich name / seat / is_dm from authoritative room state when available
-	if ra, err := s.roomMgr.GetOrCreate(context.Background(), roomID); err == nil && ra != nil {
+	if ra := s.roomMgr.Get(roomID); ra != nil {
 		st := ra.GetState()
 		if p, ok := st.Players[s.userID]; ok {
 			if payload.Name == "" {
@@ -530,8 +529,8 @@ func (s *Session) handleVoiceMuteAll(reqID string, payload VoiceMuteAllPayload) 
 	if roomID == "" || s.voiceHub == nil || roomID != subRoom {
 		return
 	}
-	ra, err := s.roomMgr.GetOrCreate(context.Background(), roomID)
-	if err != nil || ra == nil {
+	ra := s.roomMgr.Get(roomID)
+	if ra == nil {
 		return
 	}
 	st := ra.GetState()
@@ -553,7 +552,7 @@ func (s *Session) handleVoiceInvite(payload VoiceInvitePayload) {
 	if roomID == "" || s.voiceHub == nil || roomID != subRoom {
 		return
 	}
-	if ra, err := s.roomMgr.GetOrCreate(context.Background(), roomID); err == nil && ra != nil {
+	if ra := s.roomMgr.Get(roomID); ra != nil {
 		st := ra.GetState()
 		if p, ok := st.Players[s.userID]; ok {
 			if payload.FromName == "" {

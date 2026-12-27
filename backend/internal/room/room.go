@@ -637,6 +637,14 @@ func (m *RoomManager) DestroyRoom(roomID, reason string) {
 	ra.Stop()
 }
 
+// Get returns an already-loaded RoomActor for roomID, or nil if not loaded / destroyed.
+// Use Get instead of GetOrCreate on cleanup/read paths so destroyed or ended rooms never spawn zombie actors.
+func (m *RoomManager) Get(roomID string) *RoomActor {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.actors[roomID]
+}
+
 func (m *RoomManager) GetOrCreate(ctx context.Context, roomID string) (*RoomActor, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
