@@ -190,10 +190,13 @@
     "tied": "Tied — No Execution",
     "close": "Close",
     "history": "Vote History",
-    "defensePhase": "Defense in progress...",
+    "defensePhase": "Speech in progress...",
+    "nominatorSpeechFor": "Seat {n} stating nomination...",
+    "nominatorSpeechWaitingFor": "Waiting for Seat {n} to finish speaking...",
+    "endSpeech": "End Speech",
     "defensePhaseFor": "Seat {n} defending...",
     "endDefense": "End Defense",
-    "defenseWaiting": "Waiting for defense to end...",
+    "defenseWaiting": "Waiting for speech to end...",
     "defenseWaitingFor": "Waiting for Seat {n} to end defense..."
   },
   "annotation": {

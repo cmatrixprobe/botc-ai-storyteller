@@ -190,10 +190,13 @@
     "tied": "票数持平，无人处决",
     "close": "关闭",
     "history": "投票记录",
-    "defensePhase": "辩护进行中...",
+    "defensePhase": "发言进行中...",
+    "nominatorSpeechFor": "{n}号玩家提名发言中...",
+    "nominatorSpeechWaitingFor": "等待 {n} 号玩家结束提名发言...",
+    "endSpeech": "结束发言",
     "defensePhaseFor": "{n}号玩家辩护中...",
     "endDefense": "结束辩护",
-    "defenseWaiting": "等待辩护结束...",
+    "defenseWaiting": "等待发言结束...",
     "defenseWaitingFor": "等待 {n} 号玩家结束辩护..."
   },
   "annotation": {

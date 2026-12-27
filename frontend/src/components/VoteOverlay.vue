@@ -25,7 +25,7 @@
           class="vote-overlay__end-defense-btn"
           @click="endDefense"
         >
-          {{ $t('vote.endDefense') }}
+          {{ endDefenseButtonLabel }}
         </button>
         <p v-else class="vote-overlay__defense-waiting">{{ defenseWaitingLabel }}</p>
         <button
@@ -33,7 +33,7 @@
           class="vote-overlay__rescue-btn"
           @click="forceEndDefense"
         >
-          说书人/房主：强制结束辩护进入投票
+          说书人/房主：跳过发言进入投票
         </button>
       </div>
 
@@ -137,7 +137,7 @@ export default {
   computed: {
     ...mapState(["isRoomOwner", "isDM"]),
     ...mapState("vote", [
-      "isActive", "subPhase", "nominator", "nominee", "votes",
+      "isActive", "subPhase", "nominator", "nominee", "nominatorEnded", "votes",
       "voteOrder", "currentVoterSeatIndex", "requiredMajority", "currentYesCount",
       "myVote", "isVotePending", "result"
     ]),
@@ -164,14 +164,27 @@ export default {
     voteYesLabel() {
       return this.isDeadVoter ? this.$t('vote.voteGhost') : this.$t('vote.voteYes');
     },
+    isNominatorSpeaking() {
+      return this.subPhase === 'defense' && !this.nominatorEnded &&
+        this.nominator && this.nominee && this.nominator.seatIndex !== this.nominee.seatIndex;
+    },
     defensePhaseLabel() {
       if (this.currentDefenderSeat > 0) {
+        if (this.isNominatorSpeaking) {
+          return this.$t('vote.nominatorSpeechFor', { n: this.currentDefenderSeat });
+        }
         return this.$t('vote.defensePhaseFor', { n: this.currentDefenderSeat });
       }
       return this.$t('vote.defensePhase');
     },
+    endDefenseButtonLabel() {
+      return this.isNominatorSpeaking ? this.$t('vote.endSpeech') : this.$t('vote.endDefense');
+    },
     defenseWaitingLabel() {
       if (this.currentDefenderSeat > 0) {
+        if (this.isNominatorSpeaking) {
+          return this.$t('vote.nominatorSpeechWaitingFor', { n: this.currentDefenderSeat });
+        }
         return this.$t('vote.defenseWaitingFor', { n: this.currentDefenderSeat });
       }
       return this.$t('vote.defenseWaiting');
