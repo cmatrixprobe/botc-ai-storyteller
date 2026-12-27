@@ -13,7 +13,8 @@ import (
 // ComposeRequest contains parameters for role composition.
 type ComposeRequest struct {
 	PlayerCount int
-	Edition     string // "tb", "bmr", "snv"
+	Edition     string   // "tb", "bmr", "snv", "bc", "ud", "cf"
+	RecentRoles []string // Optional recently played role IDs to rotate away from
 }
 
 // ComposeResult contains the composed role list and reasoning.
