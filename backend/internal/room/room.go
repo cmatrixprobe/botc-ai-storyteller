@@ -355,6 +355,9 @@ func (ra *RoomActor) handleCommand(ctx context.Context, cmd types.CommandEnvelop
 
 	ra.broadcast(ctx, storedEvents, stateSnapshot)
 	ra.scheduleTimeouts(storedEvents, stateSnapshot.Config)
+	if ra.judge != nil && len(events) > 0 {
+		go engine.PrefetchJudgeDecisions(ra.ctx, stateSnapshot, events, ra.judge)
+	}
 	return result, nil
 }
 
