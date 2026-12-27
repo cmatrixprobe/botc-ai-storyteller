@@ -27,101 +27,122 @@ func resolveNight(state State, cmd types.CommandEnvelope) []types.Event {
 	return resolveNightWithJudge(state, cmd, nil)
 }
 
-func resolveNightWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
+type tbNightPreContext struct {
+	poisonerID      string
+	poisonTargetID  string
+	monkID          string
+	protectTargetID string
+}
+
+// resolveNightTBPre runs TB pre-kill night abilities (Poisoner, Monk, Butler).
+func resolveNightTBPre(state State, cmd types.CommandEnvelope) ([]types.Event, tbNightPreContext) {
 	events := []types.Event{}
 	isFirstNight := state.Phase == PhaseFirstNight
+	ctx := tbNightPreContext{}
 
-	// === 第一步：投毒者结算（仅真实投毒者生效，排除被传教士封锁/失常）===
-	poisonTargetID := ""
-	poisonerID := ""
+	// === 第一步：投毒者结算（仅真实存活/留能投毒者生效，排除被传教士封锁/失常）===
 	if intent, ok := findFirstCompletedActionForRole(state, "poisoner"); ok && len(intent.TargetIDs) > 0 {
-		if !isPlayerMalfunctioning(state, intent.UserID) {
-			poisonTargetID = intent.TargetIDs[0]
-			poisonerID = intent.UserID
-			if target, exists := state.Players[poisonTargetID]; exists && target.Alive {
-				events = append(events, newEvent(cmd, "player.poisoned", map[string]string{
-					"user_id": poisonTargetID,
-				}))
-				slog.Info("night.resolve: poisoner applied",
-					"target", poisonTargetID, "poisoner", poisonerID)
-			} else {
-				slog.Info("night.resolve: poisoner selected dead or missing target, no effect",
-					"target", poisonTargetID, "poisoner", poisonerID)
+		if p, okP := state.Players[intent.UserID]; okP && (p.Alive || (state.SnV != nil && state.SnV.VigormortisKeptMinions[intent.UserID])) {
+			if !isPlayerMalfunctioning(state, intent.UserID) {
+				ctx.poisonTargetID = intent.TargetIDs[0]
+				ctx.poisonerID = intent.UserID
+				if target, exists := state.Players[ctx.poisonTargetID]; exists && target.Alive {
+					events = append(events, newEvent(cmd, "player.poisoned", map[string]string{
+						"user_id": ctx.poisonTargetID,
+					}))
+					slog.Info("night.resolve: poisoner applied",
+						"target", ctx.poisonTargetID, "poisoner", ctx.poisonerID)
+				} else {
+					slog.Info("night.resolve: poisoner selected dead or missing target, no effect",
+						"target", ctx.poisonTargetID, "poisoner", ctx.poisonerID)
+				}
 			}
 		}
 	}
 
 	// === 第二步：僧侣保护结算（非首夜，排除酒鬼/提线木偶假僧侣及中毒/醉酒）===
-	protectTargetID := ""
-	monkID := ""
 	if !isFirstNight {
 		if intent, ok := findFirstCompletedActionForRole(state, "monk"); ok && len(intent.TargetIDs) > 0 {
-			monkPoisoned := intent.UserID == poisonTargetID || isPlayerMalfunctioning(state, intent.UserID)
-			if !monkPoisoned {
-				protectTargetID = intent.TargetIDs[0]
-				monkID = intent.UserID
-				events = append(events, newEvent(cmd, "player.protected", map[string]string{
-					"user_id": protectTargetID,
-				}))
-				slog.Info("night.resolve: monk protected",
-					"target", protectTargetID, "monk", monkID)
-			} else {
-				slog.Info("night.resolve: malfunctioning monk protection ignored", "actor", intent.UserID)
+			if p, okP := state.Players[intent.UserID]; okP && p.Alive {
+				monkPoisoned := intent.UserID == ctx.poisonTargetID || isPlayerMalfunctioning(state, intent.UserID)
+				if !monkPoisoned {
+					ctx.protectTargetID = intent.TargetIDs[0]
+					ctx.monkID = intent.UserID
+					events = append(events, newEvent(cmd, "player.protected", map[string]string{
+						"user_id": ctx.protectTargetID,
+					}))
+					slog.Info("night.resolve: monk protected",
+						"target", ctx.protectTargetID, "monk", ctx.monkID)
+				} else {
+					slog.Info("night.resolve: malfunctioning monk protection ignored", "actor", intent.UserID)
+				}
 			}
 		}
 	}
 
 	// === 第三步：管家选主人（排除中毒/酒鬼/提线木偶）===
 	if intent, ok := findFirstCompletedActionForRole(state, "butler"); ok && len(intent.TargetIDs) > 0 {
-		butlerPoisoned := intent.UserID == poisonTargetID || isPlayerMalfunctioning(state, intent.UserID)
-		if !butlerPoisoned {
-			events = append(events, newEvent(cmd, "reminder.added", map[string]string{
-				"user_id":  intent.UserID,
-				"reminder": fmt.Sprintf("master:%s", intent.TargetIDs[0]),
-			}))
-		}
-	}
-
-	// 首夜不执行击杀，直接返回
-	if isFirstNight {
-		return events
-	}
-
-	// === 第四步：小恶魔击杀结算（严格校验 state.DemonID 且 TrueRole == "imp"，绝不让疯子覆盖真小恶魔！）===
-	exorcisedTonight := state.BMR != nil && state.BMR.ExorcisedDemonTonight
-	if !exorcisedTonight {
-		if intent, ok := findDemonCompletedAction(state, "imp"); ok && len(intent.TargetIDs) > 0 {
-			killTargetID := intent.TargetIDs[0]
-			demonID := intent.UserID
-
-			// 恶魔被毒/醉酒 → 刀无效（官方规则：中毒或醉酒的恶魔无法杀人）
-			demonMal := demonID == poisonTargetID || isPlayerMalfunctioning(state, demonID)
-			if demonMal {
-				slog.Info("night.resolve: imp poisoned/drunk, kill negated",
-					"demon", demonID, "target", killTargetID)
-			} else {
-				slog.Info("night.resolve: imp attacks", "target", killTargetID, "demon", demonID)
-				killEvents := resolveDemonKill(killTargetID, demonID, poisonTargetID,
-					protectTargetID, monkID, state, cmd, judge)
-				events = append(events, killEvents...)
+		if p, okP := state.Players[intent.UserID]; okP && p.Alive {
+			butlerPoisoned := intent.UserID == ctx.poisonTargetID || isPlayerMalfunctioning(state, intent.UserID)
+			if !butlerPoisoned {
+				events = append(events, newEvent(cmd, "reminder.added", map[string]string{
+					"user_id":  intent.UserID,
+					"reminder": fmt.Sprintf("master:%s", intent.TargetIDs[0]),
+				}))
 			}
 		}
 	}
 
-	// === 第五步：投毒者死亡回滚 ===
-	// 如果投毒者今晚被杀，其投毒效果应被回滚
-	if poisonerID != "" {
-		poisonerDied := isPlayerDiedInEvents(poisonerID, events)
-		if poisonerDied && poisonTargetID != "" {
-			events = append(events, newEvent(cmd, "poison.rollback", map[string]string{
-				"user_id": poisonTargetID,
-				"reason":  "poisoner_died",
-			}))
-			slog.Info("night.resolve: poison rollback",
-				"poisoner", poisonerID, "target", poisonTargetID)
-		}
-	}
+	return events, ctx
+}
 
+// resolveNightTBDemon runs the TB Imp kill/starpass (Phase 2 of night resolution).
+func resolveNightTBDemon(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge, pre tbNightPreContext) []types.Event {
+	if state.Phase == PhaseFirstNight {
+		return nil
+	}
+	exorcisedTonight := state.BMR != nil && state.BMR.ExorcisedDemonTonight
+	if exorcisedTonight {
+		return nil
+	}
+	if intent, ok := findDemonCompletedAction(state, "imp"); ok && len(intent.TargetIDs) > 0 {
+		killTargetID := intent.TargetIDs[0]
+		demonID := intent.UserID
+		demonMal := demonID == pre.poisonTargetID || isPlayerMalfunctioning(state, demonID)
+		if demonMal {
+			slog.Info("night.resolve: imp poisoned/drunk, kill negated",
+				"demon", demonID, "target", killTargetID)
+			return nil
+		}
+		slog.Info("night.resolve: imp attacks", "target", killTargetID, "demon", demonID)
+		return resolveDemonKill(killTargetID, demonID, pre.poisonTargetID, pre.protectTargetID, pre.monkID, state, cmd, judge)
+	}
+	return nil
+}
+
+// resolveNightTBPost rolls back Poisoner's poison if Poisoner died during the night.
+func resolveNightTBPost(cmd types.CommandEnvelope, pre tbNightPreContext, allEvents []types.Event) []types.Event {
+	if pre.poisonerID != "" && pre.poisonTargetID != "" && isPlayerDiedInEvents(pre.poisonerID, allEvents) {
+		slog.Info("night.resolve: poison rollback",
+			"poisoner", pre.poisonerID, "target", pre.poisonTargetID)
+		return []types.Event{newEvent(cmd, "poison.rollback", map[string]string{
+			"user_id": pre.poisonTargetID,
+			"reason":  "poisoner_died",
+		})}
+	}
+	return nil
+}
+
+func resolveNightWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
+	events, pre := resolveNightTBPre(state, cmd)
+	if state.Phase == PhaseFirstNight {
+		return events
+	}
+	working := state.Copy()
+	applyEventsToState(&working, events)
+	demonEvents := resolveNightTBDemon(working, cmd, judge, pre)
+	events = append(events, demonEvents...)
+	events = append(events, resolveNightTBPost(cmd, pre, events)...)
 	return events
 }
 

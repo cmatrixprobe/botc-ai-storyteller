@@ -99,6 +99,16 @@
         <p class="night-overlay__role-name">{{ localizedRoleName }}</p>
         <p class="night-overlay__ability" v-if="actionType !== 'no_action'">{{ abilityText }}</p>
         <p class="night-overlay__ability" v-else>{{ $t('night.noAction') }}</p>
+        <!-- Widow First Night: preview Grimoire right on wake before tapping Select Target (M-04) -->
+        <div v-if="widowGrimoirePlayers.length" class="night-overlay__widow-grim">
+          <div class="night-overlay__widow-grim-title">魔典一览（查看后选择下毒目标）</div>
+          <div class="night-overlay__widow-grim-list">
+            <div v-for="gp in widowGrimoirePlayers" :key="gp.user_id || gp.seat_index" class="night-overlay__widow-grim-item">
+              <span>{{ gp.seat_index }}号 {{ gp.name || '' }}</span>
+              <strong>{{ roleLabelById(gp.role) }}</strong>
+            </div>
+          </div>
+        </div>
         <button
           class="button townsfolk night-overlay__continue"
           @click="goToSelecting"
@@ -112,16 +122,6 @@
         <h3 class="night-overlay__select-title">
           {{ actionType === 'select_two' ? $t('night.selectTwoTargets') : $t('night.selectTarget') }}
         </h3>
-        <!-- Widow First Night: show full Grimoire BEFORE choosing poison target (G03) -->
-        <div v-if="widowGrimoirePlayers.length" class="night-overlay__widow-grim">
-          <div class="night-overlay__widow-grim-title">魔典一览（查看后选择下毒目标）</div>
-          <div class="night-overlay__widow-grim-list">
-            <div v-for="gp in widowGrimoirePlayers" :key="gp.user_id || gp.seat_index" class="night-overlay__widow-grim-item">
-              <span>{{ gp.seat_index }}号 {{ gp.name || '' }}</span>
-              <strong>{{ roleLabelById(gp.role) }}</strong>
-            </div>
-          </div>
-        </div>
         <div class="night-overlay__targets">
           <button
             v-for="target in targets"

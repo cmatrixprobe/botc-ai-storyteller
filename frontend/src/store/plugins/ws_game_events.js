@@ -647,7 +647,7 @@ function handleNightActionPrompt(d, store) {
 
 function isNightActionTargetAllowed(roleId, player) {
   if (!player) return false;
-  if (roleId === 'imp' || roleId === 'pithag' || roleId === 'cerenovus') return true;
+  if (roleId === 'imp' || roleId === 'pithag' || roleId === 'cerenovus' || roleId === 'barber_swap') return true;
   if (roleId === 'poisoner' || roleId === 'pukka' || roleId === 'shabaloth' || roleId === 'po' ||
       roleId === 'zombuul' || roleId === 'assassin' || roleId === 'godfather' ||
       roleId === 'fanggu' || roleId === 'vigormortis' || roleId === 'nodashii' || roleId === 'vortox' ||
@@ -671,7 +671,7 @@ const ACTION_VERB_CN = {
   philosopher: '获得能力', snakecharmer: '魅惑',
   fortuneteller: '查验', dreamer: '梦见', seamstress: '查验',
   chambermaid: '查验', ravenkeeper: '查验',
-  preacher: '布道', widow: '下毒'
+  preacher: '布道', widow: '下毒', barber_swap: '交换角色'
 };
 
 function formatSeatWithName(uid, store) {
@@ -697,7 +697,7 @@ function recordOwnNightAction(pe, d, store) {
   const targetRole = String(d.target_role || '').trim();
   const roleId = d.role_id || (store.state.players.myRole && store.state.players.myRole.roleId) || '';
 
-  const isSkipEligible = ['po', 'assassin', 'professor', 'courtier', 'philosopher', 'seamstress'].includes(roleId);
+  const isSkipEligible = ['po', 'assassin', 'professor', 'courtier', 'philosopher', 'seamstress', 'barber_swap'].includes(roleId);
   const hasActionDetail = targetIds.length > 0 || targetRole !== '' || rawResult === 'timed_out' || rawResult === 'skipped_by_host' || isSkipEligible;
   if (!hasActionDetail) return;
 

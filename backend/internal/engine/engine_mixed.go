@@ -75,7 +75,10 @@ func isMixedEditionBoard(state State) bool {
 
 // resolveNightAuto routes night resolution cleanly:
 // - Single-edition TB/BMR/SnV games run their exact native resolver (zero behavioral drift).
-// - Mixed-edition / curated scripts (bc/ud/cf) run every active edition's resolver + experimental roles sequentially.
+// - Mixed-edition / curated scripts (bc/ud/cf) run in official 3-phase ability order (M-01):
+//     Phase 1: Pre-kill suppression, poison, drunk, protection, role swaps & Exorcist
+//     Phase 2: Single real Demon attack (TB Imp / BMR / SnV)
+//     Phase 3: Post-kill abilities, Poisoner rollback, cross-edition death hooks (M-02) & ExpPost
 func resolveNightAuto(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
 	if !isMixedEditionBoard(state) {
 		switch state.Edition {
@@ -98,35 +101,216 @@ func resolveNightAuto(state State, cmd types.CommandEnvelope, judge game.Storyte
 	hasTB, hasBMR, hasSnV := detectPresentEditions(state)
 	working := state.Copy()
 	var all []types.Event
+	var tbPre tbNightPreContext
+	bmrCtx := &bmrNightRunCtx{}
+	pithagCreatedDemon := false
 
-	// Pre-resolution experimental pass: Preacher disable & Widow permanent poison apply BEFORE TB/BMR/SnV!
+	// === PHASE 1: Pre-kill (Preacher/Widow -> TB Poisoner/Monk/Butler -> BMR Pre -> SnV Philosopher/SnakeCharmer/Witch/Cerenovus/PitHag -> BMR Exorcist) ===
 	if hasExperimentalRoles(working) {
 		evs := resolveNightExpPre(working, cmd)
 		all = append(all, evs...)
 		applyEventsToState(&working, evs)
 	}
 	if hasTB {
-		evs := resolveNightWithJudge(working, cmd, judge)
+		var evs []types.Event
+		evs, tbPre = resolveNightTBPre(working, cmd)
 		all = append(all, evs...)
 		applyEventsToState(&working, evs)
 	}
 	if hasBMR {
-		evs := resolveNightBMR(working, cmd, judge)
+		evs := resolveNightBMRPre(working, cmd, judge, bmrCtx)
 		all = append(all, evs...)
 		applyEventsToState(&working, evs)
 	}
 	if hasSnV {
-		evs := resolveNightSnV(working, cmd, judge)
+		var evs []types.Event
+		evs, pithagCreatedDemon = resolveNightSnVPre(working, cmd)
 		all = append(all, evs...)
 		applyEventsToState(&working, evs)
 	}
-	// Post-resolution experimental pass: Mezepheles conversion & Farmer death-replacement after demon kills!
+	// Official night order: Exorcist (22) runs AFTER Snake Charmer (12) & Pit-Hag (16), BEFORE all Demons (24-33)!
+	if hasBMR {
+		evs := resolveNightBMRExorcist(working, cmd, bmrCtx)
+		all = append(all, evs...)
+		applyEventsToState(&working, evs)
+	}
+
+	// Capture pre-kill state snapshot for death-hook checks (malfunctioning at moment of death, effective abilities)
+	preKillState := working.Copy()
+
+	// === PHASE 2: Single Real Demon Resolution (only the current state.DemonID, skipped if Pit-Hag created a Demon or Exorcist blocked!) ===
+	exorcisedTonight := working.BMR != nil && working.BMR.ExorcisedDemonTonight
+	if !pithagCreatedDemon && !exorcisedTonight {
+		if demon, ok := working.Players[working.DemonID]; ok && !demon.IsDM {
+			var demonEvs []types.Event
+			switch {
+			case demon.TrueRole == "imp" && hasTB:
+				demonEvs = resolveNightTBDemon(working, cmd, judge, tbPre)
+			case isBMRDemonRole(demon.TrueRole) && hasBMR:
+				demonEvs = resolveNightBMRDemon(working, cmd, judge, bmrCtx)
+			case isSnVDemonRole(demon.TrueRole) && hasSnV:
+				demonEvs = resolveNightSnVDemon(working, cmd, judge, pithagCreatedDemon)
+			}
+			if len(demonEvs) > 0 {
+				all = append(all, demonEvs...)
+				applyEventsToState(&working, demonEvs)
+			}
+		}
+	}
+
+	// === PHASE 3: Post-kill abilities, Poisoner rollback, Cross-Edition Death Hooks (M-02) & ExpPost ===
+	if hasBMR {
+		evs := resolveNightBMRPost(working, cmd, judge, bmrCtx)
+		all = append(all, evs...)
+		applyEventsToState(&working, evs)
+	}
+	if hasSnV {
+		evs := resolveNightSnVPost(working, cmd)
+		all = append(all, evs...)
+		applyEventsToState(&working, evs)
+	}
+	if hasTB {
+		evs := resolveNightTBPost(cmd, tbPre, all)
+		all = append(all, evs...)
+		applyEventsToState(&working, evs)
+	}
+	// Cross-edition night death hooks: Sweetheart / Barber killed by any Demon/ability, Grandmother linked death to any Demon, Sage killed by any Demon (M-02)
+	if hookEvs := applyCrossEditionDeathHooksNight(preKillState, working, cmd, preNightAlive, all); len(hookEvs) > 0 {
+		all = append(all, hookEvs...)
+		applyEventsToState(&working, hookEvs)
+	}
+	// Post-resolution experimental pass: Mezepheles conversion & Farmer death-replacement after ALL night deaths!
 	if hasExperimentalRoles(working) {
 		evs := resolveNightExpPost(working, cmd, preNightAlive)
 		all = append(all, evs...)
 		applyEventsToState(&working, evs)
 	}
 	return all
+}
+
+// applyCrossEditionDeathHooksNight ensures Sweetheart, Barber, Sage, and Grandmother death triggers
+// fire reliably on mixed boards regardless of WHICH edition's Demon or ability caused the death (M-02).
+func applyCrossEditionDeathHooksNight(preKillState, working State, cmd types.CommandEnvelope, preNightAlive map[string]bool, nightEvents []types.Event) []types.Event {
+	demonKilled := make(map[string]bool)
+	for _, ev := range nightEvents {
+		if ev.EventType != "player.died" {
+			continue
+		}
+		var pl map[string]string
+		if err := json.Unmarshal(ev.Payload, &pl); err != nil {
+			continue
+		}
+		if pl["cause"] == "demon" || pl["cause"] == "demon_mayor_bounce" {
+			demonKilled[pl["user_id"]] = true
+		}
+	}
+
+	var events []types.Event
+	var snv *SnVState
+	snvDirty := false
+	getSnV := func() *SnVState {
+		if snv == nil {
+			snv = ensureSnVState(&working).Copy()
+		}
+		return snv
+	}
+
+	for uid, p := range working.Players {
+		if p.IsDM || !preNightAlive[uid] || p.Alive {
+			continue
+		}
+		// 1. Sweetheart night death (by ANY edition's Demon/ability) -> permanently drunk 1 alive Good player
+		if p.TrueRole == "sweetheart" && !isPlayerMalfunctioning(preKillState, uid) {
+			if working.SnV == nil || working.SnV.SweetheartDrunkID == "" {
+				s := getSnV()
+				if s.SweetheartDrunkID == "" {
+					if drunkID := pickRandomAliveGood(working, uid); drunkID != "" {
+						s.SweetheartDrunkID = drunkID
+						s.AbnormalCount++
+						snvDirty = true
+					}
+				}
+			}
+		}
+		// 2. Barber night death (by ANY edition's Demon/ability) -> mark BarberDied=true for two-phase Demon swap
+		if p.TrueRole == "barber" && !isPlayerMalfunctioning(preKillState, uid) {
+			if working.SnV == nil || !working.SnV.BarberDied {
+				s := getSnV()
+				s.BarberDied = true
+				snvDirty = true
+			}
+		}
+		// 3. Sage killed by ANY edition's Demon -> mark SageKilledTonight=true
+		if demonKilled[uid] && hasEffectiveAbility(preKillState, uid, "sage") {
+			if working.SnV == nil || !working.SnV.SageKilledTonight {
+				s := getSnV()
+				s.SageKilledTonight = true
+				snvDirty = true
+			}
+		}
+		// 4. Grandmother linked death when Grandchild is killed by ANY edition's Demon (e.g. No Dashii / Vortox / Imp / Fang Gu)
+		if demonKilled[uid] && working.BMR != nil && working.BMR.GrandchildID == uid {
+			for gUID, gp := range working.Players {
+				if gp.TrueRole == "grandmother" && gp.Alive && !isPlayerMalfunctioning(working, gUID) {
+					gp.Alive = false
+					working.Players[gUID] = gp
+					events = append(events, newEvent(cmd, "player.died", map[string]string{
+						"user_id": gUID,
+						"cause":   "grandmother",
+					}))
+				}
+			}
+		}
+	}
+
+	if snvDirty && snv != nil {
+		events = append(events, emitSnVPatchEvent(cmd, snv))
+	}
+	return events
+}
+
+// applyCrossEditionDeathHooksDusk ensures daytime execution of Sweetheart or Barber triggers reliably
+// on mixed boards even when BMR dusk handled OnTheBlock execution (M-02).
+func applyCrossEditionDeathHooksDusk(state State, cmd types.CommandEnvelope) []types.Event {
+	if state.ExecutedToday == "" {
+		return nil
+	}
+	execP, ok := state.Players[state.ExecutedToday]
+	if !ok || execP.IsDM {
+		return nil
+	}
+	var snv *SnVState
+	snvDirty := false
+	getSnV := func() *SnVState {
+		if snv == nil {
+			snv = ensureSnVState(&state).Copy()
+		}
+		return snv
+	}
+
+	if execP.TrueRole == "sweetheart" && !isPlayerMalfunctioning(state, execP.UserID) {
+		if state.SnV == nil || state.SnV.SweetheartDrunkID == "" {
+			s := getSnV()
+			if s.SweetheartDrunkID == "" {
+				if drunkID := pickRandomAliveGood(state, execP.UserID); drunkID != "" {
+					s.SweetheartDrunkID = drunkID
+					snvDirty = true
+				}
+			}
+		}
+	}
+	if execP.TrueRole == "barber" && !isPlayerMalfunctioning(state, execP.UserID) {
+		if state.SnV == nil || !state.SnV.BarberDied {
+			s := getSnV()
+			s.BarberDied = true
+			snvDirty = true
+		}
+	}
+
+	if snvDirty && snv != nil {
+		return []types.Event{emitSnVPatchEvent(cmd, snv)}
+	}
+	return nil
 }
 
 // distributeNightInfoAuto routes night info distribution cleanly for single or mixed editions,
@@ -192,7 +376,7 @@ func resolveMixedExecutionAndDusk(state State, cmd types.CommandEnvelope, judge 
 		}
 		applyEventsToState(&state, bmrEvs)
 		if hasSnV {
-			// Apply SnV-specific dusk rules (Vortox no-exec Evil win, EvilTwin, Sweetheart, Barber)
+			// Apply SnV-specific dusk rules (Vortox no-exec Evil win, EvilTwin)
 			// without re-executing OnTheBlock (already resolved by BMR above).
 			snvCopy := state.Copy()
 			snvCopy.OnTheBlock = nil
@@ -202,6 +386,11 @@ func resolveMixedExecutionAndDusk(state State, cmd types.CommandEnvelope, judge 
 				return events, true
 			}
 			applyEventsToState(&state, snvEvs)
+		}
+		// Ensure Sweetheart / Barber daytime execution triggers even though BMR handled OnTheBlock (M-02)
+		if hookEvs := applyCrossEditionDeathHooksDusk(state, cmd); len(hookEvs) > 0 {
+			events = append(events, hookEvs...)
+			applyEventsToState(&state, hookEvs)
 		}
 		events = append(events, applyExpDuskTracking(state, cmd)...)
 		return events, false
@@ -214,6 +403,10 @@ func resolveMixedExecutionAndDusk(state State, cmd types.CommandEnvelope, judge 
 			return events, true
 		}
 		applyEventsToState(&state, snvEvs)
+		if hookEvs := applyCrossEditionDeathHooksDusk(state, cmd); len(hookEvs) > 0 {
+			events = append(events, hookEvs...)
+			applyEventsToState(&state, hookEvs)
+		}
 		events = append(events, applyExpDuskTracking(state, cmd)...)
 		return events, false
 	}
@@ -234,6 +427,7 @@ func resolveMixedExecutionAndDusk(state State, cmd types.CommandEnvelope, judge 
 		}
 		state.ExecutedToday = state.OnTheBlock.UserID
 		state.ExecutionOccurredToday = true
+		state.ExecutionTargetToday = state.OnTheBlock.UserID
 		state.OnTheBlock = nil
 	}
 	preNightWinEvents := checkWinCondition(state, cmd)
@@ -243,6 +437,10 @@ func resolveMixedExecutionAndDusk(state State, cmd types.CommandEnvelope, judge 
 		if hasEventType(preNightWinEvents, "game.ended") {
 			return events, true
 		}
+	}
+	if hookEvs := applyCrossEditionDeathHooksDusk(state, cmd); len(hookEvs) > 0 {
+		events = append(events, hookEvs...)
+		applyEventsToState(&state, hookEvs)
 	}
 	events = append(events, applyExpDuskTracking(state, cmd)...)
 	return events, false

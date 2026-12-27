@@ -236,8 +236,9 @@ func resolveBMRExecutionAndDusk(state State, cmd types.CommandEnvelope, judge ga
 				"sender_name": "说书人",
 				"sender_seat": "-1",
 			}))
-			// An execution DID occur today even though the player survived (official rule: satisfies Vortox & Mayor!).
+			// An execution DID occur today even though the player survived (official rule: satisfies Vortox, Mayor & Mastermind!).
 			state.ExecutionOccurredToday = true
+			state.ExecutionTargetToday = execUID
 			state.OnTheBlock = nil
 			slog.Info("bmr.exec: player survived execution", "user", execUID, "reason", surviveReason)
 		} else {
@@ -253,6 +254,7 @@ func resolveBMRExecutionAndDusk(state State, cmd types.CommandEnvelope, judge ga
 			state.Players[execUID] = target
 			state.ExecutedToday = execUID
 			state.ExecutionOccurredToday = true
+			state.ExecutionTargetToday = execUID
 			state.OnTheBlock = nil
 			bmr.DiedToday = true
 
@@ -447,7 +449,112 @@ func buildBMRNightOrder(state State, firstNight bool) []NightAction {
 
 // === BMR NIGHT RESOLUTION ===
 
-func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
+type bmrNightRunCtx struct {
+	goonUsedTonight bool
+}
+
+func bmrCheckGoon(state *State, bmr *BMRState, ctx *bmrNightRunCtx, cmd types.CommandEnvelope, events *[]types.Event, actorID string, targets []string) bool {
+	if ctx.goonUsedTonight {
+		return false
+	}
+	for _, tid := range targets {
+		tp, ok := state.Players[tid]
+		if ok && tp.TrueRole == "goon" && tp.Alive && !isBMRMalfunctioning(*state, tid) {
+			ctx.goonUsedTonight = true
+			bmr.DrunkTurns[actorID] = 1
+			actor := state.Players[actorID]
+			if actor.Team != "" && tp.Team != actor.Team {
+				tp.Team = actor.Team
+				state.Players[tid] = tp
+				*events = append(*events, newEvent(cmd, "player.alignment.changed", map[string]string{
+					"user_id": tid,
+					"team":    actor.Team,
+				}))
+			}
+			slog.Info("bmr.night: goon intercepted ability", "actor", actorID, "goon", tid, "new_team", actor.Team)
+			return true
+		}
+	}
+	return false
+}
+
+func bmrTryKill(state *State, bmr *BMRState, cmd types.CommandEnvelope, judge game.StorytellerJudge, events *[]types.Event, targetID, cause string, isDemonKill, bypassProtection bool) {
+	target, ok := state.Players[targetID]
+	if !ok || target.IsDM {
+		return
+	}
+	// Zombuul fake-dead can be killed a 2nd time; ordinary dead players cannot die again
+	if !target.Alive && !(target.TrueRole == "zombuul" && bmr.ZombuulFakeDead) {
+		return
+	}
+
+	// Sync bmr onto state for up-to-date drunk/protection checks (isNight=true for night kills!)
+	state.BMR = bmr
+	if blocked, reason := isProtectedFromDeathBMR(*state, targetID, bmr, bypassProtection, true); blocked {
+		slog.Info("bmr.night: kill prevented", "target", targetID, "cause", cause, "by", reason)
+		return
+	}
+	if isDemonKill && !bypassProtection && hasEffectiveAbility(*state, targetID, "soldier") && !isBMRMalfunctioning(*state, targetID) {
+		slog.Info("bmr.night: kill prevented by soldier", "target", targetID)
+		return
+	}
+	if isDemonKill && !bypassProtection && hasEffectiveAbility(*state, targetID, "mayor") && !isBMRMalfunctioning(*state, targetID) {
+		if bounceTarget, bounced, _ := decideMayorBounceTarget(targetID, state.DemonID, "", "", "", *state, judge); bounced && bounceTarget != "" {
+			if bp, bok := state.Players[bounceTarget]; bok && bp.Alive {
+				bp.Alive = false
+				state.Players[bounceTarget] = bp
+				*events = append(*events, newEvent(cmd, "player.died", map[string]string{
+					"user_id": bounceTarget,
+					"cause":   "demon_mayor_bounce",
+				}))
+				return
+			}
+		}
+	}
+
+	// Zombuul 1st death -> fake dead
+	if target.TrueRole == "zombuul" && !bmr.ZombuulFakeDead && !isBMRMalfunctioning(*state, targetID) {
+		bmr.ZombuulFakeDead = true
+		target.Alive = false
+		state.Players[targetID] = target
+		*events = append(*events, newEvent(cmd, "player.died", map[string]string{
+			"user_id": targetID,
+			"cause":   cause,
+		}))
+		slog.Info("bmr.night: zombuul fake death triggered", "zombuul", targetID)
+		return
+	}
+
+	// Zombuul 2nd death -> real death!
+	if target.TrueRole == "zombuul" && bmr.ZombuulFakeDead {
+		bmr.ZombuulFakeDead = false
+	}
+
+	target.Alive = false
+	state.Players[targetID] = target
+	*events = append(*events, newEvent(cmd, "player.died", map[string]string{
+		"user_id": targetID,
+		"cause":   cause,
+	}))
+
+	// Grandmother linked death: if Demon kills Grandchild, Grandmother dies too!
+	if isDemonKill && targetID == bmr.GrandchildID {
+		for uid, p := range state.Players {
+			if p.TrueRole == "grandmother" && p.Alive && !isBMRMalfunctioning(*state, uid) {
+				p.Alive = false
+				state.Players[uid] = p
+				*events = append(*events, newEvent(cmd, "player.died", map[string]string{
+					"user_id": uid,
+					"cause":   "grandmother",
+				}))
+				slog.Info("bmr.night: grandmother died with grandchild", "grandmother", uid, "grandchild", targetID)
+			}
+		}
+	}
+}
+
+// resolveNightBMRPre runs BMR pre-demon abilities (Sailor, Courtier, Innkeeper, Gambler, Devil's Advocate, Lunatic).
+func resolveNightBMRPre(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge, ctx *bmrNightRunCtx) []types.Event {
 	events := []types.Event{}
 	isFirstNight := state.Phase == PhaseFirstNight
 	bmr := ensureBMRState(&state).Copy()
@@ -455,9 +562,7 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 	bmr.ExorcisedDemonTonight = false
 	bmr.ExorcistUserID = ""
 	bmr.LunaticTargets = nil
-	goonUsedTonight := false
 
-	// Record everyone who actually woke up tonight (for Chambermaid)
 	actionByTrueRole := make(map[string]NightAction)
 	for _, a := range state.NightActions {
 		if !a.Completed {
@@ -469,112 +574,10 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 		}
 	}
 
-	// Helper: check Goon interception (1st player targeting an un-triggered, healthy Goon becomes drunk & flips Goon's team!)
-	checkGoon := func(actorID string, targets []string) bool {
-		if goonUsedTonight {
-			return false
-		}
-		for _, tid := range targets {
-			tp, ok := state.Players[tid]
-			if ok && tp.TrueRole == "goon" && tp.Alive && !isBMRMalfunctioning(state, tid) {
-				goonUsedTonight = true
-				bmr.DrunkTurns[actorID] = 1
-				actor := state.Players[actorID]
-				if actor.Team != "" && tp.Team != actor.Team {
-					tp.Team = actor.Team
-					state.Players[tid] = tp
-					events = append(events, newEvent(cmd, "player.alignment.changed", map[string]string{
-						"user_id": tid,
-						"team":    actor.Team,
-					}))
-				}
-				slog.Info("bmr.night: goon intercepted ability", "actor", actorID, "goon", tid, "new_team", actor.Team)
-				return true
-			}
-		}
-		return false
-	}
-
-	// Helper: attempt night kill with full BMR protection chain + Zombuul fake death + Grandmother link
-	tryKill := func(targetID, cause string, isDemonKill, bypassProtection bool) {
-		target, ok := state.Players[targetID]
-		if !ok || target.IsDM {
-			return
-		}
-		// Zombuul fake-dead can be killed a 2nd time; ordinary dead players cannot die again
-		if !target.Alive && !(target.TrueRole == "zombuul" && bmr.ZombuulFakeDead) {
-			return
-		}
-
-		// Sync bmr onto state for up-to-date drunk/protection checks (isNight=true for night kills!)
-		state.BMR = bmr
-		if blocked, reason := isProtectedFromDeathBMR(state, targetID, bmr, bypassProtection, true); blocked {
-			slog.Info("bmr.night: kill prevented", "target", targetID, "cause", cause, "by", reason)
-			return
-		}
-		if isDemonKill && !bypassProtection && hasEffectiveAbility(state, targetID, "soldier") && !isBMRMalfunctioning(state, targetID) {
-			slog.Info("bmr.night: kill prevented by soldier", "target", targetID)
-			return
-		}
-		if isDemonKill && !bypassProtection && hasEffectiveAbility(state, targetID, "mayor") && !isBMRMalfunctioning(state, targetID) {
-			if bounceTarget, bounced, _ := decideMayorBounceTarget(targetID, state.DemonID, "", "", "", state, judge); bounced && bounceTarget != "" {
-				if bp, bok := state.Players[bounceTarget]; bok && bp.Alive {
-					bp.Alive = false
-					state.Players[bounceTarget] = bp
-					events = append(events, newEvent(cmd, "player.died", map[string]string{
-						"user_id": bounceTarget,
-						"cause":   "demon_mayor_bounce",
-					}))
-					return
-				}
-			}
-		}
-
-		// Zombuul 1st death -> fake dead
-		if target.TrueRole == "zombuul" && !bmr.ZombuulFakeDead && !isBMRMalfunctioning(state, targetID) {
-			bmr.ZombuulFakeDead = true
-			target.Alive = false
-			state.Players[targetID] = target
-			events = append(events, newEvent(cmd, "player.died", map[string]string{
-				"user_id": targetID,
-				"cause":   cause,
-			}))
-			slog.Info("bmr.night: zombuul fake death triggered", "zombuul", targetID)
-			return
-		}
-
-		// Zombuul 2nd death -> real death!
-		if target.TrueRole == "zombuul" && bmr.ZombuulFakeDead {
-			bmr.ZombuulFakeDead = false
-		}
-
-		target.Alive = false
-		state.Players[targetID] = target
-		events = append(events, newEvent(cmd, "player.died", map[string]string{
-			"user_id": targetID,
-			"cause":   cause,
-		}))
-
-		// Grandmother linked death: if Demon kills Grandchild, Grandmother dies too!
-		if isDemonKill && targetID == bmr.GrandchildID {
-			for uid, p := range state.Players {
-				if p.TrueRole == "grandmother" && p.Alive && !isBMRMalfunctioning(state, uid) {
-					p.Alive = false
-					state.Players[uid] = p
-					events = append(events, newEvent(cmd, "player.died", map[string]string{
-						"user_id": uid,
-						"cause":   "grandmother",
-					}))
-					slog.Info("bmr.night: grandmother died with grandchild", "grandmother", uid, "grandchild", targetID)
-				}
-			}
-		}
-	}
-
 	// 1. Sailor (every night): pick alive target; either Sailor or target is drunk until dusk
 	if act, ok := findFirstCompletedActionForRole(state, "sailor"); ok && len(act.TargetIDs) > 0 {
 		state.BMR = bmr
-		if !checkGoon(act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
+		if p, okP := state.Players[act.UserID]; okP && p.Alive && !bmrCheckGoon(&state, bmr, ctx, cmd, &events, act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
 			targetID := act.TargetIDs[0]
 			target, exists := state.Players[targetID]
 			if exists && target.Alive {
@@ -591,13 +594,15 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 	// 2. Courtier (once per game): pick a character -> if in play, drunk for 3 nights & 3 days
 	if act, ok := findFirstCompletedActionForRole(state, "courtier"); ok && act.TargetRole != "" && !bmr.CourtierUsed {
 		state.BMR = bmr
-		bmr.CourtierUsed = true
-		if !isBMRMalfunctioning(state, act.UserID) {
-			for uid, p := range state.Players {
-				if p.TrueRole == act.TargetRole && !p.IsDM {
-					bmr.DrunkTurns[uid] = 3
-					slog.Info("bmr.night: courtier drunked role for 3 turns", "role", act.TargetRole, "target", uid)
-					break
+		if p, okP := state.Players[act.UserID]; okP && p.Alive {
+			bmr.CourtierUsed = true
+			if !isBMRMalfunctioning(state, act.UserID) {
+				for uid, pl := range state.Players {
+					if pl.TrueRole == act.TargetRole && !pl.IsDM {
+						bmr.DrunkTurns[uid] = 3
+						slog.Info("bmr.night: courtier drunked role for 3 turns", "role", act.TargetRole, "target", uid)
+						break
+					}
 				}
 			}
 		}
@@ -607,12 +612,12 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 	if !isFirstNight {
 		if act, ok := findFirstCompletedActionForRole(state, "innkeeper"); ok && len(act.TargetIDs) > 0 {
 			state.BMR = bmr
-			if !checkGoon(act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
+			if p, okP := state.Players[act.UserID]; okP && p.Alive && !bmrCheckGoon(&state, bmr, ctx, cmd, &events, act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
 				var valid []string
 				for _, tid := range act.TargetIDs {
-					if p, exists := state.Players[tid]; exists && p.Alive {
-						p.IsProtected = true
-						state.Players[tid] = p
+					if tp, exists := state.Players[tid]; exists && tp.Alive {
+						tp.IsProtected = true
+						state.Players[tid] = tp
 						events = append(events, newEvent(cmd, "player.protected", map[string]string{"user_id": tid}))
 						valid = append(valid, tid)
 					}
@@ -630,10 +635,10 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 	if !isFirstNight {
 		if act, ok := findFirstCompletedActionForRole(state, "gambler"); ok && len(act.TargetIDs) > 0 && act.TargetRole != "" {
 			state.BMR = bmr
-			if !checkGoon(act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
+			if p, okP := state.Players[act.UserID]; okP && p.Alive && !bmrCheckGoon(&state, bmr, ctx, cmd, &events, act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
 				target, exists := state.Players[act.TargetIDs[0]]
 				if exists && target.TrueRole != act.TargetRole {
-					tryKill(act.UserID, "gambler", false, false)
+					bmrTryKill(&state, bmr, cmd, judge, &events, act.UserID, "gambler", false, false)
 				}
 			}
 		}
@@ -642,7 +647,9 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 	// 5. Devil's Advocate (every night): choose alive player (different from last night) -> survives execution tomorrow
 	if act, ok := findFirstCompletedActionForRole(state, "devilsadvocate"); ok && len(act.TargetIDs) > 0 {
 		state.BMR = bmr
-		if !checkGoon(act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
+		p, okP := state.Players[act.UserID]
+		canAct := okP && (p.Alive || (state.SnV != nil && state.SnV.VigormortisKeptMinions[act.UserID]))
+		if canAct && !bmrCheckGoon(&state, bmr, ctx, cmd, &events, act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
 			tid := act.TargetIDs[0]
 			if tid != bmr.DALastTarget {
 				bmr.DAProtectedID = tid
@@ -656,25 +663,41 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 		bmr.LunaticTargets = append([]string(nil), act.TargetIDs...)
 	}
 
-	// 7. Exorcist (nights 2+): choose player (different from last night); if Demon -> Demon learns Exorcist and skips kill!
-	if !isFirstNight {
-		if act, ok := findFirstCompletedActionForRole(state, "exorcist"); ok && len(act.TargetIDs) > 0 {
-			state.BMR = bmr
-			if !checkGoon(act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
-				tid := act.TargetIDs[0]
-				if tid != bmr.ExorcistLastTarget {
-					bmr.ExorcistLastTarget = tid
-					if tid == state.DemonID {
-						bmr.ExorcisedDemonTonight = true
-						bmr.ExorcistUserID = act.UserID
-						slog.Info("bmr.night: exorcist blocked demon!", "exorcist", act.UserID, "demon", tid)
-					}
+	events = append(events, emitBMRPatchEvent(cmd, bmr))
+	return events
+}
+
+// resolveNightBMRExorcist runs Exorcist (Order 22 — AFTER Snake Charmer / Pit-Hag, BEFORE all Demons).
+func resolveNightBMRExorcist(state State, cmd types.CommandEnvelope, ctx *bmrNightRunCtx) []types.Event {
+	if state.Phase == PhaseFirstNight {
+		return nil
+	}
+	bmr := ensureBMRState(&state).Copy()
+	events := []types.Event{}
+	if act, ok := findFirstCompletedActionForRole(state, "exorcist"); ok && len(act.TargetIDs) > 0 {
+		state.BMR = bmr
+		if p, okP := state.Players[act.UserID]; okP && p.Alive && !bmrCheckGoon(&state, bmr, ctx, cmd, &events, act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
+			tid := act.TargetIDs[0]
+			if tid != bmr.ExorcistLastTarget {
+				bmr.ExorcistLastTarget = tid
+				if tid == state.DemonID {
+					bmr.ExorcisedDemonTonight = true
+					bmr.ExorcistUserID = act.UserID
+					slog.Info("bmr.night: exorcist blocked demon!", "exorcist", act.UserID, "demon", tid)
 				}
 			}
 		}
 	}
+	events = append(events, emitBMRPatchEvent(cmd, bmr))
+	return events
+}
 
-	// 8. BMR Demon resolution (unless Exorcised or drunk/poisoned)
+// resolveNightBMRDemon runs BMR Demons (Pukka / Zombuul / Shabaloth / Po) — Phase 2 of night resolution.
+func resolveNightBMRDemon(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge, ctx *bmrNightRunCtx) []types.Event {
+	isFirstNight := state.Phase == PhaseFirstNight
+	bmr := ensureBMRState(&state).Copy()
+	events := []types.Event{}
+
 	if demon, hasDemon := state.Players[state.DemonID]; hasDemon && isBMRDemonRole(demon.TrueRole) {
 		state.BMR = bmr
 		demonAct, acted := findDemonCompletedAction(state, "pukka", "zombuul", "shabaloth", "po")
@@ -682,17 +705,15 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 
 		switch demon.TrueRole {
 		case "pukka":
-			// Official BotC Pukka rule: previously poisoned player dies WHILE STILL POISONED, then becomes healthy!
 			if !demonBlocked {
 				if bmr.PukkaPoisonedID != "" && !isFirstNight {
 					prevVictim := bmr.PukkaPoisonedID
 					bmr.PukkaPrevPoisonedID = prevVictim
-					// Keep bmr.PukkaPoisonedID == prevVictim during tryKill so Fool/Sailor/TeaLady neighbors remain poisoned!
-					tryKill(prevVictim, "demon", true, false)
+					bmrTryKill(&state, bmr, cmd, judge, &events, prevVictim, "demon", true, false)
 					bmr.PukkaPoisonedID = ""
 				}
 				if acted && len(demonAct.TargetIDs) > 0 {
-					if !checkGoon(state.DemonID, demonAct.TargetIDs) {
+					if !bmrCheckGoon(&state, bmr, ctx, cmd, &events, state.DemonID, demonAct.TargetIDs) {
 						newPoison := demonAct.TargetIDs[0]
 						bmr.PukkaPoisonedID = newPoison
 						events = append(events, newEvent(cmd, "player.poisoned", map[string]string{"user_id": newPoison}))
@@ -702,14 +723,13 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 
 		case "zombuul":
 			if !isFirstNight && !demonBlocked && !bmr.DiedToday && acted && len(demonAct.TargetIDs) > 0 {
-				if !checkGoon(state.DemonID, demonAct.TargetIDs) {
-					tryKill(demonAct.TargetIDs[0], "demon", true, false)
+				if !bmrCheckGoon(&state, bmr, ctx, cmd, &events, state.DemonID, demonAct.TargetIDs) {
+					bmrTryKill(&state, bmr, cmd, judge, &events, demonAct.TargetIDs[0], "demon", true, false)
 				}
 			}
 
 		case "shabaloth":
 			if !isFirstNight && !demonBlocked {
-				// Optional regurgitation of a dead player killed by Shabaloth last night
 				var deadLastKills []string
 				for _, kid := range bmr.ShabalothLastKills {
 					if p, ok := state.Players[kid]; ok && !p.Alive {
@@ -727,9 +747,9 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 				}
 				bmr.ShabalothLastKills = nil
 				if acted && len(demonAct.TargetIDs) > 0 {
-					if !checkGoon(state.DemonID, demonAct.TargetIDs) {
+					if !bmrCheckGoon(&state, bmr, ctx, cmd, &events, state.DemonID, demonAct.TargetIDs) {
 						for _, tid := range demonAct.TargetIDs {
-							tryKill(tid, "demon", true, false)
+							bmrTryKill(&state, bmr, cmd, judge, &events, tid, "demon", true, false)
 							bmr.ShabalothLastKills = append(bmr.ShabalothLastKills, tid)
 						}
 					}
@@ -739,14 +759,13 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 		case "po":
 			if !isFirstNight && !demonBlocked && acted {
 				if len(demonAct.TargetIDs) == 0 {
-					// Po chose no one -> charge for 3 attacks next night!
 					bmr.PoCharged = true
 					slog.Info("bmr.night: po charged for 3 kills next night")
 				} else {
 					bmr.PoCharged = false
-					if !checkGoon(state.DemonID, demonAct.TargetIDs) {
+					if !bmrCheckGoon(&state, bmr, ctx, cmd, &events, state.DemonID, demonAct.TargetIDs) {
 						for _, tid := range demonAct.TargetIDs {
-							tryKill(tid, "demon", true, false)
+							bmrTryKill(&state, bmr, cmd, judge, &events, tid, "demon", true, false)
 						}
 					}
 				}
@@ -754,13 +773,27 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 		}
 	}
 
+	events = append(events, emitBMRPatchEvent(cmd, bmr))
+	return events
+}
+
+// resolveNightBMRPost runs BMR post-demon abilities (Assassin, Godfather, Gossip, Professor, Moonchild, Tinker).
+func resolveNightBMRPost(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge, ctx *bmrNightRunCtx) []types.Event {
+	isFirstNight := state.Phase == PhaseFirstNight
+	bmr := ensureBMRState(&state).Copy()
+	events := []types.Event{}
+
 	// 9. Assassin (nights 2+, once per game): unstoppable kill bypassing ALL protections!
 	if !isFirstNight {
 		if act, ok := findFirstCompletedActionForRole(state, "assassin"); ok && len(act.TargetIDs) > 0 && !bmr.AssassinUsed {
 			state.BMR = bmr
-			bmr.AssassinUsed = true
-			if !checkGoon(act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
-				tryKill(act.TargetIDs[0], "assassin", false, true)
+			p, okP := state.Players[act.UserID]
+			canAct := okP && (p.Alive || (state.SnV != nil && state.SnV.VigormortisKeptMinions[act.UserID]))
+			if canAct {
+				bmr.AssassinUsed = true
+				if !bmrCheckGoon(&state, bmr, ctx, cmd, &events, act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
+					bmrTryKill(&state, bmr, cmd, judge, &events, act.TargetIDs[0], "assassin", false, true)
+				}
 			}
 		}
 	}
@@ -769,8 +802,10 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 	if !isFirstNight && bmr.OutsiderExecutedToday {
 		if act, ok := findFirstCompletedActionForRole(state, "godfather"); ok && len(act.TargetIDs) > 0 {
 			state.BMR = bmr
-			if !checkGoon(act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
-				tryKill(act.TargetIDs[0], "godfather", false, false)
+			p, okP := state.Players[act.UserID]
+			canAct := okP && (p.Alive || (state.SnV != nil && state.SnV.VigormortisKeptMinions[act.UserID]))
+			if canAct && !bmrCheckGoon(&state, bmr, ctx, cmd, &events, act.UserID, act.TargetIDs) && !isBMRMalfunctioning(state, act.UserID) {
+				bmrTryKill(&state, bmr, cmd, judge, &events, act.TargetIDs[0], "godfather", false, false)
 			}
 		}
 	}
@@ -780,7 +815,7 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 		state.BMR = bmr
 		if gp, ok := state.Players[bmr.GossipUserID]; ok && gp.Alive && !isBMRMalfunctioning(state, bmr.GossipUserID) {
 			if victimID, reason := evaluateGossipNightKill(state, bmr.GossipStatement, judge); victimID != "" {
-				tryKill(victimID, "gossip", false, false)
+				bmrTryKill(&state, bmr, cmd, judge, &events, victimID, "gossip", false, false)
 				if reason != "" {
 					events = append(events, newEvent(cmd, "ai.decision", map[string]string{
 						"night":        fmt.Sprintf("%d", state.NightCount),
@@ -802,15 +837,17 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 	if !isFirstNight {
 		if act, ok := findFirstCompletedActionForRole(state, "professor"); ok && len(act.TargetIDs) > 0 && !bmr.ProfessorUsed {
 			state.BMR = bmr
-			bmr.ProfessorUsed = true
-			if !isBMRMalfunctioning(state, act.UserID) {
-				tid := act.TargetIDs[0]
-				if tp, exists := state.Players[tid]; exists && !tp.Alive {
-					if r := game.GetRoleByID(tp.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
-						tp.Alive = true
-						state.Players[tid] = tp
-						events = append(events, newEvent(cmd, "player.revived", map[string]string{"user_id": tid}))
-						slog.Info("bmr.night: professor resurrected townsfolk", "target", tid)
+			if p, okP := state.Players[act.UserID]; okP && p.Alive {
+				bmr.ProfessorUsed = true
+				if !isBMRMalfunctioning(state, act.UserID) {
+					tid := act.TargetIDs[0]
+					if tp, exists := state.Players[tid]; exists && !tp.Alive {
+						if r := game.GetRoleByID(tp.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
+							tp.Alive = true
+							state.Players[tid] = tp
+							events = append(events, newEvent(cmd, "player.revived", map[string]string{"user_id": tid}))
+							slog.Info("bmr.night: professor resurrected townsfolk", "target", tid)
+						}
 					}
 				}
 			}
@@ -822,7 +859,7 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 		tid := bmr.PendingMoonchildTarget
 		bmr.PendingMoonchildTarget = ""
 		if tp, exists := state.Players[tid]; exists && tp.Alive && tp.Team == "good" {
-			tryKill(tid, "moonchild", false, false)
+			bmrTryKill(&state, bmr, cmd, judge, &events, tid, "moonchild", false, false)
 		}
 	}
 
@@ -831,7 +868,7 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 		for uid, p := range state.Players {
 			if p.TrueRole == "tinker" && p.Alive && !isBMRMalfunctioning(state, uid) {
 				if shouldTinkerDieTonight(state, uid, judge) {
-					tryKill(uid, "tinker", false, false)
+					bmrTryKill(&state, bmr, cmd, judge, &events, uid, "tinker", false, false)
 				}
 				break
 			}
@@ -840,6 +877,28 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 
 	events = append(events, emitBMRPatchEvent(cmd, bmr))
 	return events
+}
+
+func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
+	ctx := &bmrNightRunCtx{}
+	working := state.Copy()
+	var all []types.Event
+
+	preEvs := resolveNightBMRPre(working, cmd, judge, ctx)
+	all = append(all, preEvs...)
+	applyEventsToState(&working, preEvs)
+
+	exEvs := resolveNightBMRExorcist(working, cmd, ctx)
+	all = append(all, exEvs...)
+	applyEventsToState(&working, exEvs)
+
+	demEvs := resolveNightBMRDemon(working, cmd, judge, ctx)
+	all = append(all, demEvs...)
+	applyEventsToState(&working, demEvs)
+
+	postEvs := resolveNightBMRPost(working, cmd, judge, ctx)
+	all = append(all, postEvs...)
+	return all
 }
 
 // === BMR NIGHT INFO DISTRIBUTION ===

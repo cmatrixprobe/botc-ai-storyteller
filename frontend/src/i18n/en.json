@@ -303,7 +303,9 @@
     "baron": "Baron",
     "baron_ability": "There are extra Outsiders in play. [+2 Outsiders]",
     "imp": "Imp",
-    "imp_ability": "Each night*, choose a player: they die. If you kill yourself this way, a Minion becomes the Imp."
+    "imp_ability": "Each night*, choose a player: they die. If you kill yourself this way, a Minion becomes the Imp.",
+    "barber_swap": "Barber Swap",
+    "barber_swap_ability": "Since the Barber died, the Demon may choose 2 players (not another Demon) to swap characters, or skip."
   },
   "toast": {
     "firstNight": "The First Night begins...",

@@ -53,7 +53,10 @@
 
     <div class="square-view__night-targeting" v-if="isNightSelecting">
       <p class="square-view__night-hint">
-        <template v-if="actionType === 'select_role'">
+        <template v-if="roleId === 'barber_swap'">
+          理发师死亡触发！可选 2 名玩家互换角色（可选自己或死者，不能选另一名恶魔；也可跳过）
+        </template>
+        <template v-else-if="actionType === 'select_role'">
           {{ roleId === 'philosopher' ? '选择一个善良角色以获得其能力（或跳过）' : '请选择一个要使其醉酒三天三夜的角色（或跳过）' }}
         </template>
         <template v-else-if="actionType === 'select_dead'">请选择一名已死亡的玩家尝试复活（或跳过）</template>
@@ -62,6 +65,23 @@
         </template>
         <template v-else>{{ $t('night.selectionHint', { action: actionVerb }) }}</template>
       </p>
+      <!-- Widow First Night: collapsible live Grimoire right above the target circle (M-04) -->
+      <div v-if="widowGrimoirePlayers.length" class="square-view__widow-grim">
+        <button type="button" class="square-view__widow-grim-toggle" @click="widowGrimOpen = !widowGrimOpen">
+          <span>魔典一览（查看全员身份后选下毒目标）</span>
+          <span>{{ widowGrimOpen ? '收起 ▲' : '展开 ▼' }}</span>
+        </button>
+        <div v-if="widowGrimOpen" class="square-view__widow-grim-list">
+          <div
+            v-for="gp in widowGrimoirePlayers"
+            :key="gp.user_id || gp.seat_index"
+            class="square-view__widow-grim-item"
+          >
+            <span>{{ gp.seat_index }}号 {{ gp.name || '' }}</span>
+            <strong>{{ roleLabelById(gp.role) }}</strong>
+          </div>
+        </div>
+      </div>
       <p class="square-view__night-progress" v-if="requiredCount > 0">
         {{ $t('night.selectedCount', { count: selectedCount, required: requiredCount }) }}
         <span v-if="selectedTargetLabels">（{{ selectedTargetLabels }}）</span>
@@ -116,7 +136,8 @@ export default {
   components: { PlayerCircle, AliveCounter },
   data() {
     return {
-      selectedTargetRole: ""
+      selectedTargetRole: "",
+      widowGrimOpen: true
     };
   },
   computed: {
@@ -195,9 +216,19 @@ export default {
     },
     showNightSkipAction() {
       if (this.roleId === 'po' && this.actionType === 'select_one') return true;
-      if (['courtier', 'professor', 'assassin', 'seamstress', 'philosopher'].includes(this.roleId)) return true;
+      if (['courtier', 'professor', 'assassin', 'seamstress', 'philosopher', 'barber_swap'].includes(this.roleId)) return true;
       const isEvilTeam = !!this.myRole && this.myRole.team === 'evil';
       return !isEvilTeam;
+    },
+    widowGrimoirePlayers() {
+      if (this.roleId !== 'widow') return [];
+      const hist = this.$store.state.night.grimoireHistory || [];
+      if (!hist.length) return [];
+      const latest = hist[hist.length - 1];
+      const list = latest && latest.content && Array.isArray(latest.content.players)
+        ? latest.content.players
+        : [];
+      return [...list].sort((a, b) => (a.seat_index || 0) - (b.seat_index || 0));
     },
     actionVerb() {
       const roleVerbMap = {
@@ -234,7 +265,8 @@ export default {
         investigator: '查验',
         butler: '指定',
         preacher: '布道',
-        widow: '下毒'
+        widow: '下毒',
+        barber_swap: '交换角色'
       };
       const mapped = roleVerbMap[this.roleId] || (this.actionType === 'select_two' ? '查验' : '选择');
       return mapped;
@@ -246,6 +278,11 @@ export default {
     }
   },
   methods: {
+    roleLabelById(id) {
+      if (!id) return "";
+      const key = "roles." + id;
+      return this.$te(key) ? this.$t(key) : id;
+    },
     exitSpectate() {
       this.$store.dispatch("resetAll");
     },
@@ -426,6 +463,55 @@ export default {
   &__night-hint {
     margin: 0;
     font-size: 0.82rem;
+  }
+
+  &__widow-grim {
+    margin: 8px auto 0;
+    max-width: 380px;
+    border-radius: 8px;
+    background: rgba(18, 12, 28, 0.86);
+    border: 1px solid rgba(180, 120, 255, 0.35);
+    padding: 6px 10px;
+    text-align: left;
+  }
+
+  &__widow-grim-toggle {
+    width: 100%;
+    background: none;
+    border: none;
+    padding: 0;
+    color: #d8b4fe;
+    font-size: 0.74rem;
+    font-weight: 600;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    cursor: pointer;
+  }
+
+  &__widow-grim-list {
+    margin-top: 6px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
+    max-height: 120px;
+    overflow-y: auto;
+    font-size: 0.74rem;
+  }
+
+  &__widow-grim-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.88);
+
+    strong {
+      color: #fbbf24;
+      font-weight: 600;
+    }
   }
 
   &__night-progress {

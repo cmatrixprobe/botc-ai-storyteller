@@ -93,7 +93,7 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		return viewer.UserID == payload["user_id"]
-	case "night.action.queued", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch", "exp.state.patch", "ravenkeeper.pending", "ravenkeeper.resolved":
+	case "night.action.queued", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch", "exp.state.patch", "ravenkeeper.pending", "ravenkeeper.resolved", "barber_swap.pending", "barber_swap.resolved", "night.deaths.recorded":
 		// Internal/DM-only state events; players see projected effects only
 		return false
 	case "player.alignment.changed":
@@ -199,6 +199,9 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		cp.ScarletWomanTriggered = false
 		cp.AwaitingRavenkeeper = false
 		cp.RavenkeeperPendingID = ""
+		cp.AwaitingBarberSwap = false
+		cp.BarberSwapDemonID = ""
+		cp.PendingNightDeathSeats = nil
 
 		// Project Philosopher's own gained ability role strictly to the Philosopher player (D05)
 		philAbilityForViewer := ""

@@ -44,6 +44,19 @@ func (s *State) Reduce(event EventPayload) {
 	case "ravenkeeper.resolved":
 		s.AwaitingRavenkeeper = false
 		s.RavenkeeperPendingID = ""
+	case "barber_swap.pending":
+		s.AwaitingBarberSwap = true
+		s.BarberSwapDemonID = event.Payload["user_id"]
+	case "barber_swap.resolved":
+		s.AwaitingBarberSwap = false
+		s.BarberSwapDemonID = ""
+	case "night.deaths.recorded":
+		if raw := event.Payload["seats"]; raw != "" {
+			var seats []int
+			if err := json.Unmarshal([]byte(raw), &seats); err == nil {
+				s.PendingNightDeathSeats = seats
+			}
+		}
 	case "dm.player.updated":
 		s.reduceDMPlayerUpdated(event)
 	case "bmr.state.patch":
@@ -316,6 +329,11 @@ func (s *State) reducePhaseNight() {
 	s.NightActions = []NightAction{}
 	s.CurrentAction = 0
 	s.PendingDeaths = []PendingDeath{}
+	s.AwaitingRavenkeeper = false
+	s.RavenkeeperPendingID = ""
+	s.AwaitingBarberSwap = false
+	s.BarberSwapDemonID = ""
+	s.PendingNightDeathSeats = nil
 	for uid, p := range s.Players {
 		p.HasNominated = false
 		p.WasNominated = false
@@ -358,6 +376,9 @@ func (s *State) reducePhaseDay() {
 	s.PendingRuling = nil
 	s.AwaitingRavenkeeper = false
 	s.RavenkeeperPendingID = ""
+	s.AwaitingBarberSwap = false
+	s.BarberSwapDemonID = ""
+	s.PendingNightDeathSeats = nil
 	s.PhaseStartedAt = time.Now().UnixMilli()
 	if durSec := s.EffectiveDiscussionDurationSec(); durSec > 0 {
 		s.PhaseEndsAt = time.Now().Add(time.Duration(durSec) * time.Second).UnixMilli()
@@ -370,6 +391,7 @@ func (s *State) reducePhaseDay() {
 	s.HighestVotesToday = 0
 	s.ExecutedToday = ""
 	s.ExecutionOccurredToday = false
+	s.ExecutionTargetToday = ""
 	s.ExtensionsUsed = 0
 	// Official BotC rule: night protections (Monk / Innkeeper) expire at dawn — never carry over to daytime executions!
 	for uid, p := range s.Players {
@@ -534,16 +556,18 @@ func (s *State) reduceNominationResolved(event EventPayload) {
 
 func (s *State) reduceExecutionResolved(event EventPayload) {
 	result := event.Payload["result"]
+	executedID := event.Payload["executed"]
 	if result == "survived" {
 		s.ExecutionOccurredToday = true
+		s.ExecutionTargetToday = executedID
 		s.OnTheBlock = nil
 		return
 	}
 	if result != "executed" {
 		return
 	}
-	executedID := event.Payload["executed"]
 	s.ExecutionOccurredToday = true
+	s.ExecutionTargetToday = executedID
 	s.ExecutedToday = executedID
 	s.OnTheBlock = nil
 	s.reducePlayerDied(executedID)
@@ -850,10 +874,14 @@ func (s *State) reduceRoomReset() {
 	s.BluffRoles = []string{}
 	s.ExecutedToday = ""
 	s.ExecutionOccurredToday = false
+	s.ExecutionTargetToday = ""
 	s.RedHerringID = ""
 	s.ScarletWomanTriggered = false
 	s.AwaitingRavenkeeper = false
 	s.RavenkeeperPendingID = ""
+	s.AwaitingBarberSwap = false
+	s.BarberSwapDemonID = ""
+	s.PendingNightDeathSeats = nil
 	s.Winner = ""
 	s.WinReason = ""
 	s.GameRecap = ""

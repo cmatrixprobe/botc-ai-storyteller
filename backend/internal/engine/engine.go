@@ -1147,21 +1147,13 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 		return nil, nil, fmt.Errorf("not in night phase")
 	}
 
-	// If waiting for a night-killed Ravenkeeper to pick a target and host skips, resolve cleanly to dawn (G04)
+	// Host anti-stall skip for second-phase wakes (Ravenkeeper / Barber swap)
 	if state.AwaitingRavenkeeper && state.RavenkeeperPendingID != "" {
-		events := []types.Event{
-			newEvent(cmd, "night.action.completed", map[string]string{
-				"user_id": state.RavenkeeperPendingID,
-				"role_id": "ravenkeeper",
-				"targets": "[]",
-				"result":  "skipped_by_host",
-			}),
-			newEvent(cmd, "ravenkeeper.resolved", map[string]string{"user_id": state.RavenkeeperPendingID}),
-		}
-		stateCopy := state.Copy()
-		applyEventsToState(&stateCopy, events)
-		events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, nil)))
-		events = append(events, checkWinCondition(stateCopy, cmd)...)
+		events := resolveRavenkeeperWakeAndChain(state, cmd, nil, true, judge)
+		return events, acceptedResult(cmd.CommandID), nil
+	}
+	if state.AwaitingBarberSwap && state.BarberSwapDemonID != "" {
+		events := resolveBarberSwapWake(state, cmd, nil, true)
 		return events, acceptedResult(cmd.CommandID), nil
 	}
 
@@ -1218,8 +1210,8 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 	infoEvents := distributeNightInfoAuto(stateCopy, cmd, judge)
 	events = append(events, infoEvents...)
 
-	if rkEvents := maybePauseForRavenkeeper(workingState, stateCopy, cmd); len(rkEvents) > 0 {
-		events = append(events, rkEvents...)
+	if phase2Events := maybePauseForSecondPhaseNightWake(workingState, stateCopy, cmd, resolveEvents); len(phase2Events) > 0 {
+		events = append(events, phase2Events...)
 		return events, acceptedResult(cmd.CommandID), nil
 	}
 
@@ -1227,94 +1219,6 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 	events = append(events, checkWinCondition(stateCopy, cmd)...)
 
 	return events, acceptedResult(cmd.CommandID), nil
-}
-
-// maybePauseForRavenkeeper checks whether a Ravenkeeper (native, Philosopher, Cannibal, or fake Drunk/Marionette)
-// died tonight during night resolution. If so, pauses before dawn and wakes them to choose 1 player (G04).
-func maybePauseForRavenkeeper(beforeState, afterState State, cmd types.CommandEnvelope) []types.Event {
-	if beforeState.Phase == PhaseFirstNight {
-		return nil
-	}
-	for uid, beforeP := range beforeState.Players {
-		if beforeP.IsDM || !beforeP.Alive {
-			continue
-		}
-		afterP, ok := afterState.Players[uid]
-		if !ok || afterP.Alive {
-			continue
-		}
-		isRealRK := hasEffectiveAbility(beforeState, uid, "ravenkeeper")
-		isFakeRK := (beforeP.TrueRole == "drunk" || beforeP.TrueRole == "marionette") && beforeP.Role == "ravenkeeper"
-		if isRealRK || isFakeRK {
-			order := len(afterState.NightActions) + 1
-			return []types.Event{
-				newEvent(cmd, "ravenkeeper.pending", map[string]string{"user_id": uid}),
-				newEvent(cmd, "night.action.queued", map[string]string{
-					"user_id":     uid,
-					"role_id":     "ravenkeeper",
-					"order":       fmt.Sprintf("%d", order),
-					"action_type": string(game.ActionSelectOne),
-				}),
-				newEvent(cmd, "night.action.prompt", map[string]string{
-					"user_id":     uid,
-					"role_id":     "ravenkeeper",
-					"order":       fmt.Sprintf("%d", order),
-					"action_type": string(game.ActionSelectOne),
-				}),
-			}
-		}
-	}
-	return nil
-}
-
-// resolveRavenkeeperWake completes the second-phase Ravenkeeper wake after they die at night and transitions to dawn.
-func resolveRavenkeeperWake(state State, cmd types.CommandEnvelope, targetIDs []string, judge game.StorytellerJudge) []types.Event {
-	rkUID := state.RavenkeeperPendingID
-	targetsJSON, _ := json.Marshal(targetIDs)
-	events := []types.Event{
-		newEvent(cmd, "night.action.completed", map[string]string{
-			"user_id": rkUID,
-			"role_id": "ravenkeeper",
-			"targets": string(targetsJSON),
-		}),
-		newEvent(cmd, "ravenkeeper.resolved", map[string]string{"user_id": rkUID}),
-	}
-
-	if len(targetIDs) > 0 {
-		tid := targetIDs[0]
-		if target, ok := state.Players[tid]; ok && !target.IsDM {
-			mal := isPlayerMalfunctioning(state, rkUID) || isVortoxActiveOnBoard(state)
-			shownRole := target.TrueRole
-			if mal {
-				// Pick a plausible different role when malfunctioning / Vortox
-				for _, r := range game.GetRolesByEdition(game.Edition(state.Edition)) {
-					if r.ID != target.TrueRole {
-						shownRole = r.ID
-						break
-					}
-				}
-			}
-			roleCN := roleNameCN(shownRole)
-			infoPayload := map[string]string{
-				"user_id":   rkUID,
-				"role_id":   "ravenkeeper",
-				"info_type": "ravenkeeper",
-				"content":   fmt.Sprintf(`{"target":"%s","role":"%s"}`, tid, shownRole),
-				"message":   fmt.Sprintf("你临终查验了 %d号(%s)，得知其角色为【%s】", target.SeatNumber, target.Name, roleCN),
-			}
-			if mal {
-				infoPayload["is_false"] = "true"
-			}
-			events = append(events, newEvent(cmd, "night.info", infoPayload))
-		}
-	}
-
-	stateCopy := state.Copy()
-	applyEventsToState(&stateCopy, events)
-	_ = judge
-	events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, nil)))
-	events = append(events, checkWinCondition(stateCopy, cmd)...)
-	return events
 }
 
 func handleResolveNomination(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
@@ -1348,12 +1252,19 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		targetIDs = []string{target}
 	}
 
-	// Two-phase Ravenkeeper wake after dying during night resolution (G04)
+	// Two-phase wakes after night resolution: Ravenkeeper (G04) and Barber swap (M-03)
 	if state.AwaitingRavenkeeper && state.RavenkeeperPendingID != "" {
 		if cmd.ActorUserID != state.RavenkeeperPendingID {
 			return nil, nil, fmt.Errorf("waiting for Ravenkeeper to choose a target")
 		}
-		events := resolveRavenkeeperWake(state, cmd, targetIDs, judge)
+		events := resolveRavenkeeperWakeAndChain(state, cmd, targetIDs, false, judge)
+		return events, acceptedResult(cmd.CommandID), nil
+	}
+	if state.AwaitingBarberSwap && state.BarberSwapDemonID != "" {
+		if cmd.ActorUserID != state.BarberSwapDemonID {
+			return nil, nil, fmt.Errorf("waiting for Demon to complete Barber swap")
+		}
+		events := resolveBarberSwapWake(state, cmd, targetIDs, false)
 		return events, acceptedResult(cmd.CommandID), nil
 	}
 
@@ -1431,9 +1342,9 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		infoEvents := distributeNightInfoAuto(stateCopy, cmd, judge)
 		events = append(events, infoEvents...)
 
-		// 守鸦人夜死二段唤醒（G04）：暂停天亮，先唤醒守鸦人查验一名玩家
-		if rkEvents := maybePauseForRavenkeeper(workingState, stateCopy, cmd); len(rkEvents) > 0 {
-			events = append(events, rkEvents...)
+		// 守鸦人 / 理发师夜死二段唤醒（G04 / M-03）：记录本夜死亡座位，暂停天亮并唤醒对应玩家
+		if phase2Events := maybePauseForSecondPhaseNightWake(workingState, stateCopy, cmd, resolveEvents); len(phase2Events) > 0 {
+			events = append(events, phase2Events...)
 			return events, acceptedResult(cmd.CommandID), nil
 		}
 

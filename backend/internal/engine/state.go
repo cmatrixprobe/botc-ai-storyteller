@@ -183,12 +183,16 @@ type State struct {
 	DemonID               string            `json:"demon_id"`
 	MinionIDs             []string          `json:"minion_ids"`
 	BluffRoles            []string          `json:"bluff_roles"`                   // 3 bluffs for demon
-	ExecutedToday         string            `json:"executed_today"`                // UserID of player killed by execution today
-	ExecutionOccurredToday bool             `json:"execution_occurred_today,omitempty"` // True if any execution happened today (even if survived)
-	RedHerringID          string            `json:"red_herring_id"`                // Good player that registers as demon to fortune teller
-	ScarletWomanTriggered bool              `json:"scarlet_woman_triggered"`       // 红唇女郎是否已继承，防重复触发
-	AwaitingRavenkeeper   bool              `json:"awaiting_ravenkeeper"`          // 结算层等待守鸦人选择目标
-	RavenkeeperPendingID  string            `json:"ravenkeeper_pending_id,omitempty"` // 等待唤醒的守鸦人 UserID
+	ExecutedToday          string            `json:"executed_today"`                     // UserID of player killed by execution today
+	ExecutionOccurredToday bool              `json:"execution_occurred_today,omitempty"` // True if any execution happened today (even if survived)
+	ExecutionTargetToday   string            `json:"execution_target_today,omitempty"`   // UserID executed today even if they survived (Mastermind rule)
+	RedHerringID           string            `json:"red_herring_id"`                     // Good player that registers as demon to fortune teller
+	ScarletWomanTriggered  bool              `json:"scarlet_woman_triggered"`            // 红唇女郎是否已继承，防重复触发
+	AwaitingRavenkeeper    bool              `json:"awaiting_ravenkeeper"`               // 结算层等待守鸦人选择目标
+	RavenkeeperPendingID   string            `json:"ravenkeeper_pending_id,omitempty"`   // 等待唤醒的守鸦人 UserID
+	AwaitingBarberSwap     bool              `json:"awaiting_barber_swap,omitempty"`     // 结算层等待恶魔执行理发师换角
+	BarberSwapDemonID      string            `json:"barber_swap_demon_id,omitempty"`     // 等待执行理发师换角的恶魔 UserID
+	PendingNightDeathSeats []int             `json:"pending_night_death_seats,omitempty"` // 二段唤醒期间暂存本夜死亡座位号
 	OwnerID               string            `json:"owner_id,omitempty"`      // First player to join becomes owner
 	Winner                string            `json:"winner,omitempty"`        // "good" or "evil"
 	WinReason             string            `json:"win_reason,omitempty"`
@@ -460,6 +464,10 @@ func (s State) Copy() State {
 	cp.PendingDeaths = make([]PendingDeath, len(s.PendingDeaths))
 	copy(cp.PendingDeaths, s.PendingDeaths)
 
+	if s.PendingNightDeathSeats != nil {
+		cp.PendingNightDeathSeats = append([]int(nil), s.PendingNightDeathSeats...)
+	}
+
 	cp.AIDecisionLog = make([]AIDecisionEntry, len(s.AIDecisionLog))
 	copy(cp.AIDecisionLog, s.AIDecisionLog)
 
@@ -589,8 +597,14 @@ func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
 	// Do NOT resolve on the triggering dusk or at dawn; resolve ONLY at dusk of the extra day (MastermindResolving).
 	if s.BMR != nil && s.BMR.MastermindDayActive {
 		if s.BMR.MastermindResolving {
-			if s.ExecutedToday != "" {
-				if p, ok := s.Players[s.ExecutedToday]; ok {
+			// Official BotC Mastermind rule (M-05): if ANY player is executed on the extra day —
+			// even if they SURVIVE via DA / Fool / Sailor / Tea Lady / Pacifist — THEIR TEAM LOSES!
+			execTarget := s.ExecutionTargetToday
+			if execTarget == "" {
+				execTarget = s.ExecutedToday
+			}
+			if execTarget != "" {
+				if p, ok := s.Players[execTarget]; ok {
 					if p.Team == "good" {
 						return true, "evil", "主谋生效：额外白天善良玩家被处决"
 					}

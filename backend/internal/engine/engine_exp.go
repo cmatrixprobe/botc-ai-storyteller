@@ -372,7 +372,7 @@ func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Even
 						"role_id":   "widow",
 						"info_type": "grimoire",
 						"content":   snap,
-						"message":   "寡妇查看了完整魔典（请在技能页查看全员身份）。你选中的目标已永久中毒。",
+						"message":   "寡妇查看了完整魔典（可在「我的」页随时回看全员身份）。你选中的目标已永久中毒。",
 					}))
 					ex.WidowGrimoireSent = true
 				}
@@ -738,10 +738,11 @@ func buildCannibalNightInfo(state State, cannibalUID, absorbedRole string, isFal
 				expSeatLabel(state, matchUID), expSeatLabel(state, otherUID), roleCN, typeCN)
 		}
 	default:
-		// If Cannibal ate an Evil player (poisoned), give plausible false info without leaking the evil role!
+		// Official BotC Cannibal rule (M-06): when poisoned by eating an Evil player,
+		// deliver plausible false info mimicking a normal Good info role — NEVER reveal "evil aura" or poisoning!
 		if isFalse && state.Exp != nil && state.Exp.CannibalPoisoned {
 			fakeVal := (countAdjacentEvilForUser(state, cannibalUID) + 1) % 3
-			return fmt.Sprintf("食人族感应到模糊的邪恶气息：邻座异常指数为 %d", fakeVal)
+			return fmt.Sprintf("食人族继承了共情者的能力，今晚得知存活邻座中有 %d 名邪恶玩家", fakeVal)
 		}
 		return ""
 	}
