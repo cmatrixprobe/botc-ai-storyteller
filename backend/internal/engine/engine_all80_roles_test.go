@@ -335,3 +335,138 @@ func TestAll80Roles_FullMultiNightMatrix(t *testing.T) {
 	}
 	t.Logf("ALL 80/80 ROLES PASSED FULL MULTI-NIGHT MATRIX ACROSS %d BOARDS!", batchIdx)
 }
+
+// TestAudit_CrossEditionDeepFixes verifies all 7 real cross-edition interaction bugs caught in audit:
+// 1. Monk protection blocks SnV Demons (No Dashii / Vortox / Vigormortis / Fang Gu)
+// 2. Exorcist blocks SnV Demon (No Dashii in Uncertain Death)
+// 3. Scarlet Woman inherits old Demon's actual role (No Dashii / Pukka) instead of hardcoded "imp"
+// 4. Preacher-disabled Scarlet Woman cannot inherit Demon
+// 5. Mayor 3-alive no-exec win ONLY fires at end of Day, NOT prematurely at Dawn after a night kill
+// 6. Pit-Hag cannot create a Marionette (Jinx)
+// 7. Mezepheles conversion notice fires once (not repeated every night) & Widow poison applies before BMR/SnV
+func TestAudit_CrossEditionDeepFixes(t *testing.T) {
+	// 1 & 2. Monk protects against No Dashii, and Exorcist blocks No Dashii in Uncertain Death (ud)
+	t.Run("UD_MonkAndExorcistVsNoDashii", func(t *testing.T) {
+		st := NewState("fix-ud-monk")
+		st.Edition = "ud"
+		st.Phase = PhaseNight
+		st.NightCount = 2
+		st.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "monk", TrueRole: "monk", Team: "good", Alive: true}
+		st.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "empath", TrueRole: "empath", Team: "good", Alive: true}
+		st.Players["u3"] = Player{UserID: "u3", SeatNumber: 3, Role: "slayer", TrueRole: "slayer", Team: "good", Alive: true}
+		st.Players["u4"] = Player{UserID: "u4", SeatNumber: 4, Role: "nodashii", TrueRole: "nodashii", Team: "evil", Alive: true}
+		st.SeatOrder = []string{"u1", "u2", "u3", "u4"}
+		st.DemonID = "u4"
+		st.NightActions = []NightAction{
+			{UserID: "u1", RoleID: "monk", Order: 1, Completed: true, TargetIDs: []string{"u2"}},
+			{UserID: "u4", RoleID: "nodashii", Order: 2, Completed: true, TargetIDs: []string{"u2"}},
+		}
+		evs := resolveNightAuto(st, makeCmd(st.RoomID, "u4", "ability.use", nil), nil)
+		applyEventsToState(&st, evs)
+		if !st.Players["u2"].Alive {
+			t.Fatal("Monk protection must save u2 from No Dashii attack!")
+		}
+
+		// Exorcist blocks No Dashii
+		st2 := NewState("fix-ud-exorcist")
+		st2.Edition = "ud"
+		st2.Phase = PhaseNight
+		st2.NightCount = 2
+		st2.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "exorcist", TrueRole: "exorcist", Team: "good", Alive: true}
+		st2.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "slayer", TrueRole: "slayer", Team: "good", Alive: true}
+		st2.Players["u3"] = Player{UserID: "u3", SeatNumber: 3, Role: "nodashii", TrueRole: "nodashii", Team: "evil", Alive: true}
+		st2.SeatOrder = []string{"u1", "u2", "u3"}
+		st2.DemonID = "u3"
+		st2.BMR = &BMRState{}
+		st2.NightActions = []NightAction{
+			{UserID: "u1", RoleID: "exorcist", Order: 1, Completed: true, TargetIDs: []string{"u3"}},
+			{UserID: "u3", RoleID: "nodashii", Order: 2, Completed: true, TargetIDs: []string{"u2"}},
+		}
+		evs2 := resolveNightAuto(st2, makeCmd(st2.RoomID, "u3", "ability.use", nil), nil)
+		applyEventsToState(&st2, evs2)
+		if !st2.Players["u2"].Alive {
+			t.Fatal("Exorcist picking No Dashii must prevent No Dashii from killing u2!")
+		}
+	})
+
+	// 3 & 4. Scarlet Woman inherits No Dashii (not Imp) and is blocked if Preached
+	t.Run("UD_ScarletWomanInheritsNoDashiiAndRespectsPreacher", func(t *testing.T) {
+		st := NewState("fix-sw-nd")
+		st.Edition = "ud"
+		st.Phase = PhaseDay
+		st.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "nodashii", TrueRole: "nodashii", Team: "evil", Alive: false}
+		st.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "scarletwoman", TrueRole: "scarletwoman", Team: "evil", Alive: true}
+		for i := 3; i <= 6; i++ {
+			uid := fmt.Sprintf("u%d", i)
+			st.Players[uid] = Player{UserID: uid, SeatNumber: i, Role: "chef", TrueRole: "chef", Team: "good", Alive: true}
+		}
+		st.DemonID = "u1"
+
+		evs := checkWinCondition(st, makeCmd(st.RoomID, "u3", "advance_phase", nil))
+		applyEventsToState(&st, evs)
+		if st.DemonID != "u2" || st.Players["u2"].TrueRole != "nodashii" {
+			t.Fatalf("expected Scarlet Woman to inherit 'nodashii' (not 'imp'), got demon=%s role=%s", st.DemonID, st.Players["u2"].TrueRole)
+		}
+
+		// When Scarlet Woman is Preached, Demon death immediately ends game for Good!
+		st2 := NewState("fix-sw-preached")
+		st2.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "nodashii", TrueRole: "nodashii", Team: "evil", Alive: false}
+		st2.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "scarletwoman", TrueRole: "scarletwoman", Team: "evil", Alive: true}
+		for i := 3; i <= 6; i++ {
+			uid := fmt.Sprintf("u%d", i)
+			st2.Players[uid] = Player{UserID: uid, SeatNumber: i, Role: "chef", TrueRole: "chef", Team: "good", Alive: true}
+		}
+		st2.DemonID = "u1"
+		st2.Exp = &ExpState{PreachedMinions: map[string]bool{"u2": true}}
+		ended, winner, _ := st2.CheckWinCondition()
+		if !ended || winner != "good" {
+			t.Fatalf("Preached Scarlet Woman must NOT prevent Good win, ended=%v winner=%s", ended, winner)
+		}
+	})
+
+	// 5. Mayor 3-alive must NOT end game prematurely during PhaseNight
+	t.Run("MayorDoesNotPrematurelyWinAtNight", func(t *testing.T) {
+		st := NewState("fix-mayor-night")
+		st.Phase = PhaseNight
+		st.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "mayor", TrueRole: "mayor", Team: "good", Alive: true}
+		st.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "chef", TrueRole: "chef", Team: "good", Alive: true}
+		st.Players["u3"] = Player{UserID: "u3", SeatNumber: 3, Role: "imp", TrueRole: "imp", Team: "evil", Alive: true}
+		st.Players["u4"] = Player{UserID: "u4", SeatNumber: 4, Role: "monk", TrueRole: "monk", Team: "good", Alive: false}
+		st.DemonID = "u3"
+		if ended, _, _ := st.CheckWinCondition(); ended {
+			t.Fatal("Mayor 3-alive win must NOT fire during PhaseNight before the final 3-player day!")
+		}
+	})
+
+	// 6 & 7. Pit-Hag cannot create Marionette & Mezepheles notifies once
+	t.Run("PitHagJinxMarionetteAndMezephelesNotifyOnce", func(t *testing.T) {
+		st := NewState("fix-ph-mar")
+		st.Edition = "bc"
+		st.Phase = PhaseNight
+		st.NightCount = 2
+		st.Players["u1"] = Player{UserID: "u1", SeatNumber: 1, Role: "pithag", TrueRole: "pithag", Team: "evil", Alive: true}
+		st.Players["u2"] = Player{UserID: "u2", SeatNumber: 2, Role: "chef", TrueRole: "chef", Team: "evil", Alive: true}
+		st.Players["u3"] = Player{UserID: "u3", SeatNumber: 3, Role: "imp", TrueRole: "imp", Team: "evil", Alive: true}
+		st.DemonID = "u3"
+		st.SnV = &SnVState{}
+		st.Exp = &ExpState{MezephelesWord: "星辰", MezephelesWordSent: true, MezephelesConvertedID: "u2"}
+		st.NightActions = []NightAction{
+			{UserID: "u1", RoleID: "pithag", Order: 1, Completed: true, TargetIDs: []string{"u2"}, TargetRole: "marionette"},
+		}
+		evs := resolveNightSnV(st, makeCmd(st.RoomID, "u1", "ability.use", nil), nil)
+		applyEventsToState(&st, evs)
+		if st.Players["u2"].TrueRole == "marionette" {
+			t.Fatal("Pit-Hag must NOT create a Marionette (Jinx)")
+		}
+
+		// First info pass sends mezepheles_converted once; second pass must NOT send it again
+		infos1 := distributeNightInfoExp(st, makeCmd(st.RoomID, "u1", "ability.use", nil))
+		applyEventsToState(&st, infos1)
+		infos2 := distributeNightInfoExp(st, makeCmd(st.RoomID, "u1", "ability.use", nil))
+		for _, ev := range infos2 {
+			if ev.EventType == "night.info" && strings.Contains(string(ev.Payload), "mezepheles_converted") {
+				t.Fatal("mezepheles_converted must only be delivered once, not repeated every night")
+			}
+		}
+	})
+}

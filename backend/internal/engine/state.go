@@ -208,10 +208,11 @@ type ExpState struct {
 	WidowPoisonedID       string          `json:"widow_poisoned_id,omitempty"`
 	WidowNotifiedGoodID   string          `json:"widow_notified_good_id,omitempty"`
 	WidowNoticeSent       bool            `json:"widow_notice_sent,omitempty"`
-	MezephelesWord        string          `json:"mezepheles_word,omitempty"`
-	MezephelesPendingID   string          `json:"mezepheles_pending_id,omitempty"`
-	MezephelesConvertedID string          `json:"mezepheles_converted_id,omitempty"`
-	MezephelesWordSent    bool            `json:"mezepheles_word_sent,omitempty"`
+	MezephelesWord              string          `json:"mezepheles_word,omitempty"`
+	MezephelesPendingID         string          `json:"mezepheles_pending_id,omitempty"`
+	MezephelesConvertedID       string          `json:"mezepheles_converted_id,omitempty"`
+	MezephelesWordSent          bool            `json:"mezepheles_word_sent,omitempty"`
+	MezephelesConvertedNotified bool            `json:"mezepheles_converted_notified,omitempty"`
 	FarmerConvertedID     string          `json:"farmer_converted_id,omitempty"`
 	BalloonistLastType    string          `json:"balloonist_last_type,omitempty"`
 	BalloonistSeenIDs     []string        `json:"balloonist_seen_ids,omitempty"`
@@ -615,11 +616,12 @@ func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
 			}
 		}
 		if !zombuulStillLiving && !bothTwinsAlive {
-			// Check for Scarlet Woman takeover (5+ players alive)
+			// Check for Scarlet Woman takeover (5+ players alive, sober & not Preached)
 			aliveCount := s.GetAliveCount()
 			hasScarletWoman := false
-			for _, p := range s.Players {
-				if p.TrueRole == "scarletwoman" && p.Alive {
+			for uid, p := range s.Players {
+				preached := s.Exp != nil && s.Exp.PreachedMinions[uid]
+				if p.TrueRole == "scarletwoman" && p.Alive && !p.IsPoisoned && !preached {
 					hasScarletWoman = true
 					break
 				}
@@ -630,9 +632,9 @@ func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
 		}
 	}
 
-	// Mayor win: exactly 3 alive, no execution today, mayor alive and not poisoned
+	// Mayor win: exactly 3 alive, no execution today at end of day (dusk only — never prematurely at dawn!), mayor alive and healthy
 	aliveCount := s.GetAliveCount()
-	if aliveCount == 3 && s.ExecutedToday == "" {
+	if aliveCount == 3 && s.ExecutedToday == "" && (s.Phase == PhaseDay || s.Phase == PhaseNomination) {
 		for _, p := range s.Players {
 			if p.TrueRole == "mayor" && p.Alive && !p.IsPoisoned {
 				return true, "good", "镇长在最后三人时达成胜利条件"

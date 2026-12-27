@@ -199,9 +199,9 @@ func expSeatLabel(state State, uid string) string {
 	return fmt.Sprintf("%d号", p.SeatNumber)
 }
 
-// resolveNightExp settles Preacher, Widow, Mezepheles conversion, and Farmer night-death conversion.
-// Runs AFTER TB/BMR/SnV demon kills so Farmer detects deaths that happened tonight.
-func resolveNightExp(state State, cmd types.CommandEnvelope, preNightAlive map[string]bool) []types.Event {
+// resolveNightExpPre runs BEFORE TB/BMR/SnV resolution so Preacher-disabled Minions and
+// Widow permanent poison take effect BEFORE other roles resolve on the same night!
+func resolveNightExpPre(state State, cmd types.CommandEnvelope) []types.Event {
 	if !hasExperimentalRoles(state) {
 		return nil
 	}
@@ -248,6 +248,19 @@ func resolveNightExp(state State, cmd types.CommandEnvelope, preNightAlive map[s
 			}))
 		}
 	}
+
+	events = append(events, emitExpPatchEvent(cmd, ex))
+	return events
+}
+
+// resolveNightExpPost runs AFTER TB/BMR/SnV demon kills so Mezepheles conversion and
+// Farmer night-death replacement accurately see who died tonight.
+func resolveNightExpPost(state State, cmd types.CommandEnvelope, preNightAlive map[string]bool) []types.Event {
+	if !hasExperimentalRoles(state) {
+		return nil
+	}
+	ex := ensureExpState(&state).Copy()
+	var events []types.Event
 
 	// 3. Mezepheles: convert first good player who spoke the secret word in daytime public chat
 	if ex.MezephelesPendingID != "" && ex.MezephelesConvertedID == "" {
@@ -378,18 +391,16 @@ func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Even
 				}
 			}
 		}
-		if ex.MezephelesConvertedID != "" {
-			// Check if converted just tonight (alignment.changed happened in resolveNightExp)
+		if ex.MezephelesConvertedID != "" && !ex.MezephelesConvertedNotified {
 			if p, ok := state.Players[ex.MezephelesConvertedID]; ok && p.Team == "evil" {
-				// Deliver only once by checking a marker in MezephelesWordSent? Use a one-time check via NightInfo
-				if p.NightInfo["mez_notified"] != "true" {
-					events = append(events, newEvent(cmd, "night.info", map[string]string{
-						"user_id":   ex.MezephelesConvertedID,
-						"role_id":   p.Role,
-						"info_type": "mezepheles_converted",
-						"message":   fmt.Sprintf("你在白天说出了灵言师的密语【%s】，现已转为邪恶阵营！请协助恶魔获胜。", ex.MezephelesWord),
-					}))
-				}
+				events = append(events, newEvent(cmd, "night.info", map[string]string{
+					"user_id":   ex.MezephelesConvertedID,
+					"role_id":   p.Role,
+					"info_type": "mezepheles_converted",
+					"message":   fmt.Sprintf("你在白天说出了灵言师的密语【%s】，现已转为邪恶阵营！请协助恶魔获胜。", ex.MezephelesWord),
+				}))
+				ex.MezephelesConvertedNotified = true
+				stateDirty = true
 			}
 		}
 	}

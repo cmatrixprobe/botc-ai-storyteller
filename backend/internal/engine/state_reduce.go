@@ -584,11 +584,25 @@ func (s *State) reduceNightActionCompleted(event EventPayload) {
 func (s *State) reduceDemonChanged(event EventPayload) {
 	newDemonID := event.Payload["new_demon"]
 	oldDemonID := event.Payload["old_demon"]
+	reason := event.Payload["reason"]
 	s.DemonID = newDemonID
-	if newDemon, ok := s.Players[newDemonID]; ok {
-		newDemon.TrueRole = "imp"
-		newDemon.Role = "imp"
-		s.Players[newDemonID] = newDemon
+
+	// Only overwrite role for Scarlet Woman takeover / Imp starpass (Fang Gu jump, Snake Charmer,
+	// and Pit-Hag emit explicit role.assigned / role.changed events with the exact Demon ID).
+	if reason == "" || reason == "scarletwoman" || reason == "starpass" {
+		inheritedRole := event.Payload["new_role"]
+		if inheritedRole == "" {
+			if oldDemon, ok := s.Players[oldDemonID]; ok && oldDemon.TrueRole != "" {
+				inheritedRole = oldDemon.TrueRole
+			} else {
+				inheritedRole = "imp"
+			}
+		}
+		if newDemon, ok := s.Players[newDemonID]; ok {
+			newDemon.TrueRole = inheritedRole
+			newDemon.Role = inheritedRole
+			s.Players[newDemonID] = newDemon
+		}
 	}
 	for i, mid := range s.MinionIDs {
 		if mid == newDemonID {
@@ -596,7 +610,9 @@ func (s *State) reduceDemonChanged(event EventPayload) {
 			break
 		}
 	}
-	s.MinionIDs = append(s.MinionIDs, oldDemonID)
+	if oldDemonID != "" && oldDemonID != newDemonID {
+		s.MinionIDs = append(s.MinionIDs, oldDemonID)
+	}
 }
 
 func (s *State) reduceAIDecision(event EventPayload) {

@@ -111,6 +111,14 @@ func isSnVMalfunctioning(state State, userID string) bool {
 	if p.TrueRole != "nodashii" && noDashiiPoisonedSet(state)[userID] {
 		return true
 	}
+	if state.Exp != nil {
+		if state.Exp.PreachedMinions[userID] {
+			return true
+		}
+		if state.Exp.WidowPoisonedID == userID && isWidowAliveAndActive(state) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -652,7 +660,8 @@ func resolveNightSnV(state State, cmd types.CommandEnvelope, judge game.Storytel
 						break
 					}
 				}
-				if newRole != nil && !inPlay {
+				// Official Jinx: Pit-Hag cannot create a Marionette
+				if newRole != nil && !inPlay && newRole.ID != "marionette" {
 					tp := state.Players[targetID]
 					tp.TrueRole = newRole.ID
 					tp.Role = newRole.ID
@@ -681,13 +690,39 @@ func resolveNightSnV(state State, cmd types.CommandEnvelope, judge game.Storytel
 		}
 	}
 
-	// 6. SnV Demon Kill (nights 2+, skipped if Pit-Hag just created a new Demon)
-	if !isFirstNight && !pithagCreatedDemon {
+	// 6. SnV Demon Kill (nights 2+, skipped if Pit-Hag just created a new Demon or Exorcist blocked the Demon!)
+	exorcisedTonight := state.BMR != nil && state.BMR.ExorcisedDemonTonight
+	if !isFirstNight && !pithagCreatedDemon && !exorcisedTonight {
 		if demon, ok := state.Players[state.DemonID]; ok && demon.Alive {
 			state.SnV = snv
 			if demonAct, acted := actionByRole[demon.TrueRole]; acted && len(demonAct.TargetIDs) > 0 && !isSnVMalfunctioning(state, state.DemonID) {
 				tid := demonAct.TargetIDs[0]
 				if target, exists := state.Players[tid]; exists && target.Alive {
+					// Cross-edition protection checks: Monk/Innkeeper protection, Soldier immunity, BMR TeaLady/Sailor/Fool
+					if target.IsProtected || (target.TrueRole == "soldier" && !target.IsPoisoned && !isSnVMalfunctioning(state, tid)) {
+						tid = ""
+					} else if state.BMR != nil {
+						if blocked, _ := isProtectedFromDeathBMR(state, tid, state.BMR, false); blocked {
+							tid = ""
+						}
+					}
+					// Cross-edition Mayor bounce (e.g. Broken Circles: Mayor attacked by Vortox/Vigormortis)
+					if tid != "" && target.TrueRole == "mayor" && !target.IsPoisoned && !isSnVMalfunctioning(state, tid) {
+						bounceTarget, bounced, _ := decideMayorBounceTarget(tid, state.DemonID, "", "", "", state, judge)
+						if bounced && bounceTarget != "" {
+							if bp, bok := state.Players[bounceTarget]; bok && bp.Alive {
+								bp.Alive = false
+								state.Players[bounceTarget] = bp
+								events = append(events, newEvent(cmd, "player.died", map[string]string{
+									"user_id": bounceTarget,
+									"cause":   "demon_mayor_bounce",
+								}))
+								tid = ""
+							}
+						}
+					}
+				}
+				if target, exists := state.Players[tid]; tid != "" && exists && target.Alive {
 					targetRole := game.GetRoleByID(target.TrueRole)
 
 					// Fang Gu jump: 1st Outsider Fang Gu kills becomes evil Fang Gu and old Fang Gu dies instead!

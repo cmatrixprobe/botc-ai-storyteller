@@ -99,25 +99,32 @@ func resolveNightAuto(state State, cmd types.CommandEnvelope, judge game.Storyte
 	working := state.Copy()
 	var all []types.Event
 
+	// Pre-resolution experimental pass: Preacher disable & Widow permanent poison apply BEFORE TB/BMR/SnV!
+	if hasExperimentalRoles(working) {
+		evs := resolveNightExpPre(working, cmd)
+		all = append(all, evs...)
+		applyEventsToState(&working, evs)
+	}
 	if hasTB {
 		evs := resolveNightWithJudge(working, cmd, judge)
 		all = append(all, evs...)
-		applyResolveEffects(&working, evs)
+		applyEventsToState(&working, evs)
 	}
 	if hasBMR {
 		evs := resolveNightBMR(working, cmd, judge)
 		all = append(all, evs...)
-		applyResolveEffects(&working, evs)
+		applyEventsToState(&working, evs)
 	}
 	if hasSnV {
 		evs := resolveNightSnV(working, cmd, judge)
 		all = append(all, evs...)
-		applyResolveEffects(&working, evs)
+		applyEventsToState(&working, evs)
 	}
+	// Post-resolution experimental pass: Mezepheles conversion & Farmer death-replacement after demon kills!
 	if hasExperimentalRoles(working) {
-		evs := resolveNightExp(working, cmd, preNightAlive)
+		evs := resolveNightExpPost(working, cmd, preNightAlive)
 		all = append(all, evs...)
-		applyResolveEffects(&working, evs)
+		applyEventsToState(&working, evs)
 	}
 	return all
 }

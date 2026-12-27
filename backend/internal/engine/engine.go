@@ -1641,12 +1641,25 @@ func checkWinCondition(state State, cmd types.CommandEnvelope) []types.Event {
 	// Check if demon died but game continues (Scarlet Woman case)
 	if demon, ok := stateCopy.Players[stateCopy.DemonID]; ok && !demon.Alive {
 		for uid, p := range stateCopy.Players {
-			if p.TrueRole == "scarletwoman" && p.Alive {
+			preached := stateCopy.Exp != nil && stateCopy.Exp.PreachedMinions[uid]
+			if p.TrueRole == "scarletwoman" && p.Alive && !p.IsPoisoned && !preached {
 				if stateCopy.GetAliveCount() >= 5 {
+					inherited := demon.TrueRole
+					if inherited == "" {
+						inherited = "imp"
+					}
 					return []types.Event{
 						newEvent(cmd, "demon.changed", map[string]string{
 							"old_demon": stateCopy.DemonID,
 							"new_demon": uid,
+							"new_role":  inherited,
+							"reason":    "scarletwoman",
+						}),
+						newEvent(cmd, "role.changed", map[string]string{
+							"user_id":   uid,
+							"role":      inherited,
+							"true_role": inherited,
+							"team":      "evil",
 							"reason":    "scarletwoman",
 						}),
 					}

@@ -59,6 +59,14 @@ func isBMRMalfunctioning(state State, userID string) bool {
 			return true
 		}
 	}
+	if state.Exp != nil {
+		if state.Exp.PreachedMinions[userID] {
+			return true
+		}
+		if state.Exp.WidowPoisonedID == userID && isWidowAliveAndActive(state) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -502,6 +510,23 @@ func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.Storytel
 		if blocked, reason := isProtectedFromDeathBMR(state, targetID, bmr, bypassProtection); blocked {
 			slog.Info("bmr.night: kill prevented", "target", targetID, "cause", cause, "by", reason)
 			return
+		}
+		if isDemonKill && !bypassProtection && target.TrueRole == "soldier" && !isBMRMalfunctioning(state, targetID) {
+			slog.Info("bmr.night: kill prevented by soldier", "target", targetID)
+			return
+		}
+		if isDemonKill && !bypassProtection && target.TrueRole == "mayor" && !isBMRMalfunctioning(state, targetID) {
+			if bounceTarget, bounced, _ := decideMayorBounceTarget(targetID, state.DemonID, "", "", "", state, judge); bounced && bounceTarget != "" {
+				if bp, bok := state.Players[bounceTarget]; bok && bp.Alive {
+					bp.Alive = false
+					state.Players[bounceTarget] = bp
+					events = append(events, newEvent(cmd, "player.died", map[string]string{
+						"user_id": bounceTarget,
+						"cause":   "demon_mayor_bounce",
+					}))
+					return
+				}
+			}
 		}
 
 		// Zombuul 1st death -> fake dead
