@@ -1,30 +1,18 @@
-// 角色组合器工厂：创建 AI 或随机角色组合器
+// 角色组合器工厂：创建零延迟智能加权轮换随机组合器
 //
+// [IN]  internal/game（SmartRandomComposer）
 // [OUT] cmd/server（main.go 初始化 Composer）
-// [POS] 组合器创建入口，隔离 subagent/llm 内部依赖
+// [POS] 组合器创建入口：开局选角色采用规则+近期去重加权随机（零延迟、均匀多样），
+//       将 LLM 推理能力集中留给局内动态平衡裁决（StorytellerJudge）。
 package agent
 
 import (
-	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/llm"
-	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/subagent"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 )
 
-// NewComposer creates a game.Composer based on LLM config.
-// If LLM is configured, returns AI composer with random fallback.
-// Otherwise returns a pure random composer.
-func NewComposer(cfg LLMRoutingConfig) game.Composer {
-	random := &game.RandomComposer{}
-
-	if cfg.Default.Model == "" || cfg.Default.APIKey == "" {
-		return random
-	}
-
-	router := llm.NewRouterFromConfig(cfg)
-	aiComposer := subagent.NewAIComposer(router)
-
-	return &game.FallbackComposer{
-		Primary:  aiComposer,
-		Fallback: random,
-	}
+// NewComposer returns a zero-latency SmartRandomComposer for opening role composition.
+// Role selection stays uniformly varied and instant without LLM mode collapse or startup latency,
+// while LLM calls remain focused on subjective Storyteller rulings (StorytellerJudge).
+func NewComposer(_ LLMRoutingConfig) game.Composer {
+	return game.NewSmartRandomComposer()
 }

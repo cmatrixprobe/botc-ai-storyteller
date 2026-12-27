@@ -87,7 +87,7 @@ func (ra *RoomActor) enrichStartGame(ctx context.Context, cmd types.CommandEnvel
 	}
 	cmd.Payload = merged
 
-	ra.logger.Info("AI composed roles",
+	ra.logger.Info("composed roles",
 		zap.String("room_id", ra.RoomID),
 		zap.Int("player_count", playerCount),
 		zap.String("roles", string(rolesJSON)),
