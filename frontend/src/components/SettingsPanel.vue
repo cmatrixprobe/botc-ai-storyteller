@@ -72,6 +72,14 @@
           </button>
         </div>
 
+        <!-- Leave current room back to Home (works even mid-game / stuck zombie room) -->
+        <div class="settings-panel__row" v-if="roomId">
+          <span>当前房间 #{{ roomId }}</span>
+          <button type="button" class="settings-panel__test-btn" @click="leaveCurrentRoom">
+            <font-awesome-icon icon="door-open" /> 返回首页
+          </button>
+        </div>
+
         <!-- Mid-game Reconnect / Invite QR & Link (for friends who accidentally closed WeChat tab!) -->
         <div class="settings-panel__invite" v-if="roomId">
           <div class="settings-panel__invite-head">
@@ -219,6 +227,10 @@ export default {
     openFeedback() {
       this.$emit("close");
       this.$store.commit("ui/openModal", { modal: "feedback" });
+    },
+    leaveCurrentRoom() {
+      this.$emit("close");
+      this.$store.dispatch("leaveRoom");
     },
     async onDestroyClick() {
       if (this.destroying) return;

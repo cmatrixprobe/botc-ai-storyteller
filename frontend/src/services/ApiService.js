@@ -26,7 +26,7 @@ const USER_ID_KEY = 'botc_user_id';
 const NICKNAME_KEY = 'botc_nickname';
 const PASSCODE_KEY = 'botc_passcode';
 const ROOM_SESSIONS_KEY = 'botc_room_sessions_v1';
-const SESSION_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 hours
+const SESSION_MAX_AGE_MS = 3 * 60 * 60 * 1000; // 3 hours (prevents stale rooms from earlier sessions resurfacing)
 
 /**
  * Parse a room hash, invite URL, or plain room code into { roomId, inviteToken }.
@@ -247,7 +247,7 @@ class ApiService {
       }
       const st = await resp.json();
       const me = st && st.players && st.players[saved.userId];
-      if (!me) {
+      if (!me || st.phase === 'ended') {
         this.clearRoomSession(saved.roomId);
         return null;
       }
