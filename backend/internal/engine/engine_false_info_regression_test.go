@@ -447,4 +447,24 @@ func TestHumanJoiningFullLobbyReplacesHighestSeatBot(t *testing.T) {
 	if p, ok := st.Players["h3"]; !ok || p.SeatNumber != 5 {
 		t.Fatalf("expected human h3 to take seat 5, got %+v", p)
 	}
+
+	// Reclaiming an offline same-nickname seat in a full lobby keeps exact Seat 1 and transfers OwnerID!
+	st.OwnerID = "h1"
+	evsReclaim, _, err := handleJoin(st, types.CommandEnvelope{
+		CommandID: "j-reclaim", RoomID: st.RoomID, Type: "join", ActorUserID: "h1-new-session",
+		Payload: []byte(`{"name":"lsh","replace_offline_user_id":"h1"}`),
+	})
+	if err != nil {
+		t.Fatalf("expected reclaim of offline seat h1 to succeed, got err: %v", err)
+	}
+	applyEventsToState(&st, evsReclaim)
+	if _, oldExists := st.Players["h1"]; oldExists {
+		t.Fatal("expected old ghost session h1 to be removed")
+	}
+	if p, ok := st.Players["h1-new-session"]; !ok || p.SeatNumber != 1 || p.Name != "lsh" {
+		t.Fatalf("expected h1-new-session to reclaim seat 1 as lsh, got %+v", p)
+	}
+	if st.OwnerID != "h1-new-session" {
+		t.Fatalf("expected OwnerID transferred to h1-new-session, got %q", st.OwnerID)
+	}
 }

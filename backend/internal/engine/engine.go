@@ -141,6 +141,44 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 		return nil, nil, fmt.Errorf("cannot join after game started")
 	}
 
+	var payload map[string]string
+	_ = json.Unmarshal(cmd.Payload, &payload)
+
+	// Reclaim an offline same-nickname human seat atomically in Lobby (e.g. player switched browsers
+	// or refreshed with a new session) — keeps exact seat number and preserves room ownership!
+	replaceOfflineUID := strings.TrimSpace(payload["replace_offline_user_id"])
+	if replaceOfflineUID != "" && replaceOfflineUID != cmd.ActorUserID && !strings.HasPrefix(replaceOfflineUID, "bot-") {
+		if oldP, ok := state.Players[replaceOfflineUID]; ok && !oldP.IsDM {
+			name := strings.TrimSpace(payload["name"])
+			if name == "" || name == "Player" {
+				name = oldP.Name
+			}
+			if name == "" {
+				name = fmt.Sprintf("玩家%d", oldP.SeatNumber)
+			}
+			evs := []types.Event{
+				newEvent(cmd, "player.left", map[string]string{
+					"user_id":     replaceOfflineUID,
+					"seat_number": fmt.Sprintf("%d", oldP.SeatNumber),
+					"reason":      "reclaimed_same_nickname",
+				}),
+				newEvent(cmd, "player.joined", map[string]string{
+					"role":        "player",
+					"name":        name,
+					"seat_number": fmt.Sprintf("%d", oldP.SeatNumber),
+				}),
+			}
+			if state.OwnerID == replaceOfflineUID {
+				evs = append(evs, newEvent(cmd, "owner.changed", map[string]string{
+					"old_owner":      replaceOfflineUID,
+					"new_owner":      cmd.ActorUserID,
+					"new_owner_name": name,
+				}))
+			}
+			return evs, acceptedResult(cmd.CommandID), nil
+		}
+	}
+
 	// Enforce MaxPlayers seat capacity so seated count never exceeds room limit (e.g. 9/7).
 	// If a real human joins a full lobby that contains bots, automatically vacate the highest-seat bot to make room!
 	maxPlayers := state.MaxPlayers
@@ -172,9 +210,6 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 			return nil, nil, fmt.Errorf("房间座位已满（%d/%d），请房主调大人数上限后再加入", seatedCount, maxPlayers)
 		}
 	}
-
-	var payload map[string]string
-	_ = json.Unmarshal(cmd.Payload, &payload)
 
 	// Pick lowest unoccupied seat number so kicking and rejoining never creates duplicate seats.
 	usedSeats := make(map[int]bool, len(state.Players))

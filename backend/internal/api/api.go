@@ -410,7 +410,28 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 		return 0, ""
 	}
 	name := strings.TrimSpace(displayName)
-	payload, _ := json.Marshal(map[string]string{"name": name})
+	joinPayload := map[string]string{"name": name}
+
+	// If a human rejoins a Lobby with a new session/browser using the same real nickname as an
+	// OFFLINE seated human (e.g. Seat 2 "lsh" after switching tabs/devices), reclaim that exact seat
+	// instead of creating a duplicate ghost seat or hitting "room is full"!
+	if name != "" && !strings.EqualFold(name, "Player") && !strings.HasPrefix(name, "玩家") && !strings.HasPrefix(userID, "bot-") {
+		onlineSet := make(map[string]bool)
+		for _, uid := range ra.OnlineUserIDs() {
+			onlineSet[uid] = true
+		}
+		for uid, p := range st.Players {
+			if uid == userID || p.IsDM || strings.HasPrefix(uid, "bot-") {
+				continue
+			}
+			if !onlineSet[uid] && strings.EqualFold(strings.TrimSpace(p.Name), name) {
+				joinPayload["replace_offline_user_id"] = uid
+				break
+			}
+		}
+	}
+
+	payload, _ := json.Marshal(joinPayload)
 	cmdID := uuid.NewString()
 	resp := ra.Dispatch(types.CommandEnvelope{
 		CommandID:      cmdID,
