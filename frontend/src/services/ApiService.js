@@ -216,8 +216,12 @@ class ApiService {
       const st = await resp.json();
       const isMobileDevice = typeof window !== 'undefined' &&
         ((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Mobi|Android|iPhone|iPad|MicroMessenger/i.test(navigator.userAgent || ''));
+      const seatedCount = st && st.players
+        ? Object.values(st.players).filter(p => p && !p.is_dm).length
+        : 0;
+      const lobbyFull = st && st.max_players > 0 && seatedCount >= st.max_players;
       const canRestore = st && st.players && st.players[saved.userId] &&
-        ((st.phase && st.phase !== 'lobby') || isMobileDevice);
+        ((st.phase && st.phase !== 'lobby') || isMobileDevice || lobbyFull);
       if (canRestore) {
         this.adoptSession(saved);
         return true;

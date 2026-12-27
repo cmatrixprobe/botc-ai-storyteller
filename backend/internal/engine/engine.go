@@ -141,19 +141,36 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 		return nil, nil, fmt.Errorf("cannot join after game started")
 	}
 
-	// Enforce MaxPlayers seat capacity so seated count never exceeds room limit (e.g. 9/7)
+	// Enforce MaxPlayers seat capacity so seated count never exceeds room limit (e.g. 9/7).
+	// If a real human joins a full lobby that contains bots, automatically vacate the highest-seat bot to make room!
 	maxPlayers := state.MaxPlayers
 	if maxPlayers <= 0 {
 		maxPlayers = 15
 	}
 	seatedCount := 0
-	for _, p := range state.Players {
+	evictBotID := ""
+	evictBotSeat := -1
+	for uid, p := range state.Players {
 		if !p.IsDM {
 			seatedCount++
+			if strings.HasPrefix(uid, "bot-") && p.SeatNumber > evictBotSeat {
+				evictBotID = uid
+				evictBotSeat = p.SeatNumber
+			}
 		}
 	}
+	var preEvents []types.Event
+	isJoiningBot := strings.HasPrefix(cmd.ActorUserID, "bot-")
 	if seatedCount >= maxPlayers {
-		return nil, nil, fmt.Errorf("房间座位已满（%d/%d），请房主调大人数上限后再加入", seatedCount, maxPlayers)
+		if !isJoiningBot && evictBotID != "" {
+			preEvents = append(preEvents, newEvent(cmd, "player.left", map[string]string{
+				"user_id":     evictBotID,
+				"seat_number": fmt.Sprintf("%d", evictBotSeat),
+				"reason":      "replaced_by_human",
+			}))
+		} else {
+			return nil, nil, fmt.Errorf("房间座位已满（%d/%d），请房主调大人数上限后再加入", seatedCount, maxPlayers)
+		}
 	}
 
 	var payload map[string]string
@@ -161,7 +178,10 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 
 	// Pick lowest unoccupied seat number so kicking and rejoining never creates duplicate seats.
 	usedSeats := make(map[int]bool, len(state.Players))
-	for _, p := range state.Players {
+	for uid, p := range state.Players {
+		if uid == evictBotID {
+			continue
+		}
 		if p.SeatNumber > 0 {
 			usedSeats[p.SeatNumber] = true
 		}
@@ -182,7 +202,7 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 		"seat_number": fmt.Sprintf("%d", seatNum),
 	}
 
-	return []types.Event{newEvent(cmd, "player.joined", eventPayload)}, acceptedResult(cmd.CommandID), nil
+	return append(preEvents, newEvent(cmd, "player.joined", eventPayload)), acceptedResult(cmd.CommandID), nil
 }
 
 func handleSetName(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {

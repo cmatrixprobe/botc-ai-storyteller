@@ -415,3 +415,36 @@ func TestMidGameFortuneTellerAssignsPermanentRedHerring(t *testing.T) {
 		t.Fatalf("expected existing RedHerringID to stay immutable, got %q evs=%+v", st3.RedHerringID, evs3)
 	}
 }
+
+func TestHumanJoiningFullLobbyReplacesHighestSeatBot(t *testing.T) {
+	st := NewState("r-full-bot")
+	st.Phase = PhaseLobby
+	st.MaxPlayers = 5
+	st.Players["h1"] = Player{UserID: "h1", Name: "lsh", SeatNumber: 1}
+	st.Players["h2"] = Player{UserID: "h2", Name: "Cmatrix", SeatNumber: 2}
+	st.Players["bot-1"] = Player{UserID: "bot-1", Name: "Alice", SeatNumber: 3}
+	st.Players["bot-2"] = Player{UserID: "bot-2", Name: "Bob", SeatNumber: 4}
+	st.Players["bot-3"] = Player{UserID: "bot-3", Name: "Charlie", SeatNumber: 5}
+
+	// Another bot joining a full lobby must still be rejected
+	if _, _, err := handleJoin(st, types.CommandEnvelope{
+		CommandID: "j-bot", RoomID: st.RoomID, Type: "join", ActorUserID: "bot-4", Payload: []byte(`{"name":"ExtraBot"}`),
+	}); err == nil {
+		t.Fatal("expected bot joining a full 5/5 lobby to be rejected")
+	}
+
+	// A real human joining a full 5/5 lobby with bots must evict highest-seat bot (bot-3, seat 5) and take seat 5!
+	evs, _, err := handleJoin(st, types.CommandEnvelope{
+		CommandID: "j-human", RoomID: st.RoomID, Type: "join", ActorUserID: "h3", Payload: []byte(`{"name":"DD"}`),
+	})
+	if err != nil {
+		t.Fatalf("expected human to replace bot in full lobby, got err: %v", err)
+	}
+	applyEventsToState(&st, evs)
+	if _, botStillThere := st.Players["bot-3"]; botStillThere {
+		t.Fatal("expected bot-3 (seat 5) to be evicted for human player")
+	}
+	if p, ok := st.Players["h3"]; !ok || p.SeatNumber != 5 {
+		t.Fatalf("expected human h3 to take seat 5, got %+v", p)
+	}
+}
