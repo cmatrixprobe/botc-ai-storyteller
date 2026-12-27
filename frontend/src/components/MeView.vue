@@ -5,7 +5,7 @@
   <div class="me-view">
     <!-- Privacy veil toggle bar (prevents shoulder-surfing during in-person/LAN games) -->
     <div class="me-view__privacy-bar" v-if="hasMyRole">
-      <span class="me-view__privacy-hint">{{ identityHidden ? '底牌已遮盖（防偷窥）' : '我的身份底牌' }}</span>
+      <span class="me-view__privacy-hint">{{ identityHidden ? '底牌已遮盖' : '我的身份底牌' }}</span>
       <button
         type="button"
         class="me-view__privacy-btn"
@@ -381,18 +381,25 @@ export default {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+    flex-wrap: nowrap;
     margin-bottom: 8px;
   }
 
   &__privacy-hint {
-    font-size: 0.72rem;
-    opacity: 0.55;
-    letter-spacing: 0.06em;
+    font-size: 0.74rem;
+    opacity: 0.6;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
 
   &__privacy-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
     padding: 4px 10px;
     border-radius: 999px;
@@ -400,6 +407,9 @@ export default {
     background: rgba(255, 255, 255, 0.06);
     color: rgba(255, 255, 255, 0.85);
     font-size: 0.72rem;
+    line-height: 1.25;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
 
     &.active {

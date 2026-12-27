@@ -54,16 +54,6 @@
             @change="toggle('animationsEnabled')"
           />
         </label>
-        <label class="settings-panel__row">
-          <span>{{ $t('settings.language') }}</span>
-          <select
-            :value="settings.locale"
-            @change="setLocale($event.target.value)"
-          >
-            <option value="zh">中文</option>
-            <option value="en">English</option>
-          </select>
-        </label>
 
         <!-- Android App Native Settings & Update Check (only visible inside BotcAndroidApp) -->
         <div class="settings-panel__row" v-if="hasAndroidBridge">
@@ -216,10 +206,6 @@ export default {
       soundService.setTtsEnabled(true);
       soundService.speak("天黑请闭眼，欢迎来到血染钟楼", { fromUserGesture: true });
     },
-    setLocale(locale) {
-      this.$store.commit("ui/updateSetting", { key: "locale", value: locale });
-      this.$i18n.locale = locale;
-    },
     openAndroidServerSettings() {
       if (window.BotcAndroid && window.BotcAndroid.openServerSettings) {
         window.BotcAndroid.openServerSettings();
@@ -312,13 +298,26 @@ export default {
   }
 
   &__test-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 30px;
+    min-width: 64px;
+    padding: 0 10px;
     background: rgba(255, 255, 255, 0.1);
     border: 1px solid rgba(255, 255, 255, 0.24);
     border-radius: 6px;
     color: #fff;
-    font-size: 0.72rem;
-    padding: 4px 8px;
+    font-size: 0.78rem;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
+
+    &:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
   }
 
   &__body {
@@ -418,19 +417,55 @@ export default {
     }
 
     input[type="checkbox"] {
-      width: 18px;
-      height: 18px;
+      -webkit-appearance: none;
+      appearance: none;
+      position: relative;
+      width: 40px;
+      height: 22px;
+      margin: 0;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      flex-shrink: 0;
       cursor: pointer;
+      transition: background 180ms ease, border-color 180ms ease;
+
+      &::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #fff;
+        transition: transform 180ms ease;
+      }
+
+      &:checked {
+        background: #2f88ff;
+        border-color: #5ea3ff;
+
+        &::after {
+          transform: translateX(18px);
+        }
+      }
     }
 
     select {
+      height: 30px;
       background: rgba(255, 255, 255, 0.1);
       color: white;
-      border: 1px solid rgba(255, 255, 255, 0.2);
-      border-radius: 4px;
-      padding: 4px 8px;
-      font-size: 0.85rem;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      border-radius: 6px;
+      padding: 0 8px;
+      font-size: 0.78rem;
       cursor: pointer;
+
+      option {
+        background: #1b1824;
+        color: #fff;
+      }
     }
   }
 }

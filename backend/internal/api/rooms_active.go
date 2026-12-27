@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
@@ -26,18 +27,36 @@ func WithTurnConfig(cfg TurnConfig) ServerOption {
 
 // ActiveRoomInfo summarizes a live lobby or in-progress room for the HomeScreen room browser.
 type ActiveRoomInfo struct {
-	RoomID      string `json:"room_id"`
-	Edition     string `json:"edition"`
-	Phase       string `json:"phase"`
-	DayCount    int    `json:"day_count"`
-	PlayerCount int    `json:"player_count"`
-	OnlineCount int    `json:"online_count"`
-	MaxPlayers  int    `json:"max_players"`
-	HasHumanDM  bool   `json:"has_human_dm"`
-	DMName      string `json:"dm_name,omitempty"`
-	CanSpectate bool   `json:"can_spectate"`
-	CreatedAt   int64  `json:"created_at"`
-	InviteToken string `json:"invite_token,omitempty"`
+	RoomID        string `json:"room_id"`
+	Edition       string `json:"edition"`
+	Phase         string `json:"phase"`
+	DayCount      int    `json:"day_count"`
+	PlayerCount   int    `json:"player_count"`
+	OnlineCount   int    `json:"online_count"`
+	MaxPlayers    int    `json:"max_players"`
+	HasHumanDM    bool   `json:"has_human_dm"`
+	DMName        string `json:"dm_name,omitempty"`
+	CanSpectate   bool   `json:"can_spectate"`
+	IsParticipant bool   `json:"is_participant,omitempty"`
+	MySeat        int    `json:"my_seat,omitempty"`
+	CreatedAt     int64  `json:"created_at"`
+	InviteToken   string `json:"invite_token,omitempty"`
+}
+
+func (s *Server) extractOptionalUserID(r *http.Request) string {
+	authHeader := r.Header.Get("Authorization")
+	if !strings.HasPrefix(authHeader, "Bearer ") || s.jwt == nil {
+		return ""
+	}
+	tokenStr := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if tokenStr == "" {
+		return ""
+	}
+	claims, err := s.jwt.Parse(tokenStr)
+	if err != nil || claims == nil {
+		return ""
+	}
+	return claims.UserID
 }
 
 func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +64,8 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "访问口令错误或未填写", http.StatusForbidden)
 		return
 	}
+
+	viewerUserID := s.extractOptionalUserID(r)
 
 	rooms, err := s.store.ListRooms(r.Context())
 	if err != nil {
@@ -77,30 +98,45 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Skip ended rooms, abandoned ghost rooms with 0 live connections (>30s old), or rooms older than 24h
-		if st.Phase == engine.PhaseEnded {
+		// Skip ended rooms or rooms older than 24h
+		if st.Phase == engine.PhaseEnded || now.Sub(rm.CreatedAt) > 24*time.Hour {
 			continue
 		}
 		onlineCount := 0
 		if s.roomMgr != nil {
 			onlineCount = s.roomMgr.OnlineCount(rm.ID)
 		}
-		if onlineCount == 0 && now.Sub(rm.CreatedAt) > 30*time.Second {
-			continue
+		phase := string(st.Phase)
+		if phase == "" {
+			phase = string(engine.PhaseLobby)
+		}
+		age := now.Sub(rm.CreatedAt)
+		// Keep in-progress games visible for up to 4h even if onlineCount momentarily hits 0
+		// (e.g. server restart / everyone switching apps); keep empty lobbies visible for 10m.
+		if onlineCount == 0 {
+			if phase == string(engine.PhaseLobby) && age > 10*time.Minute {
+				continue
+			}
+			if phase != string(engine.PhaseLobby) && age > 4*time.Hour {
+				continue
+			}
 		}
 		seated := 0
 		hasHumanDM := false
 		dmName := ""
-		for _, p := range st.Players {
+		isParticipant := false
+		mySeat := 0
+		for uid, p := range st.Players {
 			if p.IsDM {
 				hasHumanDM = true
 				dmName = p.Name
 			} else {
 				seated++
 			}
-		}
-		if now.Sub(rm.CreatedAt) > 24*time.Hour {
-			continue
+			if viewerUserID != "" && uid == viewerUserID {
+				isParticipant = true
+				mySeat = p.SeatNumber
+			}
 		}
 
 		ed := st.Edition
@@ -111,24 +147,22 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 		if maxP <= 0 {
 			maxP = 7
 		}
-		phase := string(st.Phase)
-		if phase == "" {
-			phase = string(engine.PhaseLobby)
-		}
 
 		active = append(active, ActiveRoomInfo{
-			RoomID:      rm.ID,
-			Edition:     ed,
-			Phase:       phase,
-			DayCount:    st.DayCount,
-			PlayerCount: seated,
-			OnlineCount: onlineCount,
-			MaxPlayers:  maxP,
-			HasHumanDM:  hasHumanDM,
-			DMName:      dmName,
-			CanSpectate: phase != string(engine.PhaseLobby),
-			CreatedAt:   rm.CreatedAt.UnixMilli(),
-			InviteToken: s.inviteTokenForRoom(rm.ID),
+			RoomID:        rm.ID,
+			Edition:       ed,
+			Phase:         phase,
+			DayCount:      st.DayCount,
+			PlayerCount:   seated,
+			OnlineCount:   onlineCount,
+			MaxPlayers:    maxP,
+			HasHumanDM:    hasHumanDM,
+			DMName:        dmName,
+			CanSpectate:   phase != string(engine.PhaseLobby) && !isParticipant,
+			IsParticipant: isParticipant,
+			MySeat:        mySeat,
+			CreatedAt:     rm.CreatedAt.UnixMilli(),
+			InviteToken:   s.inviteTokenForRoom(rm.ID),
 		})
 	}
 

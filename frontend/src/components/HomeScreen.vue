@@ -110,12 +110,12 @@
           </div>
           <button
             class="home-screen__room-go"
-            :class="{ 'is-spectate': rm.can_spectate }"
+            :class="{ 'is-rejoin': isMyActiveRoom(rm), 'is-spectate': !isMyActiveRoom(rm) && rm.can_spectate }"
             :disabled="loading"
-            @click="joinRoom({ roomId: rm.room_id, inviteToken: rm.invite_token || '' })"
+            @click="enterActiveRoom(rm)"
           >
-            <font-awesome-icon :icon="rm.can_spectate ? 'eye' : 'door-open'" />
-            {{ rm.can_spectate ? '观战' : '加入' }}
+            <font-awesome-icon :icon="isMyActiveRoom(rm) ? 'redo' : (rm.can_spectate ? 'eye' : 'door-open')" />
+            {{ isMyActiveRoom(rm) ? '回到房间' : (rm.can_spectate ? '观战' : '加入') }}
           </button>
         </div>
       </div>
@@ -188,6 +188,8 @@ export default {
       isStandaloneApp: !!standalone,
       statsData: null,
       activeRooms: [],
+      activeRoomsTimer: null,
+      onVisibilityRefresh: null,
       passcodeTimer: null,
       loading: false,
       error: ""
@@ -220,12 +222,29 @@ export default {
     }
     const status = await apiService.getAccessStatus();
     this.passcodeRequired = !!(status && status.passcode_required);
+    this.recoverableRoom = await apiService.checkSavedRoomRecoverable();
     this.loadStatsPreview();
     this.loadActiveRooms();
-    this.recoverableRoom = await apiService.checkSavedRoomRecoverable();
+    this.activeRoomsTimer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        this.loadActiveRooms();
+      }
+    }, 8000);
+    this.onVisibilityRefresh = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        this.loadActiveRooms();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibilityRefresh);
+    }
   },
   beforeDestroy() {
     clearTimeout(this.passcodeTimer);
+    clearInterval(this.activeRoomsTimer);
+    if (this.onVisibilityRefresh && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibilityRefresh);
+    }
   },
   methods: {
     async loadStatsPreview() {
@@ -267,6 +286,29 @@ export default {
       if (rm.phase === "first_night") return "首夜进行中";
       if (rm.phase === "night") return "夜晚进行中";
       return `第${rm.day_count || 1}天进行中`;
+    },
+    isMyActiveRoom(rm) {
+      if (!rm || !rm.room_id) return false;
+      if (rm.is_participant) return true;
+      if (this.recoverableRoom && this.recoverableRoom.roomId === rm.room_id) return true;
+      return !!apiService.getSavedRoomSession(rm.room_id);
+    },
+    async enterActiveRoom(rm) {
+      if (!rm || !rm.room_id || this.loading) return;
+      const saved = apiService.getSavedRoomSession(rm.room_id);
+      if (saved && saved.token && saved.userId) {
+        this.loading = true;
+        this.error = "";
+        try {
+          await this.$store.dispatch("rejoinSavedRoom", saved);
+          return;
+        } catch (_e) {
+          apiService.clearRoomSession(rm.room_id);
+        } finally {
+          this.loading = false;
+        }
+      }
+      await this.joinRoom({ roomId: rm.room_id, inviteToken: rm.invite_token || "" });
     },
     onPasscodeInput() {
       apiService.setPasscode(this.passcode);
@@ -517,6 +559,12 @@ export default {
     font-size: 0.72rem;
     cursor: pointer;
     white-space: nowrap;
+
+    &.is-rejoin {
+      border-color: $demon;
+      background: rgba($demon, 0.28);
+      color: #ffd0d0;
+    }
 
     &.is-spectate {
       border-color: $fabled;
