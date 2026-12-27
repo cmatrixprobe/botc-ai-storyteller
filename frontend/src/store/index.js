@@ -225,13 +225,22 @@ export default new Vuex.Store({
     /**
      * Create a new game room via REST API (with JWT auth).
      */
-    async createRoom({ commit, dispatch }) {
+    async createRoom({ commit, dispatch, state, getters }) {
       await dispatch('ensureAuth');
       const data = await apiService.createRoom();
       apiService.saveRoomSession(data.room_id);
       commit('setInviteToken', data.invite_token || '');
       commit('setIsRoomOwner', true);
       commit('ui/setScreen', 'lobby');
+      // The WS subscribe handler only replays events after last_seq and never sends a
+      // full state snapshot, so without an authoritative fetch the UI keeps the previous
+      // game's players/phase until a manual page refresh. Mirror joinRoom here.
+      try {
+        const initialState = await apiService.getRoomState(data.room_id);
+        syncRoomState(initialState, { state, getters, commit });
+      } catch (_e) {
+        commit('ui/setScreen', 'lobby');
+      }
       commit('setRoomId', data.room_id);
       dispatch('refreshAssistantAvailability');
       return data;
