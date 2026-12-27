@@ -38,23 +38,15 @@
         />
       </div>
 
-      <div v-if="recoverableRoom" class="home-screen__rejoin-row">
-        <button
-          class="button demon home-screen__btn home-screen__rejoin-btn"
-          @click="rejoinSavedRoom"
-          :class="{ disabled: loading }"
-        >
-          <font-awesome-icon icon="redo" />
-          {{ recoverableLabel }}
-        </button>
-        <button
-          type="button"
-          class="home-screen__rejoin-dismiss"
-          @click="dismissRecoverableRoom"
-          title="忽略此房间记录"
-          aria-label="忽略此房间记录"
-        >×</button>
-      </div>
+      <button
+        v-if="showTopRecoverable"
+        class="button demon home-screen__btn"
+        @click="rejoinSavedRoom"
+        :class="{ disabled: loading }"
+      >
+        <font-awesome-icon icon="redo" />
+        {{ recoverableLabel }}
+      </button>
 
       <button
         v-if="pendingHashRoom"
@@ -204,6 +196,11 @@ export default {
     };
   },
   computed: {
+    showTopRecoverable() {
+      if (!this.recoverableRoom) return false;
+      const rid = this.recoverableRoom.roomId;
+      return !this.activeRooms.some(rm => rm && rm.room_id === rid);
+    },
     recoverableLabel() {
       if (!this.recoverableRoom) return "";
       const r = this.recoverableRoom;
@@ -344,11 +341,6 @@ export default {
         this.loading = false;
       }
     },
-    async dismissRecoverableRoom() {
-      if (!this.recoverableRoom) return;
-      apiService.clearRoomSession(this.recoverableRoom.roomId);
-      this.recoverableRoom = await apiService.checkSavedRoomRecoverable();
-    },
     async rejoinSavedRoom() {
       if (this.loading || !this.recoverableRoom) return;
       this.loading = true;
@@ -478,35 +470,6 @@ export default {
     svg {
       font-size: 0.85rem;
       flex-shrink: 0;
-    }
-  }
-
-  &__rejoin-row {
-    display: flex;
-    align-items: stretch;
-    gap: 6px;
-    width: 100%;
-  }
-
-  &__rejoin-btn {
-    flex: 1;
-    min-width: 0;
-  }
-
-  &__rejoin-dismiss {
-    width: 38px;
-    flex-shrink: 0;
-    border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    background: rgba(20, 20, 30, 0.85);
-    color: rgba(255, 255, 255, 0.72);
-    font-size: 1.15rem;
-    line-height: 1;
-    cursor: pointer;
-
-    &:hover {
-      color: #fff;
-      border-color: rgba(255, 255, 255, 0.45);
     }
   }
 
