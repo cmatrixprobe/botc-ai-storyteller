@@ -31,10 +31,19 @@ func resolveNomination(state State, cmd types.CommandEnvelope) (string, []types.
 	nom := state.Nomination
 
 	yesVotes := 0
-	for _, v := range nom.Votes {
-		if v {
-			yesVotes++
+	for uid, v := range nom.Votes {
+		if !v {
+			continue
 		}
+		// Official BotC Butler rule: if an alive, sober & healthy Butler voted YES before their Master's turn,
+		// only count Butler's vote if Master also voted YES in this nomination!
+		if p, ok := state.Players[uid]; ok && p.Alive && hasEffectiveAbility(state, uid, "butler") &&
+			p.ButlerMaster != "" && !isPlayerMalfunctioning(state, uid) {
+			if !nom.Votes[p.ButlerMaster] {
+				continue
+			}
+		}
+		yesVotes++
 	}
 
 	aliveCount := state.GetAliveCount()

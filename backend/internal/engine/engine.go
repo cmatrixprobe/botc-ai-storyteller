@@ -1030,30 +1030,41 @@ func handleVote(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 		return nil, nil, err
 	}
 
-	// Butler check: butler may only vote yes if their master voted yes
-	if voter.TrueRole == "butler" && voter.ButlerMaster != "" {
-		masterVote, masterVoted := state.Nomination.Votes[voter.ButlerMaster]
-		if !masterVoted {
-			// Master hasn't voted yet — butler can only vote no
-			var p map[string]string
-			_ = json.Unmarshal(cmd.Payload, &p)
-			if p["vote"] == "yes" {
-				return nil, nil, fmt.Errorf("butler cannot vote yes until master votes yes")
-			}
-		} else if !masterVote {
-			var p map[string]string
-			_ = json.Unmarshal(cmd.Payload, &p)
-			if p["vote"] == "yes" {
-				return nil, nil, fmt.Errorf("butler cannot vote yes unless master votes yes")
-			}
-		}
-	}
-
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
 	vote := payload["vote"]
 	if vote != "yes" && vote != "no" {
 		return nil, nil, fmt.Errorf("vote must be yes or no")
+	}
+
+	// Butler check (official BotC rules adapted for clockwise sequential voting):
+	// - Dead or poisoned/drunk Butler has NO restriction.
+	// - If Master already voted NO (or has no vote left in this nomination), block YES with clear Chinese error.
+	// - If Master sits AFTER Butler in VoteOrder (has not voted yet), ALLOW Butler to cast YES;
+	//   resolveNomination will exclude Butler's YES vote if Master ultimately does not vote YES!
+	if vote == "yes" && voter.Alive && hasEffectiveAbility(state, cmd.ActorUserID, "butler") &&
+		voter.ButlerMaster != "" && !isPlayerMalfunctioning(state, cmd.ActorUserID) {
+		masterVote, masterVoted := state.Nomination.Votes[voter.ButlerMaster]
+		if masterVoted {
+			if !masterVote {
+				return nil, nil, fmt.Errorf("你是管家，你的主人本轮未投赞成票，无法投赞成票")
+			}
+		} else {
+			masterCanVoteLater := false
+			if len(state.Nomination.VoteOrder) > 0 {
+				for i := state.Nomination.CurrentVoterIdx + 1; i < len(state.Nomination.VoteOrder); i++ {
+					if state.Nomination.VoteOrder[i] == voter.ButlerMaster {
+						masterCanVoteLater = true
+						break
+					}
+				}
+			} else if mp, ok := state.Players[voter.ButlerMaster]; ok && (mp.Alive || mp.HasGhostVote) {
+				masterCanVoteLater = true
+			}
+			if !masterCanVoteLater {
+				return nil, nil, fmt.Errorf("你是管家，你的主人本轮已无投票权，无法投赞成票")
+			}
+		}
 	}
 
 	events := []types.Event{newEvent(cmd, "vote.cast", map[string]string{

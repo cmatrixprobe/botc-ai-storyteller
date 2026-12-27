@@ -934,3 +934,81 @@ func TestRegression_UnseatedPlayerCanClaimEmptySeat(t *testing.T) {
 		t.Fatalf("expected u2 re-seated at 6, got %+v", st.Players["u2"])
 	}
 }
+
+func TestRegression_ButlerSequentialVotingAndDeadOrPoisonedButler(t *testing.T) {
+	mk := func() State {
+		st := NewState("reg-butler-seq")
+		st.Edition = "tb"
+		st.Phase = PhaseDay
+		st.SubPhase = SubPhaseVoting
+		st.DayCount = 1
+		st.Players["b"] = Player{UserID: "b", SeatNumber: 1, Role: "butler", TrueRole: "butler", Team: "good", Alive: true, ButlerMaster: "m"}
+		st.Players["m"] = Player{UserID: "m", SeatNumber: 2, Role: "chef", TrueRole: "chef", Team: "good", Alive: true}
+		st.Players["d"] = Player{UserID: "d", SeatNumber: 3, Role: "imp", TrueRole: "imp", Team: "evil", Alive: true}
+		st.SeatOrder = []string{"b", "m", "d"}
+		st.DemonID = "d"
+		st.Nomination = &Nomination{
+			Nominator:       "m",
+			Nominee:         "d",
+			NominatorSeat:   2,
+			NomineeSeat:     3,
+			Votes:           map[string]bool{},
+			VoteOrder:       []string{"b", "m", "d"}, // Butler votes BEFORE Master!
+			CurrentVoterIdx: 0,
+			Threshold:       2,
+		}
+		return st
+	}
+
+	// 1. Butler before Master: Butler votes YES, then Master votes YES -> both count (2 votes -> on_the_block)!
+	st1 := mk()
+	e1, _, err := HandleCommand(st1, regCmd(st1.RoomID, "b", "vote", map[string]string{"vote": "yes"}))
+	if err != nil {
+		t.Fatalf("Butler before Master must be allowed to vote YES: %v", err)
+	}
+	applyEventsToState(&st1, e1)
+	e2, _, _ := HandleCommand(st1, regCmd(st1.RoomID, "m", "vote", map[string]string{"vote": "yes"}))
+	applyEventsToState(&st1, e2)
+	e3, _, _ := HandleCommand(st1, regCmd(st1.RoomID, "d", "vote", map[string]string{"vote": "no"}))
+	applyEventsToState(&st1, e3)
+	if st1.OnTheBlock == nil || st1.OnTheBlock.VotesFor != 2 {
+		t.Fatalf("expected 2 YES votes (Butler + Master), got OnTheBlock=%+v", st1.OnTheBlock)
+	}
+
+	// 2. Butler before Master: Butler votes YES, then Master votes NO -> Butler's YES is NOT counted (0 votes)!
+	st2 := mk()
+	e2a, _, _ := HandleCommand(st2, regCmd(st2.RoomID, "b", "vote", map[string]string{"vote": "yes"}))
+	applyEventsToState(&st2, e2a)
+	e2b, _, _ := HandleCommand(st2, regCmd(st2.RoomID, "m", "vote", map[string]string{"vote": "no"}))
+	applyEventsToState(&st2, e2b)
+	e2c, _, _ := HandleCommand(st2, regCmd(st2.RoomID, "d", "vote", map[string]string{"vote": "no"}))
+	applyEventsToState(&st2, e2c)
+	if st2.OnTheBlock != nil || st2.Nomination.Result != "not_on_the_block" {
+		t.Fatalf("expected Butler YES invalidated when Master voted NO, OnTheBlock=%+v result=%s", st2.OnTheBlock, st2.Nomination.Result)
+	}
+
+	// 3. Dead Butler (ghost vote) -> can vote YES even after Master voted NO!
+	st3 := mk()
+	bp := st3.Players["b"]
+	bp.Alive = false
+	bp.HasGhostVote = true
+	st3.Players["b"] = bp
+	st3.Nomination.VoteOrder = []string{"m", "b", "d"}
+	st3.Nomination.Votes["m"] = false
+	st3.Nomination.CurrentVoterIdx = 1
+	if _, _, err := HandleCommand(st3, regCmd(st3.RoomID, "b", "vote", map[string]string{"vote": "yes"})); err != nil {
+		t.Fatalf("dead Butler must be allowed to use ghost vote YES regardless of Master: %v", err)
+	}
+
+	// 4. Poisoned Butler -> can vote YES even after Master voted NO!
+	st4 := mk()
+	bp4 := st4.Players["b"]
+	bp4.IsPoisoned = true
+	st4.Players["b"] = bp4
+	st4.Nomination.VoteOrder = []string{"m", "b", "d"}
+	st4.Nomination.Votes["m"] = false
+	st4.Nomination.CurrentVoterIdx = 1
+	if _, _, err := HandleCommand(st4, regCmd(st4.RoomID, "b", "vote", map[string]string{"vote": "yes"})); err != nil {
+		t.Fatalf("poisoned Butler must have no voting restriction: %v", err)
+	}
+}
