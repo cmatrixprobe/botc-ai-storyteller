@@ -37,17 +37,28 @@ const DEFAULT_WS_URL = USE_SAME_ORIGIN
       : `ws://localhost:${WS_PORT}/ws`);
 const WS_URL = process.env.VUE_APP_WS_URL || DEFAULT_WS_URL;
 
-class WebSocketManager {
+const PING_INTERVAL_MS = 18000;
+const PONG_TIMEOUT_MS = 9000;
+const RESUME_PROBE_TIMEOUT_MS = 4000;
+const INITIAL_RECONNECT_DELAY_MS = 1000;
+const MAX_RECONNECT_DELAY_MS = 30000;
+
+export class WebSocketManager {
   constructor(store) {
     this._store = store;
     this._socket = null;
     this._pingTimer = null;
+    this._pongTimeoutTimer = null;
+    this._pongDeadlineAt = 0;
     this._reconnectTimer = null;
-    this._reconnectDelay = 1000;
-    this._maxReconnectDelay = 30000;
+    this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+    this._maxReconnectDelay = MAX_RECONNECT_DELAY_MS;
     this._lastSeq = 0;
-    this._pingInterval = 25000;
+    this._pingInterval = PING_INTERVAL_MS;
+    this._pongTimeoutMs = PONG_TIMEOUT_MS;
+    this._resumeProbeTimeoutMs = RESUME_PROBE_TIMEOUT_MS;
     this._roomId = null;
+    this._isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     this._pendingRequests = {};
     this._outboundQueue = [];
     this._bindForegroundResume();
@@ -55,47 +66,69 @@ class WebSocketManager {
 
   _bindForegroundResume() {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
-    const onResume = () => {
-      if (document.visibilityState && document.visibilityState !== 'visible') return;
+    const probeOrReconnect = () => {
       if (!this._roomId) return;
-      // iOS PWA / Safari silently freezes WebSockets when backgrounded; immediately resync state & revive socket
       this._fetchRoomState();
       if (!this._socket || this._socket.readyState !== WebSocket.OPEN) {
+        this._clearReconnectTimer();
         this.connect(this._roomId, { preserveSeq: true });
+        return;
+      }
+      // Socket claims OPEN after mobile background/network switch: immediately probe with short pong timeout
+      this._sendPing(this._resumeProbeTimeoutMs);
+    };
+    const onResume = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      this._isOffline = false;
+      probeOrReconnect();
+    };
+    const onOnline = () => {
+      this._isOffline = false;
+      probeOrReconnect();
+    };
+    const onOffline = () => {
+      this._isOffline = true;
+      this._clearReconnectTimer();
+      this._clearPongTimeout();
+      if (this._roomId) {
+        this._store.commit('setReconnecting', true);
       }
     };
     document.addEventListener('visibilitychange', onResume);
     window.addEventListener('pageshow', onResume);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
   }
 
   connect(roomId, { preserveSeq = false } = {}) {
+    this._clearReconnectTimer();
     this.disconnect({ preserveSeq });
     const token = apiService.token;
     if (!token) return;
 
-    if (!preserveSeq) {
-      if (this._roomId) resetRoomSeq(this._roomId);
-      this._lastSeq = 0;
-      this._outboundQueue = [];
-      clearProcessedSeqs();
-    }
     this._roomId = roomId;
     const wsUrl = `${WS_URL}?token=${encodeURIComponent(token)}`;
-    this._socket = new WebSocket(wsUrl);
-    this._reconnectDelay = 1000;
+    const ws = new WebSocket(wsUrl);
+    this._socket = ws;
 
-    this._socket.onopen = () => {
+    ws.onopen = () => {
+      if (this._socket !== ws) return;
+      this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+      this._isOffline = false;
       this._store.commit('setConnected', true);
       this._store.commit('setReconnecting', false);
       this._send('subscribe', { room_id: roomId, last_seq: this._lastSeq });
       this._startPing();
     };
 
-    this._socket.onmessage = (event) => {
+    ws.onmessage = (event) => {
+      if (this._socket !== ws) return;
       this._handleMessage(event.data);
     };
 
-    this._socket.onclose = (event) => {
+    ws.onclose = (event) => {
+      if (this._socket !== ws) return;
       this._socket = null;
       this._stopPing();
       this._pendingRequests = {};
@@ -107,24 +140,36 @@ class WebSocketManager {
       }
     };
 
-    this._socket.onerror = () => {};
+    ws.onerror = () => {
+      if (this._socket !== ws) return;
+    };
   }
 
   disconnect({ preserveSeq = false } = {}) {
+    const prevRoomId = this._roomId;
     this._stopPing();
-    clearTimeout(this._reconnectTimer);
-    voiceService.leave({ notifyServer: true });
-    this._roomId = null;
+    this._clearReconnectTimer();
     if (!preserveSeq) {
-      if (this._roomId) resetRoomSeq(this._roomId);
+      if (prevRoomId) {
+        voiceService.leave({ notifyServer: true });
+        resetRoomSeq(prevRoomId);
+      }
       this._lastSeq = 0;
       this._outboundQueue = [];
+      this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
       clearProcessedSeqs();
+      this._roomId = null;
     }
     this._store.commit('setReconnecting', false);
     if (this._socket) {
-      this._socket.close(1000);
+      const oldSocket = this._socket;
       this._socket = null;
+      // Detach handlers BEFORE closing so async oldSocket.onclose can never clobber a new connection (WS-01)
+      oldSocket.onopen = null;
+      oldSocket.onmessage = null;
+      oldSocket.onclose = null;
+      oldSocket.onerror = null;
+      try { oldSocket.close(1000); } catch (_e) { /* ignore */ }
     }
     this._store.commit('setConnected', false);
   }
@@ -169,12 +214,14 @@ class WebSocketManager {
   }
 
   _handleMessage(raw) {
+    this._markAlive();
     let parsed;
     try { parsed = JSON.parse(raw); } catch (_e) { return; }
     const type = parsed.type;
 
     switch (type) {
       case 'subscribed':
+        this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
         this._store.commit('setReconnecting', false);
         this._fetchRoomState();
         if ((!this._store.state.game.phase || this._store.state.game.phase === 'lobby') &&
@@ -264,28 +311,81 @@ class WebSocketManager {
     }).catch(() => {});
   }
 
+  _markAlive() {
+    this._clearPongTimeout();
+  }
+
+  _clearPongTimeout() {
+    if (this._pongTimeoutTimer) {
+      clearTimeout(this._pongTimeoutTimer);
+      this._pongTimeoutTimer = null;
+    }
+    this._pongDeadlineAt = 0;
+  }
+
+  _clearReconnectTimer() {
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+  }
+
+  _sendPing(timeoutMs = this._pongTimeoutMs) {
+    if (!this._socket || this._socket.readyState !== WebSocket.OPEN) return;
+    this._send('ping', { timestamp: Date.now() });
+    const deadline = Date.now() + timeoutMs;
+    if (this._pongTimeoutTimer && this._pongDeadlineAt > 0 && this._pongDeadlineAt <= deadline) {
+      return;
+    }
+    this._clearPongTimeout();
+    this._pongDeadlineAt = deadline;
+    this._pongTimeoutTimer = setTimeout(() => {
+      this._pongTimeoutTimer = null;
+      this._pongDeadlineAt = 0;
+      this._forceReconnect();
+    }, timeoutMs);
+  }
+
+  _forceReconnect() {
+    const rid = this._roomId;
+    if (!rid || this._isOffline) return;
+    this._store.commit('setReconnecting', true);
+    this.connect(rid, { preserveSeq: true });
+  }
+
   _startPing() {
     this._stopPing();
     this._pingTimer = setInterval(() => {
-      this._send('ping', { timestamp: Date.now() });
+      this._sendPing(this._pongTimeoutMs);
     }, this._pingInterval);
   }
 
   _stopPing() {
-    if (this._pingTimer) { clearInterval(this._pingTimer); this._pingTimer = null; }
+    if (this._pingTimer) {
+      clearInterval(this._pingTimer);
+      this._pingTimer = null;
+    }
+    this._clearPongTimeout();
   }
 
   _handlePong(payload) {
+    this._markAlive();
     if (payload && payload.timestamp) {
       this._store.commit('setLatency', Date.now() - payload.timestamp);
     }
   }
 
   _scheduleReconnect() {
-    this._reconnectTimer = setTimeout(() => {
-      if (!this._store.state.connected && this._roomId) this.connect(this._roomId, { preserveSeq: true });
-    }, this._reconnectDelay);
+    if (this._reconnectTimer || this._isOffline || !this._roomId) return;
+    const jitter = Math.floor(Math.random() * 400);
+    const delay = Math.min(this._reconnectDelay + jitter, this._maxReconnectDelay);
     this._reconnectDelay = Math.min(this._reconnectDelay * 2, this._maxReconnectDelay);
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
+      if (!this._store.state.connected && this._roomId && !this._isOffline) {
+        this.connect(this._roomId, { preserveSeq: true });
+      }
+    }, delay);
   }
 }
 

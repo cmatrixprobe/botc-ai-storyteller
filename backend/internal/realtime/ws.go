@@ -50,14 +50,25 @@ type CommandPayload struct {
 	Data           json.RawMessage `json:"data"`
 }
 
+const (
+	wsReadWait       = 90 * time.Second
+	wsPingPeriod     = 25 * time.Second
+	wsWriteWait      = 15 * time.Second
+	wsEnqueueTimeout = 2 * time.Second
+	wsSendBufSize    = 512
+	wsWorkBufSize    = 64
+	wsHistoryBatch   = 200
+)
+
 type WSServer struct {
-	upgrader websocket.Upgrader
-	jwt      *auth.JWTManager
-	store    *store.Store
-	roomMgr  *room.RoomManager
-	logger   *zap.Logger
-	metrics  *observability.Metrics
-	voiceHub *VoiceHub
+	upgrader     websocket.Upgrader
+	jwt          *auth.JWTManager
+	store        *store.Store
+	roomMgr      *room.RoomManager
+	logger       *zap.Logger
+	metrics      *observability.Metrics
+	voiceHub     *VoiceHub
+	dispatchHook func(ra *room.RoomActor, cmd types.CommandEnvelope) room.CommandResponse
 }
 
 func NewWSServer(jwt *auth.JWTManager, st *store.Store, roomMgr *room.RoomManager, logger *zap.Logger, metrics *observability.Metrics) *WSServer {
@@ -94,55 +105,127 @@ func (ws *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := uuid.NewString()
 	session := &Session{
-		id:       sessionID,
-		userID:   claims.UserID,
-		conn:     conn,
-		store:    ws.store,
-		roomMgr:  ws.roomMgr,
-		logger:   ws.logger.With(zap.String("session_id", sessionID), zap.String("user_id", claims.UserID)), // FIX-11: Use same session ID
-		metrics:  ws.metrics,
-		voiceHub: ws.voiceHub,
-		send:     make(chan []byte, 128),
-		limiter:  NewTokenBucket(50, 20),
+		id:           sessionID,
+		userID:       claims.UserID,
+		conn:         conn,
+		store:        ws.store,
+		roomMgr:      ws.roomMgr,
+		logger:       ws.logger.With(zap.String("session_id", sessionID), zap.String("user_id", claims.UserID)),
+		metrics:      ws.metrics,
+		voiceHub:     ws.voiceHub,
+		dispatchHook: ws.dispatchHook,
+		send:         make(chan []byte, wsSendBufSize),
+		workCh:       make(chan WSMessage, wsWorkBufSize),
+		done:         make(chan struct{}),
+		limiter:      NewTokenBucket(50, 20),
 	}
 	ws.metrics.ActiveConnections.Inc()
 	go session.writePump()
+	go session.workPump()
 	session.readPump()
 	ws.metrics.ActiveConnections.Dec()
 }
 
 type Session struct {
-	id       string
-	userID   string
-	conn     *websocket.Conn
-	store    *store.Store
-	roomMgr  *room.RoomManager
-	logger   *zap.Logger
-	metrics  *observability.Metrics
-	voiceHub *VoiceHub
-	send     chan []byte
-	subRoom  string
-	subID    string
-	limiter  *TokenBucket
-	mu       sync.Mutex
+	id           string
+	userID       string
+	conn         *websocket.Conn
+	store        *store.Store
+	roomMgr      *room.RoomManager
+	logger       *zap.Logger
+	metrics      *observability.Metrics
+	voiceHub     *VoiceHub
+	dispatchHook func(ra *room.RoomActor, cmd types.CommandEnvelope) room.CommandResponse
+	send         chan []byte
+	workCh       chan WSMessage
+	done         chan struct{}
+	closeOnce    sync.Once
+	subMu        sync.RWMutex
+	subRoom      string
+	subID        string
+	limiter      *TokenBucket
+}
+
+// closeSession idempotently signals all session goroutines to exit and closes the socket.
+// Never closes s.send directly so concurrent broadcasters can never panic on send-to-closed-channel.
+func (s *Session) closeSession() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+		_ = s.conn.Close()
+	})
+}
+
+func (s *Session) getSubscription() (roomID, subID string) {
+	s.subMu.RLock()
+	defer s.subMu.RUnlock()
+	return s.subRoom, s.subID
+}
+
+func (s *Session) setSubscription(roomID, subID string) {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	s.subRoom = roomID
+	s.subID = subID
+}
+
+// enqueue pushes an outbound frame onto s.send with done-guard and bounded timeout
+// so slow/stalled clients can never deadlock readPump or workPump.
+func (s *Session) enqueue(b []byte) bool {
+	select {
+	case <-s.done:
+		return false
+	case s.send <- b:
+		return true
+	default:
+	}
+	timer := time.NewTimer(wsEnqueueTimeout)
+	defer timer.Stop()
+	select {
+	case <-s.done:
+		return false
+	case s.send <- b:
+		return true
+	case <-timer.C:
+		s.logger.Warn("ws send buffer full, closing slow session")
+		s.closeSession()
+		return false
+	}
+}
+
+// enqueueNonBlocking is used by room/voice broadcasters so a slow client never stalls RoomActor.
+func (s *Session) enqueueNonBlocking(b []byte) bool {
+	select {
+	case <-s.done:
+		return false
+	case s.send <- b:
+		return true
+	default:
+		s.logger.Warn("ws broadcast buffer overflow, closing slow session")
+		s.closeSession()
+		return false
+	}
 }
 
 func (s *Session) readPump() {
 	defer func() {
-		if s.subRoom != "" && s.voiceHub != nil {
-			s.voiceHub.UnregisterSession(s.subRoom, s.id, s.userID)
+		if r := recover(); r != nil {
+			s.logger.Error("ws readPump panic recovered", zap.Any("panic", r))
 		}
-		if s.subID != "" {
-			ra, _ := s.roomMgr.GetOrCreate(context.Background(), s.subRoom)
+		s.closeSession()
+		subRoom, subID := s.getSubscription()
+		if subRoom != "" && s.voiceHub != nil {
+			s.voiceHub.UnregisterSession(subRoom, s.id, s.userID)
+		}
+		if subID != "" && subRoom != "" {
+			ra, _ := s.roomMgr.GetOrCreate(context.Background(), subRoom)
 			if ra != nil {
-				ra.Unsubscribe(s.subID)
+				ra.Unsubscribe(subID)
 			}
 		}
-		s.conn.Close()
 	}()
-	s.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	_ = s.conn.SetReadDeadline(time.Now().Add(wsReadWait))
 	s.conn.SetPongHandler(func(string) error {
-		s.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = s.conn.SetReadDeadline(time.Now().Add(wsReadWait))
 		return nil
 	})
 	for {
@@ -150,7 +233,7 @@ func (s *Session) readPump() {
 		if err != nil {
 			break
 		}
-		s.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		_ = s.conn.SetReadDeadline(time.Now().Add(wsReadWait))
 		if !s.limiter.Allow() {
 			s.sendError("", "rate_limited", "too many requests")
 			continue
@@ -160,28 +243,66 @@ func (s *Session) readPump() {
 			s.sendError("", "bad_request", "invalid json")
 			continue
 		}
-		s.handleMessage(msg)
+		// Respond to application-level ping immediately in readPump so slow LLM/RoomActor
+		// commands in workPump never starve heartbeats!
+		if msg.Type == "ping" {
+			pongPayload := msg.Payload
+			if len(pongPayload) == 0 {
+				pongPayload = json.RawMessage("{}")
+			}
+			s.sendRaw(WSMessage{Type: "pong", RequestID: msg.RequestID, Payload: pongPayload})
+			continue
+		}
+		select {
+		case <-s.done:
+			return
+		case s.workCh <- msg:
+		default:
+			s.sendError(msg.RequestID, "overloaded", "too many pending commands")
+		}
 	}
 }
 
-func (s *Session) writePump() {
-	ticker := time.NewTicker(30 * time.Second)
+// workPump executes subscribe, command, and voice messages sequentially per client
+// while keeping readPump free to service pings and WebSocket control frames.
+func (s *Session) workPump() {
 	defer func() {
-		ticker.Stop()
-		s.conn.Close()
+		if r := recover(); r != nil {
+			s.logger.Error("ws workPump panic recovered", zap.Any("panic", r))
+		}
+		s.closeSession()
 	}()
 	for {
 		select {
-		case data, ok := <-s.send:
-			if !ok {
-				return
-			}
-			s.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		case <-s.done:
+			return
+		case msg := <-s.workCh:
+			s.handleMessage(msg)
+		}
+	}
+}
+
+// writePump is the ONLY goroutine permitted to write to s.conn.
+func (s *Session) writePump() {
+	ticker := time.NewTicker(wsPingPeriod)
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Error("ws writePump panic recovered", zap.Any("panic", r))
+		}
+		ticker.Stop()
+		s.closeSession()
+	}()
+	for {
+		select {
+		case <-s.done:
+			return
+		case data := <-s.send:
+			_ = s.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 			if err := s.conn.WriteMessage(websocket.TextMessage, data); err != nil {
 				return
 			}
 		case <-ticker.C:
-			s.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = s.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 			if err := s.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return
 			}
@@ -260,18 +381,14 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		s.sendError(reqID, "internal", "cannot load room")
 		return
 	}
-	s.subRoom = payload.RoomID
-	s.subID = s.id
+	s.setSubscription(payload.RoomID, s.id)
 	viewer := projection.ViewerForState(ra.GetState(), s.userID)
-	ra.Subscribe(s.subID, &room.Subscriber{
+	ra.Subscribe(s.id, &room.Subscriber{
 		UserID: s.userID,
 		IsDM:   viewer.IsDM,
 		Send: func(pe types.ProjectedEvent) {
 			b, _ := json.Marshal(WSMessage{Type: "event", Payload: mustMarshal(pe)})
-			select {
-			case s.send <- b:
-			default:
-			}
+			s.enqueueNonBlocking(b)
 		},
 	})
 	baseState, err := s.rebuildRoomState(ctx, payload.RoomID, payload.LastSeq)
@@ -279,34 +396,59 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		s.sendError(reqID, "internal", "cannot rebuild room state")
 		return
 	}
-	events, err := s.store.LoadEventsAfter(ctx, payload.RoomID, payload.LastSeq, 200)
-	if err != nil {
-		s.sendError(reqID, "internal", "cannot load room events")
+	// Paginate historical catch-up cleanly across >200 event games without ever blocking on dead clients
+	afterSeq := payload.LastSeq
+	runningState := baseState
+	for {
+		batch, err := s.store.LoadEventsAfter(ctx, payload.RoomID, afterSeq, wsHistoryBatch)
+		if err != nil {
+			s.sendError(reqID, "internal", "cannot load room events")
+			return
+		}
+		if len(batch) == 0 {
+			break
+		}
+		evList := storedEventsToEvents(batch)
+		for _, pe := range projection.ProjectEventStream(runningState, evList, s.userID) {
+			b, _ := json.Marshal(WSMessage{Type: "event", Payload: mustMarshal(pe)})
+			if !s.enqueue(b) {
+				return
+			}
+			s.metrics.ResyncEvents.Inc()
+		}
+		for _, e := range batch {
+			var pl map[string]string
+			_ = json.Unmarshal([]byte(e.PayloadJSON), &pl)
+			runningState.Reduce(engine.EventPayload{
+				Seq:     e.Seq,
+				Type:    e.EventType,
+				Actor:   e.ActorUserID,
+				Payload: pl,
+			})
+			afterSeq = e.Seq
+		}
+		if len(batch) < wsHistoryBatch {
+			break
+		}
+	}
+	if !s.sendRaw(WSMessage{Type: "subscribed", RequestID: reqID, Payload: json.RawMessage(`{"status":"ok"}`)}) {
 		return
 	}
-	for _, pe := range projection.ProjectEventStream(baseState, storedEventsToEvents(events), s.userID) {
-		b, _ := json.Marshal(WSMessage{Type: "event", Payload: mustMarshal(pe)})
-		s.send <- b
-		s.metrics.ResyncEvents.Inc()
-	}
-	s.sendRaw(WSMessage{Type: "subscribed", RequestID: reqID, Payload: json.RawMessage(`{"status":"ok"}`)})
 	if s.voiceHub != nil {
 		snap := s.voiceHub.RegisterSession(payload.RoomID, s.id, s.userID, func(b []byte) {
-			select {
-			case s.send <- b:
-			default:
-			}
+			s.enqueueNonBlocking(b)
 		})
 		s.sendRaw(WSMessage{Type: "voice_state", Payload: mustMarshal(snap)})
 	}
 }
 
 func (s *Session) handleVoiceJoin(reqID string, payload VoiceJoinPayload) {
+	subRoom, _ := s.getSubscription()
 	roomID := payload.RoomID
 	if roomID == "" {
-		roomID = s.subRoom
+		roomID = subRoom
 	}
-	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+	if roomID == "" || s.voiceHub == nil || roomID != subRoom {
 		s.sendError(reqID, "forbidden", "subscribe to room before joining voice")
 		return
 	}
@@ -327,9 +469,10 @@ func (s *Session) handleVoiceJoin(reqID string, payload VoiceJoinPayload) {
 }
 
 func (s *Session) handleVoiceLeave(payload VoiceLeavePayload) {
+	subRoom, _ := s.getSubscription()
 	roomID := payload.RoomID
 	if roomID == "" {
-		roomID = s.subRoom
+		roomID = subRoom
 	}
 	if roomID == "" || s.voiceHub == nil {
 		return
@@ -338,33 +481,36 @@ func (s *Session) handleVoiceLeave(payload VoiceLeavePayload) {
 }
 
 func (s *Session) handleVoiceUpdate(payload VoiceUpdatePayload) {
+	subRoom, _ := s.getSubscription()
 	roomID := payload.RoomID
 	if roomID == "" {
-		roomID = s.subRoom
+		roomID = subRoom
 	}
-	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+	if roomID == "" || s.voiceHub == nil || roomID != subRoom {
 		return
 	}
 	s.voiceHub.Update(roomID, s.userID, payload)
 }
 
 func (s *Session) handleVoiceSignal(payload VoiceSignalPayload) {
+	subRoom, _ := s.getSubscription()
 	roomID := payload.RoomID
 	if roomID == "" {
-		roomID = s.subRoom
+		roomID = subRoom
 	}
-	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+	if roomID == "" || s.voiceHub == nil || roomID != subRoom {
 		return
 	}
 	s.voiceHub.RelaySignal(roomID, s.userID, payload)
 }
 
 func (s *Session) handleVoiceMuteAll(reqID string, payload VoiceMuteAllPayload) {
+	subRoom, _ := s.getSubscription()
 	roomID := payload.RoomID
 	if roomID == "" {
-		roomID = s.subRoom
+		roomID = subRoom
 	}
-	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+	if roomID == "" || s.voiceHub == nil || roomID != subRoom {
 		return
 	}
 	ra, err := s.roomMgr.GetOrCreate(context.Background(), roomID)
@@ -382,11 +528,12 @@ func (s *Session) handleVoiceMuteAll(reqID string, payload VoiceMuteAllPayload) 
 }
 
 func (s *Session) handleVoiceInvite(payload VoiceInvitePayload) {
+	subRoom, _ := s.getSubscription()
 	roomID := payload.RoomID
 	if roomID == "" {
-		roomID = s.subRoom
+		roomID = subRoom
 	}
-	if roomID == "" || s.voiceHub == nil || roomID != s.subRoom {
+	if roomID == "" || s.voiceHub == nil || roomID != subRoom {
 		return
 	}
 	if ra, err := s.roomMgr.GetOrCreate(context.Background(), roomID); err == nil && ra != nil {
@@ -432,7 +579,12 @@ func (s *Session) handleCommand(reqID string, payload CommandPayload) {
 		ActorUserID:    s.userID,
 		Payload:        payload.Data,
 	}
-	resp := ra.Dispatch(cmd)
+	var resp room.CommandResponse
+	if s.dispatchHook != nil {
+		resp = s.dispatchHook(ra, cmd)
+	} else {
+		resp = ra.Dispatch(cmd)
+	}
 	if resp.Err != nil {
 		s.sendCommandResult(reqID, &types.CommandResult{CommandID: commandID, Status: "rejected", Reason: resp.Err.Error()})
 		return
@@ -443,17 +595,17 @@ func (s *Session) handleCommand(reqID string, payload CommandPayload) {
 func (s *Session) sendError(reqID, code, message string) {
 	payload := map[string]string{"code": code, "message": message}
 	b, _ := json.Marshal(WSMessage{Type: "error", RequestID: reqID, Payload: mustMarshal(payload)})
-	s.send <- b
+	s.enqueue(b)
 }
 
 func (s *Session) sendCommandResult(reqID string, res *types.CommandResult) {
 	b, _ := json.Marshal(WSMessage{Type: "command_result", RequestID: reqID, Payload: mustMarshal(res)})
-	s.send <- b
+	s.enqueue(b)
 }
 
-func (s *Session) sendRaw(msg WSMessage) {
+func (s *Session) sendRaw(msg WSMessage) bool {
 	b, _ := json.Marshal(msg)
-	s.send <- b
+	return s.enqueue(b)
 }
 
 func mustMarshal(v any) json.RawMessage {
