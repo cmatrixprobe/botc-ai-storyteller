@@ -190,6 +190,11 @@ class VoiceService {
     }
     this._roomId = roomId;
     this._channel = channel;
+    this._lastJoinMeta = {
+      name: name || apiService.displayName || "",
+      seatNumber: seatNumber || 0,
+      isDM: !!isDM
+    };
     this._applyTrackMute();
 
     if (this._store) {
@@ -199,10 +204,29 @@ class VoiceService {
     this._sendRaw("voice_join", {
       room_id: roomId,
       channel,
-      name: name || apiService.displayName || "",
-      seat_number: seatNumber || 0,
+      name: this._lastJoinMeta.name,
+      seat_number: this._lastJoinMeta.seatNumber,
       muted: this.effectiveMuted,
-      is_dm: !!isDM
+      is_dm: this._lastJoinMeta.isDM
+    });
+  }
+
+  // Re-register in server VoiceHub seamlessly after a WebSocket reconnect without dropping local mic/audio
+  rejoinIfActive(roomId) {
+    if (!this._roomId || !this._channel || !this._sendRaw) return;
+    if (roomId && this._roomId !== roomId) return;
+    const meta = this._lastJoinMeta || {};
+    const seatNumber = (this._store && this._store.state.seatIndex > 0)
+      ? this._store.state.seatIndex
+      : (meta.seatNumber || 0);
+    const isDM = this._store ? !!this._store.state.isDM : !!meta.isDM;
+    this._sendRaw("voice_join", {
+      room_id: this._roomId,
+      channel: this._channel,
+      name: apiService.displayName || meta.name || "",
+      seat_number: seatNumber,
+      muted: this.effectiveMuted,
+      is_dm: isDM
     });
   }
 

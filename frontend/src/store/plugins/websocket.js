@@ -229,6 +229,7 @@ export class WebSocketManager {
           this.send('join', { name: apiService.displayName || 'Player' });
         }
         this._flushOutboundQueue();
+        voiceService.rejoinIfActive(this._roomId);
         setTimeout(() => this._fetchRoomState(), 400);
         break;
       case 'pong':

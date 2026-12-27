@@ -195,6 +195,7 @@ export default new Vuex.Store({
       state.dmSnapshot = null;
       state.pendingRuling = null;
       state.seatIndex = -1;
+      state.seatCount = 7;
       state.discussionDurationSec = 0;
       state.customRoles = [];
       state.proxyUserIds = [];
@@ -225,13 +226,19 @@ export default new Vuex.Store({
     /**
      * Create a new game room via REST API (with JWT auth).
      */
-    async createRoom({ commit, dispatch }) {
+    async createRoom(context) {
+      const { commit, dispatch } = context;
       await dispatch('ensureAuth');
       const data = await apiService.createRoom();
       apiService.saveRoomSession(data.room_id);
       commit('setInviteToken', data.invite_token || '');
       commit('setIsRoomOwner', true);
-      commit('ui/setScreen', 'lobby');
+      try {
+        const initialState = await apiService.getRoomState(data.room_id);
+        syncRoomState(initialState, { state: context.state, getters: context.getters, commit });
+      } catch (_e) {
+        commit('ui/setScreen', 'lobby');
+      }
       commit('setRoomId', data.room_id);
       dispatch('refreshAssistantAvailability');
       return data;
