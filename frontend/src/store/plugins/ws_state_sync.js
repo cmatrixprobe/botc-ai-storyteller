@@ -112,7 +112,8 @@ export function syncRoomState(state, store) {
       store.commit('night/showRoleReveal');
     } else if (state.phase === 'night' && nightStep === 'idle') {
       store.commit('night/setStep', 'sleeping');
-    } else if ((state.phase === 'day' || state.phase === 'nomination' || state.phase === 'voting') && nightStep === 'sleeping') {
+    } else if ((state.phase === 'day' || state.phase === 'nomination' || state.phase === 'voting') &&
+               !store._pendingNightReset && nightStep && nightStep !== 'idle') {
       store.commit('night/reset');
     }
   }

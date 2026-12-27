@@ -54,6 +54,7 @@ export class WebSocketManager {
     this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
     this._maxReconnectDelay = MAX_RECONNECT_DELAY_MS;
     this._lastSeq = 0;
+    this._isReplaying = false;
     this._pingInterval = PING_INTERVAL_MS;
     this._pongTimeoutMs = PONG_TIMEOUT_MS;
     this._resumeProbeTimeoutMs = RESUME_PROBE_TIMEOUT_MS;
@@ -118,6 +119,9 @@ export class WebSocketManager {
       this._isOffline = false;
       this._store.commit('setConnected', true);
       this._store.commit('setReconnecting', false);
+      // Mark full historical catch-up (last_seq === 0 on page reload / room entry) so past events
+      // reconstruct state/chat/logs silently without replaying stale TTS, chimes, or night popups.
+      this._isReplaying = this._lastSeq === 0;
       this._send('subscribe', { room_id: roomId, last_seq: this._lastSeq });
       this._startPing();
     };
@@ -155,6 +159,7 @@ export class WebSocketManager {
         resetRoomSeq(prevRoomId);
       }
       this._lastSeq = 0;
+      this._isReplaying = false;
       this._outboundQueue = [];
       this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
       clearProcessedSeqs();
@@ -221,6 +226,11 @@ export class WebSocketManager {
 
     switch (type) {
       case 'subscribed':
+        if (this._isReplaying) {
+          this._isReplaying = false;
+          this._store._pendingNightReset = false;
+          this._store._pendingMorningSpeech = '';
+        }
         this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
         this._store.commit('setReconnecting', false);
         this._fetchRoomState();
@@ -271,7 +281,7 @@ export class WebSocketManager {
           this._lastSeq = Math.max(this._lastSeq, pe.seq);
           recordRoomSeq(this._roomId, pe.seq);
         }
-        processGameEvent(pe, this._store);
+        processGameEvent(pe, this._store, { isReplay: this._isReplaying });
         break;
       }
       default:

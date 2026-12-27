@@ -34,8 +34,9 @@ export function clearProcessedSeqs() {
  * Process a ProjectedEvent from the backend.
  * @param {object} pe - ProjectedEvent { event_type, data, seq, server_ts, actor_user_id }
  * @param {object} store - Vuex store instance
+ * @param {object} [options] - { isReplay: boolean } true during initial full historical catch-up
  */
-export function processGameEvent(pe, store) {
+export function processGameEvent(pe, store, { isReplay = false } = {}) {
   if (!pe || !pe.event_type) return;
   // 按 seq 去重：同一事件只处理一次
   if (pe.seq && _processedSeqs.has(pe.seq)) return;
@@ -65,41 +66,47 @@ export function processGameEvent(pe, store) {
       const newOwnerName = eventData.new_owner_name || '新房主';
       if (newOwnerId) {
         store.commit('setIsRoomOwner', newOwnerId === apiService.userId);
-        store.commit('ui/showToast', {
-          message: newOwnerId === apiService.userId
-            ? '你已成为新房主！'
-            : `房主已转让给 ${newOwnerName}`,
-          type: 'info'
-        });
+        if (!isReplay) {
+          store.commit('ui/showToast', {
+            message: newOwnerId === apiService.userId
+              ? '你已成为新房主！'
+              : `房主已转让给 ${newOwnerName}`,
+            type: 'info'
+          });
+        }
       }
       break;
     }
     case 'bot.taken_over': {
       const seatNum = parseInt(eventData.seat_number, 10) || 0;
       const targetName = eventData.target_name || `${seatNum}号玩家`;
-      if (store.state.roomId) {
-        apiService.getRoomState(store.state.roomId).then(st => {
-          syncRoomState(st, store);
-        }).catch(() => {});
+      if (!isReplay) {
+        if (store.state.roomId) {
+          apiService.getRoomState(store.state.roomId).then(st => {
+            syncRoomState(st, store);
+          }).catch(() => {});
+        }
+        store.commit('ui/showToast', {
+          message: eventData.target_user_id === apiService.userId
+            ? `你已接管 ${seatNum}号位，正在同步角色身份！`
+            : `${targetName} 已接管 ${seatNum}号机器人座位`,
+          type: 'info'
+        });
       }
-      store.commit('ui/showToast', {
-        message: eventData.target_user_id === apiService.userId
-          ? `你已接管 ${seatNum}号位，正在同步角色身份！`
-          : `${targetName} 已接管 ${seatNum}号机器人座位`,
-        type: 'info'
-      });
       break;
     }
     case 'player.proxy.changed': {
       const uid = eventData.user_id || '';
       const enabled = eventData.enabled === 'true';
       store.commit('setPlayerProxy', { userId: uid, enabled });
-      const seatNum = eventData.seat_number || '';
-      const pName = eventData.name || (seatNum ? `${seatNum}号` : '该玩家');
-      store.commit('ui/showToast', {
-        message: enabled ? `${pName} 已开启 AI 临时托管` : `${pName} 已解除 AI 临时托管`,
-        type: 'info'
-      });
+      if (!isReplay) {
+        const seatNum = eventData.seat_number || '';
+        const pName = eventData.name || (seatNum ? `${seatNum}号` : '该玩家');
+        store.commit('ui/showToast', {
+          message: enabled ? `${pName} 已开启 AI 临时托管` : `${pName} 已解除 AI 临时托管`,
+          type: 'info'
+        });
+      }
       break;
     }
     case 'room.destroyed': {
@@ -155,7 +162,7 @@ export function processGameEvent(pe, store) {
           store.commit('setPendingRuling', parsedDraft);
         } catch (_e) { /* ignore */ }
       }
-      if (store.state.isDM) {
+      if (!isReplay && store.state.isDM) {
         soundService.playWakeChime();
       }
       scheduleDMRefresh(store);
@@ -225,7 +232,7 @@ export function processGameEvent(pe, store) {
       break;
     case 'role.changed':
       handleRoleAssigned(eventData, store);
-      if (eventData.user_id === apiService.userId && eventData.role) {
+      if (!isReplay && eventData.user_id === apiService.userId && eventData.role) {
         const k = 'roles.' + eventData.role;
         const rn = i18n.te(k) ? i18n.t(k) : eventData.role;
         store.commit('ui/showToast', { message: `你的角色已变为【${rn}】！`, type: 'info' });
@@ -256,30 +263,36 @@ export function processGameEvent(pe, store) {
       store.commit('game/setPhase', 'first_night');
       store.commit('game/setDayCount', 0);
       store.commit('setPendingRuling', null);
-      if (!store.state.isDM && store.state.seatIndex >= 1) {
-        store.commit('night/showRoleReveal');
-        voiceService.setAutoNightMuted(true);
+      if (!isReplay) {
+        if (!store.state.isDM && store.state.seatIndex >= 1) {
+          store.commit('night/showRoleReveal');
+          voiceService.setAutoNightMuted(true);
+        }
+        soundService.speak('首夜降临，天黑请闭眼，请查看你的身份');
       }
-      soundService.speak('首夜降临，天黑请闭眼，请查看你的身份');
       addPhaseTimeline('first_night', store);
       scheduleDMRefresh(store);
       break;
     case 'phase.night':
       store.commit('game/setPhase', 'night');
       store.commit('setPendingRuling', null);
-      if (!store.state.isDM && store.state.seatIndex >= 1) {
-        store.commit('night/setStep', 'sleeping');
-        voiceService.setAutoNightMuted(true);
+      if (!isReplay) {
+        if (!store.state.isDM && store.state.seatIndex >= 1) {
+          store.commit('night/setStep', 'sleeping');
+          voiceService.setAutoNightMuted(true);
+        }
+        soundService.speak('夜幕降临，天黑请闭眼');
       }
-      soundService.speak('夜幕降临，天黑请闭眼');
       store.commit('players/resetNominationFlags');
       addPhaseTimeline('night', store);
       scheduleDMRefresh(store);
       break;
     case 'phase.day':
       store.commit('setPendingRuling', null);
-      voiceService.setAutoNightMuted(false);
-      handlePhaseDay(eventData, store);
+      if (!isReplay) {
+        voiceService.setAutoNightMuted(false);
+      }
+      handlePhaseDay(eventData, store, isReplay);
       scheduleDMRefresh(store);
       break;
     case 'phase.nomination':
@@ -294,13 +307,15 @@ export function processGameEvent(pe, store) {
       break;
     case 'defense.ended':
       store.commit('vote/setSubPhase', 'voting');
-      soundService.speak('发言结束，请按顺时针开始投票');
+      if (!isReplay) {
+        soundService.speak('发言结束，请按顺时针开始投票');
+      }
       break;
     case 'vote.cast':
       handleVoteCast(pe, eventData, store);
       break;
     case 'nomination.resolved':
-      handleNominationResolved(eventData, store);
+      handleNominationResolved(eventData, store, isReplay);
       break;
     case 'execution.resolved':
       break;
@@ -310,18 +325,18 @@ export function processGameEvent(pe, store) {
     case 'night.action.queued':
       break;
     case 'night.action.prompt':
-      handleNightActionPrompt(eventData, store);
+      handleNightActionPrompt(eventData, store, isReplay);
       break;
     case 'night.action.completed':
       handleNightActionCompleted(pe, eventData, store);
       scheduleDMRefresh(store);
       break;
     case 'night.info':
-      handleNightInfo(eventData, store);
+      handleNightInfo(eventData, store, isReplay);
       scheduleDMRefresh(store);
       break;
     case 'team.recognition':
-      handleTeamRecognition(eventData, store);
+      handleTeamRecognition(eventData, store, isReplay);
       break;
     case 'player.died':
     case 'player.executed':
@@ -347,11 +362,13 @@ export function processGameEvent(pe, store) {
       store.commit('game/setWinner', eventData.winner || '');
       store.commit('game/setWinReason', eventData.reason || '');
       voiceService.setAutoNightMuted(false);
-      soundService.speak(
-        eventData.winner === 'good'
-          ? '游戏结束，善良阵营获得胜利！'
-          : '游戏结束，邪恶阵营获得胜利！'
-      );
+      if (!isReplay) {
+        soundService.speak(
+          eventData.winner === 'good'
+            ? '游戏结束，善良阵营获得胜利！'
+            : '游戏结束，邪恶阵营获得胜利！'
+        );
+      }
       store.commit('ui/setScreen', 'end');
       break;
     case 'game.recap':
@@ -466,15 +483,20 @@ function handleBluffsAssigned(d, store) {
   store.commit('players/setBluffs', bluffs || []);
 }
 
-function handlePhaseDay(d, store) {
+function handlePhaseDay(d, store, isReplay = false) {
   const newDayCount = store.state.game.dayCount + 1;
   store.commit('game/setPhase', 'day');
   store.commit('game/setDayCount', newDayCount);
   store.commit('players/resetNominationFlags');
   store.commit('vote/setOnTheBlock', null);
   store.commit('vote/endVote');
-  // 安全护栏：若正在展示夜晚结果弹窗、身份揭示或邪恶互认界面，延迟到玩家点击确认后再重置夜晚状态
-  if (['team_reveal', 'role_reveal', 'result'].includes(store.state.night.step)) {
+  if (isReplay) {
+    // Historical replay: clear any replayed night prompt/overlay immediately; never queue stale dawn speech
+    store._pendingNightReset = false;
+    store._pendingMorningSpeech = '';
+    store.commit('night/reset');
+  } else if (['team_reveal', 'role_reveal', 'result'].includes(store.state.night.step)) {
+    // 安全护栏：若正在展示夜晚结果弹窗、身份揭示或邪恶互认界面，延迟到玩家点击确认后再重置夜晚状态
     store._pendingNightReset = true;
   } else {
     store.commit('night/reset');
@@ -484,11 +506,13 @@ function handlePhaseDay(d, store) {
   const nightDeaths = parseNightDeaths(d);
   const announcement = buildMorningAnnouncement(nightDeaths);
   const speechText = `第${newDayCount}天天亮了。${announcement}`;
-  if (store._pendingNightReset) {
-    // Player is still reading their night info / role reveal card — speak dawn after they click Confirm
-    store._pendingMorningSpeech = speechText;
-  } else {
-    soundService.speak(speechText);
+  if (!isReplay) {
+    if (store._pendingNightReset) {
+      // Player is still reading their night info / role reveal card — speak dawn after they click Confirm
+      store._pendingMorningSpeech = speechText;
+    } else {
+      soundService.speak(speechText);
+    }
   }
   store.commit('chat/addPublicMessage', {
     seatIndex: -1,
@@ -578,7 +602,7 @@ function handleVoteCast(pe, d, store) {
   }
 }
 
-function handleNominationResolved(d, store) {
+function handleNominationResolved(d, store, isReplay = false) {
   let result;
   switch (d.result) {
     case 'on_the_block': result = 'on_the_block'; break;
@@ -586,17 +610,22 @@ function handleNominationResolved(d, store) {
     case 'executed': result = 'executed'; break; // legacy compat
     default: result = 'safe';
   }
-  store.commit('vote/setSubPhase', 'resolved');
-  store.commit('vote/setVotePending', false);
-  store.commit('vote/setResult', result);
+  if (isReplay) {
+    clearTimeout(_voteCloseTimer);
+    store.commit('vote/endVote');
+  } else {
+    store.commit('vote/setSubPhase', 'resolved');
+    store.commit('vote/setVotePending', false);
+    store.commit('vote/setResult', result);
 
-  // Auto-close VoteOverlay after 3 seconds (only if no newer nomination started meanwhile)
-  clearTimeout(_voteCloseTimer);
-  _voteCloseTimer = setTimeout(() => {
-    if (store.state.vote.subPhase === 'resolved') {
-      store.commit('vote/endVote');
-    }
-  }, 3000);
+    // Auto-close VoteOverlay after 3 seconds (only if no newer nomination started meanwhile)
+    clearTimeout(_voteCloseTimer);
+    _voteCloseTimer = setTimeout(() => {
+      if (store.state.vote.subPhase === 'resolved') {
+        store.commit('vote/endVote');
+      }
+    }, 3000);
+  }
 
   const yesCount = parseInt(d.votes_for, 10) || parseInt(d.yes_votes, 10) || store.state.vote.currentYesCount;
 
@@ -641,7 +670,7 @@ function handleTimeExtended(d, store) {
   store.commit('game/setExtensionsUsed', store.state.game.maxExtensions - remaining);
 }
 
-function handleNightActionPrompt(d, store) {
+function handleNightActionPrompt(d, store, isReplay = false) {
   if (d.user_id !== apiService.userId) return;
   const nightRoleId = d.role_id || '';
   const nightRoleData = store.getters.rolesByKey.get(nightRoleId);
@@ -661,7 +690,9 @@ function handleNightActionPrompt(d, store) {
       .map(p => ({ seatIndex: p.seatIndex, id: p.id }));
   }
   store.commit('night/queuePrompt', { roleId: nightRoleId, roleName, abilityText, actionType, targets });
-  soundService.playWakeChime();
+  if (!isReplay) {
+    soundService.playWakeChime();
+  }
 }
 
 function isNightActionTargetAllowed(roleId, player) {
@@ -845,7 +876,7 @@ function handleEvilChat(pe, d, store) {
   store.commit('chat/addEvilMessage', { seatIndex: parseInt(d.sender_seat, 10) || -1, text: d.message || '' });
 }
 
-function handleNightInfo(d, store) {
+function handleNightInfo(d, store, isReplay = false) {
   if (d.user_id !== apiService.userId) return;
   const message = d.message || '';
   // 存储详细信息供 UI 展示
@@ -865,6 +896,7 @@ function handleNightInfo(d, store) {
       ...detail,
       nightNumber
     });
+    if (isReplay) return;
     // Widow receives Grimoire BEFORE choosing her poison target on First Night (G03):
     // do not clobber role_reveal / team_reveal / woken / selecting steps with step='result'!
     const curStep = store.state.night.step;
@@ -875,17 +907,18 @@ function handleNightInfo(d, store) {
     store.commit('night/setResult', message);
     return;
   }
-  // 设置夜晚信息结果（如果当前还在夜晚面板中）
-  store.commit('night/setResult', message);
-  store.commit('night/setNightInfoDetail', detail);
   // 追加到历史记录（夜晚编号 = dayCount + 1，因为 night.info 在 phase.day 之前触发）
   store.commit('night/pushNightInfo', {
     ...detail,
     nightNumber
   });
+  // During historical page-refresh replay, rebuild the NightInfoLog silently without popping NightOverlay
+  if (isReplay) return;
+  store.commit('night/setResult', message);
+  store.commit('night/setNightInfoDetail', detail);
 }
 
-function handleTeamRecognition(d, store) {
+function handleTeamRecognition(d, store, isReplay = false) {
   if (d.user_id !== apiService.userId) return;
   let minionIds = d.minion_ids;
   if (typeof minionIds === 'string') {
@@ -902,10 +935,12 @@ function handleTeamRecognition(d, store) {
     bluffs: bluffs || []
   };
   store.commit('night/setTeamRecognition', data);
-  // 已在 team_reveal 或 sleeping 状态时，确保展示数据
-  const curStep = store.state.night.step;
-  if (curStep === 'sleeping' || curStep === 'idle') {
-    store.commit('night/showTeamReveal');
+  // 已在 team_reveal 或 sleeping 状态时，确保展示数据（历史回放期间不弹开旧界面）
+  if (!isReplay) {
+    const curStep = store.state.night.step;
+    if (curStep === 'sleeping' || curStep === 'idle') {
+      store.commit('night/showTeamReveal');
+    }
   }
   // 如果是 team_reveal 状态（数据换到 team_reveal 后才到），无需额外操作，计算属性自动更新
 
