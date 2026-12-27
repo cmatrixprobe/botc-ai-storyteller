@@ -467,4 +467,20 @@ func TestHumanJoiningFullLobbyReplacesHighestSeatBot(t *testing.T) {
 	if st.OwnerID != "h1-new-session" {
 		t.Fatalf("expected OwnerID transferred to h1-new-session, got %q", st.OwnerID)
 	}
+
+	// Duplicate nickname join without reclaim (e.g. another live user typing "LSH") must be rejected!
+	if _, _, err := handleJoin(st, types.CommandEnvelope{
+		CommandID: "j-dup", RoomID: st.RoomID, Type: "join", ActorUserID: "h-imposter",
+		Payload: []byte(`{"name":"LSH"}`),
+	}); err == nil {
+		t.Fatal("expected duplicate nickname join to be rejected")
+	}
+
+	// Renaming to another player's nickname in the same room must also be rejected!
+	if _, _, err := handleSetName(st, types.CommandEnvelope{
+		CommandID: "rn-dup", RoomID: st.RoomID, Type: "set_name", ActorUserID: "h2",
+		Payload: []byte(`{"name":"lsh"}`),
+	}); err == nil {
+		t.Fatal("expected renaming to duplicate nickname to be rejected")
+	}
 }

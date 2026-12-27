@@ -512,6 +512,10 @@ func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seatNum, seatErr := s.seatPlayerInLobby(r.Context(), rm.ID, userID, req.Name)
+	if strings.Contains(seatErr, "已有玩家使用昵称") {
+		http.Error(w, seatErr, http.StatusConflict)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(JoinRoomResponse{
 		Status:      "joined",

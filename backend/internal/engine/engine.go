@@ -226,9 +226,19 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 		seatNum++
 	}
 
-	name := payload["name"]
+	name := strings.TrimSpace(payload["name"])
 	if name == "" || name == "Player" {
 		name = fmt.Sprintf("玩家%d", seatNum)
+	}
+	if !isJoiningBot && !isPlaceholderLobbyName(name) {
+		for uid, p := range state.Players {
+			if uid == evictBotID || uid == cmd.ActorUserID {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(p.Name), name) {
+				return nil, nil, fmt.Errorf("房间内已有玩家使用昵称「%s」，请更换昵称", name)
+			}
+		}
 	}
 
 	eventPayload := map[string]string{
@@ -240,18 +250,36 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 	return append(preEvents, newEvent(cmd, "player.joined", eventPayload)), acceptedResult(cmd.CommandID), nil
 }
 
+func isPlaceholderLobbyName(name string) bool {
+	s := strings.TrimSpace(name)
+	if s == "" || strings.EqualFold(s, "player") {
+		return true
+	}
+	return strings.HasPrefix(s, "玩家")
+}
+
 func handleSetName(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
 	if _, exists := state.Players[cmd.ActorUserID]; !exists {
 		return nil, nil, fmt.Errorf("player not in room")
 	}
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
-	name := payload["name"]
+	name := strings.TrimSpace(payload["name"])
 	if name == "" {
 		return nil, nil, fmt.Errorf("name required")
 	}
 	if len([]rune(name)) > 20 {
 		name = string([]rune(name)[:20])
+	}
+	if !isPlaceholderLobbyName(name) {
+		for uid, p := range state.Players {
+			if uid == cmd.ActorUserID {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(p.Name), name) {
+				return nil, nil, fmt.Errorf("房间内已有玩家使用昵称「%s」，请换一个昵称", name)
+			}
+		}
 	}
 	return []types.Event{newEvent(cmd, "player.renamed", map[string]string{
 		"user_id": cmd.ActorUserID,

@@ -57,15 +57,58 @@ export function parseRoomHash(input) {
 
 class ApiService {
   constructor() {
+    const forceNewSession = typeof window !== 'undefined' &&
+      /[?&]new_session=1\b/.test(window.location.search || '');
+    this._isolatedTab = !!forceNewSession;
     this._token = sessionStorage.getItem(TOKEN_KEY) || '';
     this._userId = sessionStorage.getItem(USER_ID_KEY) || '';
     try {
+      // Persist device identity across iOS PWA / Safari / WeChat closes (where sessionStorage is wiped)
+      if (!this._isolatedTab && (!this._token || !this._userId)) {
+        const persistedToken = localStorage.getItem(TOKEN_KEY) || '';
+        const persistedUid = localStorage.getItem(USER_ID_KEY) || '';
+        if (persistedToken && persistedUid) {
+          this._token = persistedToken;
+          this._userId = persistedUid;
+          sessionStorage.setItem(TOKEN_KEY, this._token);
+          sessionStorage.setItem(USER_ID_KEY, this._userId);
+        }
+      }
       this._displayName = localStorage.getItem(NICKNAME_KEY) || '';
       this._passcode = localStorage.getItem(PASSCODE_KEY) || '';
     } catch (_e) {
       this._displayName = '';
       this._passcode = '';
     }
+  }
+
+  _persistIdentity(token, userId) {
+    this._token = token || '';
+    this._userId = userId || '';
+    try {
+      if (this._token) {
+        sessionStorage.setItem(TOKEN_KEY, this._token);
+      } else {
+        sessionStorage.removeItem(TOKEN_KEY);
+      }
+      if (this._userId) {
+        sessionStorage.setItem(USER_ID_KEY, this._userId);
+      } else {
+        sessionStorage.removeItem(USER_ID_KEY);
+      }
+      if (!this._isolatedTab) {
+        if (this._token) {
+          localStorage.setItem(TOKEN_KEY, this._token);
+        } else {
+          localStorage.removeItem(TOKEN_KEY);
+        }
+        if (this._userId) {
+          localStorage.setItem(USER_ID_KEY, this._userId);
+        } else {
+          localStorage.removeItem(USER_ID_KEY);
+        }
+      }
+    } catch (_e) { /* ignore storage errors */ }
   }
 
   /** Returns true if we have a stored JWT token */
@@ -183,10 +226,7 @@ class ApiService {
 
   adoptSession({ token, userId }) {
     if (!token || !userId) return;
-    this._token = token;
-    this._userId = userId;
-    sessionStorage.setItem(TOKEN_KEY, this._token);
-    sessionStorage.setItem(USER_ID_KEY, this._userId);
+    this._persistIdentity(token, userId);
   }
 
   /**
@@ -305,10 +345,7 @@ class ApiService {
       throw new Error(text.trim() || `Login failed (${response.status})`);
     }
     const data = await response.json();
-    this._token = data.token;
-    this._userId = data.user_id;
-    sessionStorage.setItem(TOKEN_KEY, this._token);
-    sessionStorage.setItem(USER_ID_KEY, this._userId);
+    this._persistIdentity(data.token, data.user_id);
     return data;
   }
 
@@ -336,8 +373,7 @@ class ApiService {
     });
     if (response.status === 401) {
       // Token expired — clear and re-auth
-      this._token = '';
-      sessionStorage.removeItem(TOKEN_KEY);
+      this._persistIdentity('', '');
       await this.ensureAuth();
       // Retry once
       const retry = await fetch(`${API_BASE}${path}`, {

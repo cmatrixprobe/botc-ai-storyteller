@@ -98,7 +98,7 @@ func main() {
 	}
 
 	metrics := observability.NewMetrics(prometheus.DefaultRegisterer.(*prometheus.Registry))
-	jwtMgr := auth.NewJWTManager(cfg.JWTSecret, 24*time.Hour)
+	jwtMgr := auth.NewJWTManager(cfg.JWTSecret, 30*24*time.Hour)
 
 	// Initialize RAG system
 	var retriever *rag.RuleRetriever
