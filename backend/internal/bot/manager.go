@@ -67,31 +67,34 @@ func (m *Manager) AddBots(ctx context.Context, req AddBotsRequest, dispatcher Co
 		return nil, fmt.Errorf("cannot add more than 14 bots")
 	}
 
-	m.mu.Lock()
-	existing := len(m.bots[req.RoomID])
-	m.mu.Unlock()
-
-	if existing+req.Count > 14 {
-		return nil, fmt.Errorf("too many bots: have %d, adding %d, max 14", existing, req.Count)
-	}
-
 	personality := req.Personality
 	if personality == "" {
 		personality = PersonalityRandom
 	}
 
-	var botIDs []string
-	var newBots []*Bot
 	var existingPlayers map[string]engine.Player
 	if provider, ok := dispatcher.(stateProvider); ok {
 		existingPlayers = provider.GetState().Players
 	}
 
-	// Collect already-occupied display names so kicking/restarting never produces duplicate "Alice" bots
-	usedNames := make(map[string]bool, len(existingPlayers)+req.Count)
+	m.mu.Lock()
+	existing := len(m.bots[req.RoomID])
+	if existing+req.Count > 14 {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("too many bots: have %d, adding %d, max 14", existing, req.Count)
+	}
+
+	// Collect already-occupied display names from both live room state AND in-flight registered bots
+	// so concurrent +1 clicks, kicking, or restarting never produce duplicate "Alice" bots.
+	usedNames := make(map[string]bool, len(existingPlayers)+existing+req.Count)
 	for _, p := range existingPlayers {
 		if p.Name != "" {
 			usedNames[p.Name] = true
+		}
+	}
+	for _, b := range m.bots[req.RoomID] {
+		if b.Name() != "" {
+			usedNames[b.Name()] = true
 		}
 	}
 	pickUniqueBotName := func(fallbackIdx int) string {
@@ -111,6 +114,7 @@ func (m *Manager) AddBots(ctx context.Context, req AddBotsRequest, dispatcher Co
 		return fmt.Sprintf("Bot_%d", fallbackIdx+1)
 	}
 
+	var newBots []*Bot
 	for i := 0; i < req.Count; i++ {
 		name := pickUniqueBotName(existing + i)
 
@@ -130,13 +134,13 @@ func (m *Manager) AddBots(ctx context.Context, req AddBotsRequest, dispatcher Co
 		}
 
 		newBots = append(newBots, b)
-		botIDs = append(botIDs, botID)
 	}
-
-	m.mu.Lock()
 	m.bots[req.RoomID] = append(m.bots[req.RoomID], newBots...)
 	m.mu.Unlock()
 
+	var joinedBotIDs []string
+	var failedIDs map[string]bool
+	var lastErr error
 	for i, b := range newBots {
 		joinPayload, _ := json.Marshal(map[string]string{
 			"name":        b.Name(),
@@ -151,11 +155,34 @@ func (m *Manager) AddBots(ctx context.Context, req AddBotsRequest, dispatcher Co
 			Payload:     joinPayload,
 		}); err != nil {
 			m.logger.Error("bot failed to join", "bot", b.Name(), "error", err)
+			lastErr = err
+			if failedIDs == nil {
+				failedIDs = make(map[string]bool)
+			}
+			failedIDs[b.UserID()] = true
+			continue
 		}
+		joinedBotIDs = append(joinedBotIDs, b.UserID())
 	}
 
-	m.logger.Info("bots added", "room", req.RoomID, "count", req.Count, "total", existing+req.Count)
-	return botIDs, nil
+	if len(failedIDs) > 0 {
+		m.mu.Lock()
+		list := m.bots[req.RoomID]
+		kept := list[:0]
+		for _, b := range list {
+			if !failedIDs[b.UserID()] {
+				kept = append(kept, b)
+			}
+		}
+		m.bots[req.RoomID] = kept
+		m.mu.Unlock()
+	}
+	if len(joinedBotIDs) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+
+	m.logger.Info("bots added", "room", req.RoomID, "count", len(joinedBotIDs), "total", existing+len(joinedBotIDs))
+	return joinedBotIDs, nil
 }
 
 // OnEvent broadcasts an event to all bots in a room.

@@ -231,7 +231,16 @@ func (s *State) reducePlayerJoined(event EventPayload) {
 		Reminders:    []string{},
 	}
 	s.Players[event.Actor] = p
-	s.SeatOrder = append(s.SeatOrder, event.Actor)
+	inSeatOrder := false
+	for _, uid := range s.SeatOrder {
+		if uid == event.Actor {
+			inSeatOrder = true
+			break
+		}
+	}
+	if !inSeatOrder {
+		s.SeatOrder = append(s.SeatOrder, event.Actor)
+	}
 	if s.OwnerID == "" && !p.IsDM {
 		s.OwnerID = event.Actor
 	}

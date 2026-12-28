@@ -194,26 +194,30 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 		maxPlayers = 15
 	}
 	seatedCount := 0
-	evictBotID := ""
-	evictBotSeat := -1
+	highestBotID := ""
+	highestBotSeat := -1
 	for uid, p := range state.Players {
 		if !p.IsDM {
 			seatedCount++
-			if strings.HasPrefix(uid, "bot-") && p.SeatNumber > evictBotSeat {
-				evictBotID = uid
-				evictBotSeat = p.SeatNumber
+			if strings.HasPrefix(uid, "bot-") && (p.SeatNumber > highestBotSeat || (p.SeatNumber == highestBotSeat && uid > highestBotID)) {
+				highestBotID = uid
+				highestBotSeat = p.SeatNumber
 			}
 		}
 	}
 	var preEvents []types.Event
+	evictedBotID := ""
 	isJoiningBot := strings.HasPrefix(cmd.ActorUserID, "bot-")
 	if seatedCount >= maxPlayers {
-		if !isJoiningBot && evictBotID != "" {
-			preEvents = append(preEvents, newEvent(cmd, "player.left", map[string]string{
-				"user_id":     evictBotID,
-				"seat_number": fmt.Sprintf("%d", evictBotSeat),
+		if !isJoiningBot && highestBotID != "" {
+			evictedBotID = highestBotID
+			ev := newEvent(cmd, "player.left", map[string]string{
+				"user_id":     evictedBotID,
+				"seat_number": fmt.Sprintf("%d", highestBotSeat),
 				"reason":      "replaced_by_human",
-			}))
+			})
+			ev.ActorUserID = evictedBotID
+			preEvents = append(preEvents, ev)
 		} else {
 			return nil, nil, fmt.Errorf("房间座位已满（%d/%d），请房主调大人数上限后再加入", seatedCount, maxPlayers)
 		}
@@ -222,7 +226,7 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 	// Pick lowest unoccupied seat number so kicking and rejoining never creates duplicate seats.
 	usedSeats := make(map[int]bool, len(state.Players))
 	for uid, p := range state.Players {
-		if uid == evictBotID {
+		if p.IsDM || (evictedBotID != "" && uid == evictedBotID) {
 			continue
 		}
 		if p.SeatNumber > 0 {
@@ -240,7 +244,7 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 	}
 	if !isJoiningBot && !isPlaceholderLobbyName(name) {
 		for uid, p := range state.Players {
-			if uid == evictBotID || uid == cmd.ActorUserID {
+			if (evictedBotID != "" && uid == evictedBotID) || uid == cmd.ActorUserID {
 				continue
 			}
 			if strings.EqualFold(strings.TrimSpace(p.Name), name) {

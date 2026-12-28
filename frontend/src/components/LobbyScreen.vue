@@ -460,8 +460,13 @@ export default {
     async addBots(count) {
       if (this.addingBots || !this.roomId || count <= 0) return;
       this.addingBots = true;
+      const targetRid = this.roomId;
       try {
-        await apiService.addBots(this.roomId, count);
+        await apiService.addBots(targetRid, count);
+        const st = await apiService.getRoomState(targetRid).catch(() => null);
+        if (st && this.$store.state.roomId === targetRid) {
+          syncRoomState(st, this.$store);
+        }
       } catch (e) {
         this.$store.commit("ui/showToast", {
           message: e.message || "添加机器人失败",

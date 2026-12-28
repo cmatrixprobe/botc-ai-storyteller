@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -484,3 +485,70 @@ func TestHumanJoiningFullLobbyReplacesHighestSeatBot(t *testing.T) {
 		t.Fatal("expected renaming to duplicate nickname to be rejected")
 	}
 }
+
+func TestAddBotsOneByOneNeverCollideOnSeat(t *testing.T) {
+	st := NewState("r-add-bots-1by1")
+	st.Phase = PhaseLobby
+	st.MaxPlayers = 7
+	st.Players["h1"] = Player{UserID: "h1", Name: "lsh", SeatNumber: 1, Alive: true}
+	st.SeatOrder = []string{"h1"}
+
+	botNames := []string{"Alice", "Bob", "Charlie", "Diana", "Eve", "Frank"}
+	for i, name := range botNames {
+		botUID := fmt.Sprintf("bot-%08d", i+1)
+		evs, _, err := handleJoin(st, types.CommandEnvelope{
+			CommandID:   fmt.Sprintf("bot-join-%d", i+1),
+			RoomID:      st.RoomID,
+			Type:        "join",
+			ActorUserID: botUID,
+			Payload:     []byte(fmt.Sprintf(`{"name":"%s","role":"player"}`, name)),
+		})
+		if err != nil {
+			t.Fatalf("bot %d (%s) join failed: %v", i+1, name, err)
+		}
+		applyEventsToState(&st, evs)
+
+		expectedSeat := i + 2
+		if p := st.Players[botUID]; p.SeatNumber != expectedSeat {
+			t.Fatalf("bot %d (%s) expected seat %d, got %d (players=%+v)", i+1, name, expectedSeat, p.SeatNumber, st.Players)
+		}
+		seenSeats := make(map[int]string, len(st.Players))
+		for uid, p := range st.Players {
+			if p.IsDM {
+				continue
+			}
+			if prev, dup := seenSeats[p.SeatNumber]; dup {
+				t.Fatalf("seat collision on seat %d between %s and %s after adding bot %d", p.SeatNumber, prev, uid, i+1)
+			}
+			seenSeats[p.SeatNumber] = uid
+		}
+	}
+
+	// Also verify a human joining a NON-FULL lobby that already contains bots does NOT steal a bot's seat!
+	st2 := NewState("r-nonfull-bot-human")
+	st2.Phase = PhaseLobby
+	st2.MaxPlayers = 7
+	st2.Players["h1"] = Player{UserID: "h1", Name: "lsh", SeatNumber: 1, Alive: true}
+	st2.Players["bot-1"] = Player{UserID: "bot-1", Name: "Alice", SeatNumber: 2, Alive: true}
+	st2.Players["bot-2"] = Player{UserID: "bot-2", Name: "Bob", SeatNumber: 3, Alive: true}
+	st2.SeatOrder = []string{"h1", "bot-1", "bot-2"}
+
+	evs, _, err := handleJoin(st2, types.CommandEnvelope{
+		CommandID: "h2-join", RoomID: st2.RoomID, Type: "join", ActorUserID: "h2",
+		Payload: []byte(`{"name":"DD"}`),
+	})
+	if err != nil {
+		t.Fatalf("human join in non-full lobby failed: %v", err)
+	}
+	applyEventsToState(&st2, evs)
+	if len(st2.Players) != 4 {
+		t.Fatalf("expected 4 players (no bot evicted in non-full lobby), got %d", len(st2.Players))
+	}
+	if st2.Players["h2"].SeatNumber != 4 {
+		t.Fatalf("expected h2 to get seat 4, got %d (players=%+v)", st2.Players["h2"].SeatNumber, st2.Players)
+	}
+	if st2.Players["bot-2"].SeatNumber != 3 {
+		t.Fatalf("expected bot-2 to remain untouched at seat 3, got %+v", st2.Players["bot-2"])
+	}
+}
+

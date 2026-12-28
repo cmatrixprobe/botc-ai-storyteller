@@ -46,6 +46,10 @@ const mutations = {
     }
   },
   seatPlayer(state, { id, seatIndex, name }) {
+    if (id) {
+      // Ensure a single player/bot ID never occupies two seats simultaneously
+      state.players = state.players.filter(p => !(p.id === id && p.seatIndex !== seatIndex));
+    }
     const existing = state.players.find(p => p.seatIndex === seatIndex);
     if (existing) {
       existing.id = id;

@@ -262,3 +262,90 @@ func TestManagerRestoreFromStateResumesPendingNightAction(t *testing.T) {
 		t.Fatal("timed out waiting for restored bot to resume pending night action")
 	}
 }
+
+type engineBackedDispatcher struct {
+	mu    sync.Mutex
+	state engine.State
+}
+
+func (d *engineBackedDispatcher) GetState() engine.State {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.state.Copy()
+}
+
+func (d *engineBackedDispatcher) DispatchAsync(cmd types.CommandEnvelope) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	evs, _, err := engine.HandleCommand(d.state.Copy(), cmd)
+	if err != nil {
+		return err
+	}
+	for _, ev := range evs {
+		var pl map[string]string
+		_ = json.Unmarshal(ev.Payload, &pl)
+		d.state.Reduce(engine.EventPayload{
+			Seq:     d.state.LastSeq + 1,
+			Type:    ev.EventType,
+			Actor:   ev.ActorUserID,
+			Payload: pl,
+		})
+	}
+	return nil
+}
+
+func TestManagerAddBotsSequentialAndConcurrentUniqueNamesAndSeats(t *testing.T) {
+	mgr := NewManager(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	st := engine.NewState("room-bots-uniq")
+	st.Phase = engine.PhaseLobby
+	st.MaxPlayers = 7
+	st.Players["human-1"] = engine.Player{UserID: "human-1", Name: "lsh", SeatNumber: 1, Alive: true}
+	st.SeatOrder = []string{"human-1"}
+
+	disp := &engineBackedDispatcher{state: st}
+
+	// Sequential +1 clicks (3 times)
+	for i := 0; i < 3; i++ {
+		ids, err := mgr.AddBots(context.Background(), AddBotsRequest{RoomID: st.RoomID, Count: 1}, disp)
+		if err != nil || len(ids) != 1 {
+			t.Fatalf("sequential +1 #%d failed: ids=%v err=%v", i+1, ids, err)
+		}
+	}
+
+	// Concurrent +1 clicks (3 more to reach 7/7, plus 1 overflow that must fail & roll back cleanly)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = mgr.AddBots(context.Background(), AddBotsRequest{RoomID: st.RoomID, Count: 1}, disp)
+		}()
+	}
+	wg.Wait()
+
+	finalState := disp.GetState()
+	if len(finalState.Players) != 7 {
+		t.Fatalf("expected exactly 7 seated players, got %d: %+v", len(finalState.Players), finalState.Players)
+	}
+	if got := mgr.BotCount(st.RoomID); got != 6 {
+		t.Fatalf("expected exactly 6 tracked bots after overflow rollback, got %d", got)
+	}
+
+	seenSeats := make(map[int]string, 7)
+	seenNames := make(map[string]string, 7)
+	for uid, p := range finalState.Players {
+		if prev, dup := seenSeats[p.SeatNumber]; dup {
+			t.Fatalf("duplicate seat %d between %s and %s", p.SeatNumber, prev, uid)
+		}
+		seenSeats[p.SeatNumber] = uid
+		if prev, dup := seenNames[p.Name]; dup {
+			t.Fatalf("duplicate bot name %q between %s and %s", p.Name, prev, uid)
+		}
+		seenNames[p.Name] = uid
+	}
+	for seat := 1; seat <= 7; seat++ {
+		if _, ok := seenSeats[seat]; !ok {
+			t.Fatalf("missing seat %d in final lobby seats: %+v", seat, seenSeats)
+		}
+	}
+}
