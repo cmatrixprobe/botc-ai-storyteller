@@ -260,7 +260,15 @@ export default {
     apiService.getAccessStatus().then(status => {
       if (initialInvite.roomId) {
         // Attempt in-game seat recovery or room-scoped QR invite login BEFORE prompting for passcode
-        return this.$store.dispatch("joinRoom", initialInvite).catch(() => {});
+        return this.$store.dispatch("joinRoom", initialInvite).catch(e => {
+          const msg = (e && e.message) || "";
+          if (msg && !/访问口令/i.test(msg)) {
+            this.$store.commit("ui/showToast", {
+              message: msg.replace(/^API error \d+:\s*/i, ""),
+              type: "error"
+            });
+          }
+        });
       }
       if (status && status.passcode_required && !apiService.passcode && !apiService.isAuthenticated) {
         return;

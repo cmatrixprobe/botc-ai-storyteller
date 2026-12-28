@@ -80,8 +80,12 @@
           <span class="dot"></span><span class="dot"></span><span class="dot"></span>
         </div>
         <div v-if="isRoomOwner" class="night-overlay__host-rescue">
-          <button class="night-overlay__rescue-btn" @click="requestHostSkipNight">
-            {{ confirmHostSkip ? '再次点击确认：跳过当前超时夜行动' : '房主应急：有人掉线？跳过当前夜行动' }}
+          <button
+            class="night-overlay__rescue-btn"
+            :disabled="skippingNight"
+            @click="requestHostSkipNight"
+          >
+            {{ skippingNight ? '正在跳过当前夜行动…' : (confirmHostSkip ? '再次点击确认：跳过当前超时夜行动' : '房主应急：有人掉线？跳过当前夜行动') }}
           </button>
         </div>
       </div>
@@ -160,8 +164,12 @@
           {{ $t('night.progress', { current: progress.current, total: progress.total }) }}
         </p>
         <div v-if="isRoomOwner" class="night-overlay__host-rescue">
-          <button class="night-overlay__rescue-btn" @click="requestHostSkipNight">
-            {{ confirmHostSkip ? '再次点击确认：跳过当前超时夜行动' : '房主应急：有人掉线？跳过当前夜行动' }}
+          <button
+            class="night-overlay__rescue-btn"
+            :disabled="skippingNight"
+            @click="requestHostSkipNight"
+          >
+            {{ skippingNight ? '正在跳过当前夜行动…' : (confirmHostSkip ? '再次点击确认：跳过当前超时夜行动' : '房主应急：有人掉线？跳过当前夜行动') }}
           </button>
         </div>
       </div>
@@ -184,17 +192,21 @@
 <script>
 import { mapState, mapGetters } from "vuex";
 import soundService from "../services/SoundService";
+import apiService from "../services/ApiService";
+import { syncRoomState } from "../store/plugins/ws_state_sync";
 
 export default {
   name: "NightOverlay",
   data() {
     return {
       confirmHostSkip: false,
-      confirmHostSkipTimer: null
+      confirmHostSkipTimer: null,
+      skippingNight: false,
+      nightSyncTimer: null
     };
   },
   computed: {
-    ...mapState(["isRoomOwner"]),
+    ...mapState(["roomId", "isRoomOwner"]),
     ...mapState("night", [
       "step", "roleId", "roleName", "abilityText",
       "actionType", "targets", "selectedTargets",
@@ -337,7 +349,9 @@ export default {
         this.$store.commit("night/setStep", "team_reveal");
         return;
       }
-      if (this.$store._pendingNightReset && !this.$store.state.night.pendingPrompt) {
+      const phase = this.$store.state.game.phase;
+      const alreadyOutOfNight = ['day', 'nomination', 'voting', 'ended'].includes(phase);
+      if (this.$store._pendingNightReset || alreadyOutOfNight) {
         this.$store._pendingNightReset = false;
         this.$store.commit("night/reset");
         if (this.$store._pendingMorningSpeech) {
@@ -383,8 +397,8 @@ export default {
         }
       }
     },
-    requestHostSkipNight() {
-      if (!this.isRoomOwner) return;
+    async requestHostSkipNight() {
+      if (!this.isRoomOwner || this.skippingNight) return;
       if (!this.confirmHostSkip) {
         this.confirmHostSkip = true;
         clearTimeout(this.confirmHostSkipTimer);
@@ -395,21 +409,100 @@ export default {
       }
       this.confirmHostSkip = false;
       clearTimeout(this.confirmHostSkipTimer);
-      this.$store.commit("sendCommand", {
-        type: "force_skip_night_action",
-        data: {}
-      });
+      const targetRid = this.roomId;
+      if (!targetRid) return;
+      this.skippingNight = true;
+      try {
+        const res = await apiService.forceSkipNight(targetRid);
+        if (res && res.state && this.$store.state.roomId === targetRid) {
+          if (res.status === 'already_day' || res.status === 'dawn') {
+            this.$store._pendingNightReset = false;
+          }
+          syncRoomState(res.state, this.$store);
+        }
+        if (res && res.status === 'already_day') {
+          this.$store._pendingNightReset = false;
+          this.$store.commit("night/reset");
+          this.$store.commit("ui/showToast", { message: "当前已进入白天，已自动同步画面", type: "info" });
+        } else if (res && res.status === 'dawn') {
+          this.$store.commit("ui/showToast", { message: "已跳过超时夜行动，天亮了！", type: "info" });
+        } else if (res && res.status === 'pending_ruling') {
+          this.$store.commit("ui/showToast", { message: "夜晚行动已收集完毕，等待说书人裁决", type: "info" });
+        } else if (res && res.status === 'skipped') {
+          const rem = Number(res.remaining) || 0;
+          const msg = rem > 0
+            ? `已跳过 1 个超时夜行动（剩余 ${rem} 个待行动）`
+            : "已跳过 1 个超时夜行动，正在结算天亮…";
+          this.$store.commit("ui/showToast", { message: msg, type: "info" });
+        }
+      } catch (e) {
+        const errMsg = (e && e.message) || "";
+        // Fallback to WS command only when connected to an older backend without the REST endpoint
+        if (errMsg.includes("404")) {
+          this.$store.commit("sendCommand", {
+            type: "force_skip_night_action",
+            data: {}
+          });
+          this.$store.commit("ui/showToast", { message: "已发送跳过指令，正在同步状态…", type: "info" });
+        } else {
+          this.$store.commit("ui/showToast", {
+            message: errMsg.replace(/^API error \d+:\s*/i, "") || "跳过夜行动失败，请重试",
+            type: "error"
+          });
+        }
+        apiService.getRoomState(targetRid).then(st => {
+          if (st && this.$store.state.roomId === targetRid) {
+            syncRoomState(st, this.$store);
+          }
+        }).catch(() => {});
+      } finally {
+        this.skippingNight = false;
+      }
+    },
+    startNightSyncPoll() {
+      this.stopNightSyncPoll();
+      this.nightSyncTimer = setInterval(() => {
+        const targetRid = this.roomId;
+        if (!targetRid || !this.showOverlay || !['sleeping', 'waiting'].includes(this.step)) {
+          this.stopNightSyncPoll();
+          return;
+        }
+        apiService.getRoomState(targetRid).then(st => {
+          if (st && this.$store.state.roomId === targetRid) {
+            syncRoomState(st, this.$store);
+          }
+        }).catch(() => {});
+      }, 4000);
+    },
+    stopNightSyncPoll() {
+      if (this.nightSyncTimer) {
+        clearInterval(this.nightSyncTimer);
+        this.nightSyncTimer = null;
+      }
     }
   },
   beforeDestroy() {
     clearTimeout(this.confirmHostSkipTimer);
+    this.stopNightSyncPoll();
   },
   watch: {
     step(newVal) {
-      if (newVal === 'sleeping' && this.$store.state.night.pendingPrompt) {
+      if ((newVal === 'sleeping' || newVal === 'waiting') && this.$store.state.night.pendingPrompt) {
         setTimeout(() => {
           this.$store.commit("night/consumePendingPrompt");
-        }, 1500);
+        }, 1200);
+      }
+      if (this.showOverlay && (newVal === 'sleeping' || newVal === 'waiting')) {
+        this.startNightSyncPoll();
+      } else {
+        this.stopNightSyncPoll();
+      }
+    },
+    showOverlay(visible) {
+      if (visible && (this.step === 'sleeping' || this.step === 'waiting')) {
+        this.startNightSyncPoll();
+      } else {
+        this.stopNightSyncPoll();
       }
     }
   }

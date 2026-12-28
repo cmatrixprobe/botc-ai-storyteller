@@ -135,6 +135,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 		r.Get("/{room_id}/replay", s.replay)
 		r.Get("/{room_id}/review", s.fetchReview)
 		r.Post("/{room_id}/bots", s.addBots)
+		r.Post("/{room_id}/force-skip-night", s.forceSkipNight)
 		r.Get("/{room_id}/manage-info", s.getRoomManageInfo)
 		r.Post("/{room_id}/takeover-bot", s.takeoverBot)
 		r.Post("/{room_id}/proxy", s.togglePlayerProxy)
@@ -871,6 +872,87 @@ func (s *Server) addBots(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(AddBotsResponse{BotIDs: botIDs, Count: len(botIDs)})
+}
+
+// forceSkipNight lets the room owner or human DM skip the currently blocking night action over HTTP REST,
+// returning the updated projected state and remaining action count so mobile/PWA clients recover immediately
+// even if WebSocket is disconnected or the room already transitioned to day.
+func (s *Server) forceSkipNight(w http.ResponseWriter, r *http.Request) {
+	userID := r.Context().Value(userIDKey).(string)
+	roomID := strings.TrimSpace(chi.URLParam(r, "room_id"))
+	ok, _, _ := s.store.IsMember(r.Context(), roomID, userID)
+	if !ok {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	ra, err := s.roomMgr.GetOrCreate(r.Context(), roomID)
+	if err != nil {
+		http.Error(w, "room error", http.StatusInternalServerError)
+		return
+	}
+	st := ra.GetState()
+	isOwner := st.OwnerID == userID
+	isDM := st.Players[userID].IsDM
+	if !isOwner && !isDM {
+		http.Error(w, "只有房主或说书人可以跳过超时夜行动", http.StatusForbidden)
+		return
+	}
+
+	writeResp := func(status string, cur engine.State) {
+		remaining := 0
+		if cur.Phase == engine.PhaseFirstNight || cur.Phase == engine.PhaseNight {
+			if cur.AwaitingRavenkeeper || cur.AwaitingBarberSwap {
+				remaining = 1
+			} else {
+				for _, a := range cur.NightActions {
+					if !a.Completed {
+						remaining++
+					}
+				}
+			}
+		}
+		viewer := projection.ViewerForState(cur, userID)
+		projected := projection.ProjectedState(cur, viewer)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":    status,
+			"phase":     string(cur.Phase),
+			"remaining": remaining,
+			"state":     projected,
+		})
+	}
+
+	if st.Phase != engine.PhaseFirstNight && st.Phase != engine.PhaseNight {
+		writeResp("already_day", st)
+		return
+	}
+
+	cmdID := uuid.NewString()
+	resp := ra.Dispatch(types.CommandEnvelope{
+		CommandID:      cmdID,
+		IdempotencyKey: cmdID,
+		RoomID:         roomID,
+		Type:           "force_skip_night_action",
+		ActorUserID:    userID,
+		Payload:        json.RawMessage(`{}`),
+	})
+	after := ra.GetState()
+	if resp.Err != nil {
+		if after.Phase != engine.PhaseFirstNight && after.Phase != engine.PhaseNight {
+			writeResp("already_day", after)
+			return
+		}
+		http.Error(w, resp.Err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	status := "skipped"
+	if after.Phase != engine.PhaseFirstNight && after.Phase != engine.PhaseNight {
+		status = "dawn"
+	} else if after.PendingRuling != nil {
+		status = "pending_ruling"
+	}
+	writeResp(status, after)
 }
 
 func (s *Server) llmHealth(w http.ResponseWriter, r *http.Request) {

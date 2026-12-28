@@ -95,4 +95,28 @@ func TestHostEmergencyControlsRenameKickSkipNightAndSkipVote(t *testing.T) {
 	if !hasTestEventType(evs, "vote.cast") || !hasTestEventType(evs, "nomination.resolved") {
 		t.Fatalf("expected vote.cast and nomination.resolved after force skip vote, got %+v", evs)
 	}
+
+	// 5. Force skip when night has NO remaining uncompleted actions still resolves to day instead of stalling!
+	stEmptyNight := NewState("empty-night-skip")
+	stEmptyNight.OwnerID = "host"
+	stEmptyNight.Phase = PhaseNight
+	stEmptyNight.NightCount = 2
+	stEmptyNight.SeatOrder = []string{"host", "p2", "p3"}
+	stEmptyNight.Players["host"] = Player{UserID: "host", Name: "玩家1", SeatNumber: 1, Alive: true, Team: "good", Role: "soldier", TrueRole: "soldier"}
+	stEmptyNight.Players["p2"] = Player{UserID: "p2", Name: "玩家2", SeatNumber: 2, Alive: true, Team: "good", Role: "saint", TrueRole: "saint"}
+	stEmptyNight.Players["p3"] = Player{UserID: "p3", Name: "玩家3", SeatNumber: 3, Alive: true, Team: "evil", Role: "imp", TrueRole: "imp"}
+	stEmptyNight.DemonID = "p3"
+	stEmptyNight.NightActions = []NightAction{{UserID: "p3", RoleID: "imp", Order: 1, Completed: true}}
+	evsEmpty, _, err := HandleCommand(stEmptyNight, types.CommandEnvelope{
+		CommandID:   "c5-empty-night",
+		RoomID:      stEmptyNight.RoomID,
+		Type:        "force_skip_night_action",
+		ActorUserID: "host",
+	})
+	if err != nil {
+		t.Fatalf("force_skip_night_action on empty/completed night failed: %v", err)
+	}
+	if !hasTestEventType(evsEmpty, "phase.day") {
+		t.Fatalf("expected phase.day when force-skipping stalled night with all actions completed, got %+v", evsEmpty)
+	}
 }

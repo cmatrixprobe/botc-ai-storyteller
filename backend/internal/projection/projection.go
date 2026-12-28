@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
 
@@ -204,6 +205,7 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		cp.NightActions = nil
 		cp.AIDecisionLog = nil
 		cp.PendingRuling = nil
+		cp.PendingNightPrompt = nil
 		cp.BMR = nil
 		cp.SnV = nil
 		cp.Exp = nil
@@ -215,6 +217,46 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		cp.AwaitingBarberSwap = false
 		cp.BarberSwapDemonID = ""
 		cp.PendingNightDeathSeats = nil
+
+		// Project the viewer's own currently-active night prompt (strictly self-only, zero leak about others)
+		// so page refreshes, app reopens, or dropped WS frames never strand the active player on "夜幕降临…".
+		if (state.Phase == engine.PhaseFirstNight || state.Phase == engine.PhaseNight) && state.PendingRuling == nil {
+			if state.AwaitingRavenkeeper && state.RavenkeeperPendingID == viewer.UserID {
+				cp.PendingNightPrompt = &engine.NightPromptInfo{
+					RoleID:     "ravenkeeper",
+					ActionType: "select_one",
+				}
+			} else if state.AwaitingBarberSwap && state.BarberSwapDemonID == viewer.UserID {
+				cp.PendingNightPrompt = &engine.NightPromptInfo{
+					RoleID:     "barber_swap",
+					ActionType: "select_two",
+				}
+			} else if !state.AwaitingRavenkeeper && !state.AwaitingBarberSwap {
+				for _, a := range state.NightActions {
+					if a.Completed {
+						continue
+					}
+					if a.UserID == viewer.UserID {
+						actionType := a.ActionType
+						if actionType == "" {
+							if r := game.GetRoleByID(a.RoleID); r != nil {
+								if state.Phase == engine.PhaseFirstNight {
+									actionType = string(r.FirstNightActionType)
+								} else {
+									actionType = string(r.NightActionType)
+								}
+							}
+						}
+						cp.PendingNightPrompt = &engine.NightPromptInfo{
+							RoleID:     a.RoleID,
+							ActionType: actionType,
+							Order:      a.Order,
+						}
+					}
+					break
+				}
+			}
+		}
 
 		// Project Philosopher's own gained ability role strictly to the Philosopher player (D05)
 		philAbilityForViewer := ""

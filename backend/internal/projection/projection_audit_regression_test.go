@@ -145,4 +145,34 @@ func TestProjection_N01_NoSecretStateLeakToNonDM(t *testing.T) {
 	if v3.Players["p1"].CerenovusMadRole != "" || v3.Players["p2"].MezephelesWord != "" {
 		t.Fatalf("privacy leak: p3 saw CerenovusMadRole or MezephelesWord: %+v", v3.Players)
 	}
+
+	// PendingNightPrompt must be projected STRICTLY to the currently-blocking player (zero leak to others)
+	stNight := engine.NewState("r-proj-prompt")
+	stNight.Phase = engine.PhaseNight
+	stNight.NightCount = 2
+	stNight.Players["p1"] = engine.Player{UserID: "p1", SeatNumber: 1, Alive: true, Team: "evil", Role: "poisoner", TrueRole: "poisoner"}
+	stNight.Players["p2"] = engine.Player{UserID: "p2", SeatNumber: 2, Alive: true, Team: "good", Role: "fortuneteller", TrueRole: "fortuneteller"}
+	stNight.NightActions = []engine.NightAction{
+		{UserID: "p1", RoleID: "poisoner", ActionType: "select_one", Order: 1, Completed: true},
+		{UserID: "p2", RoleID: "fortuneteller", ActionType: "select_two", Order: 2, Completed: false},
+	}
+	vp1 := ProjectedState(stNight, types.Viewer{UserID: "p1", IsDM: false})
+	if vp1.PendingNightPrompt != nil {
+		t.Fatalf("privacy leak: p1 should NOT see p2's PendingNightPrompt, got %+v", vp1.PendingNightPrompt)
+	}
+	vp2 := ProjectedState(stNight, types.Viewer{UserID: "p2", IsDM: false})
+	if vp2.PendingNightPrompt == nil || vp2.PendingNightPrompt.RoleID != "fortuneteller" || vp2.PendingNightPrompt.ActionType != "select_two" {
+		t.Fatalf("expected p2 to recover PendingNightPrompt(fortuneteller/select_two), got %+v", vp2.PendingNightPrompt)
+	}
+
+	// Ravenkeeper second-phase wake also projects strictly to Ravenkeeper
+	stNight.AwaitingRavenkeeper = true
+	stNight.RavenkeeperPendingID = "p2"
+	vp2RK := ProjectedState(stNight, types.Viewer{UserID: "p2", IsDM: false})
+	if vp2RK.PendingNightPrompt == nil || vp2RK.PendingNightPrompt.RoleID != "ravenkeeper" || vp2RK.PendingNightPrompt.ActionType != "select_one" {
+		t.Fatalf("expected p2 to recover ravenkeeper PendingNightPrompt, got %+v", vp2RK.PendingNightPrompt)
+	}
+	if ProjectedState(stNight, types.Viewer{UserID: "p1", IsDM: false}).PendingNightPrompt != nil {
+		t.Fatal("privacy leak: p1 should NOT see p2's ravenkeeper PendingNightPrompt")
+	}
 }

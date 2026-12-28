@@ -1280,35 +1280,36 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 			break
 		}
 	}
-	if blocking == nil {
-		return nil, nil, fmt.Errorf("all night actions already completed")
-	}
 
-	completionEvent := newEvent(cmd, "night.action.completed", map[string]string{
-		"user_id": blocking.UserID,
-		"role_id": blocking.RoleID,
-		"targets": "[]",
-		"result":  "skipped_by_host",
-	})
-	events := []types.Event{completionEvent}
-
-	allDone := true
-	for i, a := range state.NightActions {
-		if i == blockingIdx {
-			continue
-		}
-		if !a.Completed {
-			allDone = false
-			break
-		}
-	}
-	if !allDone {
-		events = append(events, buildNextPromptAfterIdx(cmd, state.NightActions, blockingIdx)...)
-		return events, acceptedResult(cmd.CommandID), nil
-	}
-
+	var events []types.Event
 	workingState := state.Copy()
-	applyEventsToState(&workingState, []types.Event{completionEvent})
+	if blocking != nil {
+		completionEvent := newEvent(cmd, "night.action.completed", map[string]string{
+			"user_id": blocking.UserID,
+			"role_id": blocking.RoleID,
+			"targets": "[]",
+			"result":  "skipped_by_host",
+		})
+		events = append(events, completionEvent)
+
+		allDone := true
+		for i, a := range state.NightActions {
+			if i == blockingIdx {
+				continue
+			}
+			if !a.Completed {
+				allDone = false
+				break
+			}
+		}
+		if !allDone {
+			events = append(events, buildNextPromptAfterIdx(cmd, state.NightActions, blockingIdx)...)
+			return events, acceptedResult(cmd.CommandID), nil
+		}
+		applyEventsToState(&workingState, []types.Event{completionEvent})
+	} else if hasHumanDM(workingState) && workingState.PendingRuling != nil {
+		return nil, nil, fmt.Errorf("夜晚行动已收集完毕，等待说书人确认裁决后天亮")
+	}
 
 	if hasHumanDM(workingState) {
 		events = append(events, buildNightRulingPendingEvent(workingState, cmd, judge))

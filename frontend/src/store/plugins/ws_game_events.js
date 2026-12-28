@@ -7,7 +7,7 @@ import apiService from "../../services/ApiService";
 import soundService from "../../services/SoundService";
 import voiceService from "../../services/VoiceService";
 import i18n from "../../i18n";
-import { syncRoomState } from "./ws_state_sync";
+import { syncRoomState, buildNightPromptTargets } from "./ws_state_sync";
 
 let _dmRefreshTimer = null;
 let _voteCloseTimer = null;
@@ -685,37 +685,11 @@ function handleNightActionPrompt(d, store, isReplay = false) {
   const roleName = i18n.te('roles.' + nightRoleId) ? i18n.t('roles.' + nightRoleId) : (nightRoleData ? nightRoleData.name : nightRoleId);
   const abilityText = i18n.te('roles.' + nightRoleId + '_ability') ? i18n.t('roles.' + nightRoleId + '_ability') : (nightRoleData ? nightRoleData.ability : '');
   const actionType = d.action_type || 'passive';
-  let targets = [];
-  if (actionType === 'select_one' || actionType === 'select_two' || actionType === 'select_three' || actionType === 'select_one_and_role') {
-    targets = store.state.players.players
-      .filter(p => isNightActionTargetAllowed(nightRoleId, p))
-      .sort((a, b) => a.seatIndex - b.seatIndex)
-      .map(p => ({ seatIndex: p.seatIndex, id: p.id }));
-  } else if (actionType === 'select_dead') {
-    targets = store.state.players.players
-      .filter(p => p && !p.isAlive && !p.isMe)
-      .sort((a, b) => a.seatIndex - b.seatIndex)
-      .map(p => ({ seatIndex: p.seatIndex, id: p.id }));
-  }
+  const targets = buildNightPromptTargets(nightRoleId, actionType, store.state.players.players);
   store.commit('night/queuePrompt', { roleId: nightRoleId, roleName, abilityText, actionType, targets });
   if (!isReplay) {
     soundService.playWakeChime();
   }
-}
-
-function isNightActionTargetAllowed(roleId, player) {
-  if (!player) return false;
-  if (roleId === 'imp' || roleId === 'pithag' || roleId === 'cerenovus' || roleId === 'barber_swap') return true;
-  if (roleId === 'poisoner' || roleId === 'pukka' || roleId === 'shabaloth' || roleId === 'po' ||
-      roleId === 'zombuul' || roleId === 'assassin' || roleId === 'godfather' ||
-      roleId === 'fanggu' || roleId === 'vigormortis' || roleId === 'nodashii' || roleId === 'vortox' ||
-      roleId === 'witch' || roleId === 'dreamer' || roleId === 'seamstress') {
-    return !player.isMe;
-  }
-  if (roleId === 'innkeeper' || roleId === 'fortuneteller') {
-    return player.isAlive;
-  }
-  return !player.isMe && player.isAlive;
 }
 
 const ACTION_VERB_CN = {

@@ -189,6 +189,7 @@ export default {
       statsData: null,
       activeRooms: [],
       activeRoomsTimer: null,
+      activeRoomsRetryTimers: [],
       onVisibilityRefresh: null,
       passcodeTimer: null,
       loading: false,
@@ -196,6 +197,9 @@ export default {
     };
   },
   computed: {
+    playerId() {
+      return this.$store.state.playerId;
+    },
     showTopRecoverable() {
       if (!this.recoverableRoom) return false;
       const rid = this.recoverableRoom.roomId;
@@ -222,6 +226,14 @@ export default {
       return "历史战绩";
     }
   },
+  watch: {
+    playerId(val) {
+      if (val) {
+        this.loadActiveRooms();
+        this.refreshRecoverableRoom();
+      }
+    }
+  },
   async mounted() {
     const parsed = parseRoomHash(window.location.hash);
     if (parsed.roomId) {
@@ -230,31 +242,66 @@ export default {
     }
     const status = await apiService.getAccessStatus();
     this.passcodeRequired = !!(status && status.passcode_required);
-    this.recoverableRoom = await apiService.checkSavedRoomRecoverable();
+    // Load active rooms, recoverable session, and stats in parallel so reopened apps show rooms immediately
     this.loadStatsPreview();
-    this.loadActiveRooms();
+    await Promise.all([
+      this.refreshRecoverableRoom(),
+      this.loadActiveRooms()
+    ]);
+    // Fast cold-start retries if network/auth wasn't ready on first paint (avoids waiting 8s for interval)
+    if (!this.activeRooms.length) {
+      [1200, 3000].forEach(delay => {
+        const tid = setTimeout(() => {
+          if (!this.activeRooms.length) {
+            this.loadActiveRooms();
+            this.refreshRecoverableRoom();
+          }
+        }, delay);
+        this.activeRoomsRetryTimers.push(tid);
+      });
+    }
     this.activeRoomsTimer = setInterval(() => {
       if (typeof document === "undefined" || document.visibilityState === "visible") {
         this.loadActiveRooms();
       }
     }, 8000);
     this.onVisibilityRefresh = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
         this.loadActiveRooms();
+        this.refreshRecoverableRoom();
       }
     };
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", this.onVisibilityRefresh);
     }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", this.onVisibilityRefresh);
+      window.addEventListener("pageshow", this.onVisibilityRefresh);
+      window.addEventListener("focus", this.onVisibilityRefresh);
+    }
   },
   beforeDestroy() {
     clearTimeout(this.passcodeTimer);
     clearInterval(this.activeRoomsTimer);
-    if (this.onVisibilityRefresh && typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", this.onVisibilityRefresh);
+    this.activeRoomsRetryTimers.forEach(t => clearTimeout(t));
+    this.activeRoomsRetryTimers = [];
+    if (this.onVisibilityRefresh) {
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", this.onVisibilityRefresh);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", this.onVisibilityRefresh);
+        window.removeEventListener("pageshow", this.onVisibilityRefresh);
+        window.removeEventListener("focus", this.onVisibilityRefresh);
+      }
     }
   },
   methods: {
+    async refreshRecoverableRoom() {
+      try {
+        this.recoverableRoom = await apiService.checkSavedRoomRecoverable();
+      } catch (_e) { /* keep current */ }
+    },
     async loadStatsPreview() {
       if (this.passcodeRequired && !this.passcode) {
         this.statsData = null;
@@ -310,8 +357,13 @@ export default {
         try {
           await this.$store.dispatch("rejoinSavedRoom", saved);
           return;
-        } catch (_e) {
-          apiService.clearRoomSession(rm.room_id);
+        } catch (e) {
+          const msg = (e && e.message) || "";
+          // Only clear saved room session when server explicitly reports unauthorized/missing room;
+          // keep the saved identity intact on transient mobile network glitches!
+          if (/401|403|404|不存在/i.test(msg)) {
+            apiService.clearRoomSession(rm.room_id);
+          }
         } finally {
           this.loading = false;
         }

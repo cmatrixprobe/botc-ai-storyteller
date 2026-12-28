@@ -111,9 +111,9 @@ const mutations = {
       state.step = 'role_reveal';
     }
   },
-  /** Queue a night prompt; only wake if already sleeping */
+  /** Queue a night prompt; wake immediately if sleeping or waiting */
   queuePrompt(state, data) {
-    if (state.step === 'sleeping') {
+    if (state.step === 'sleeping' || state.step === 'waiting') {
       state.isMyTurn = true;
       state.step = 'woken';
       state.roleId = data.roleId || '';
@@ -128,9 +128,9 @@ const mutations = {
       state.pendingPrompt = data;
     }
   },
-  /** Consume queued prompt when entering sleeping */
+  /** Consume queued prompt when entering sleeping or waiting */
   consumePendingPrompt(state) {
-    if (state.pendingPrompt && state.step === 'sleeping') {
+    if (state.pendingPrompt && (state.step === 'sleeping' || state.step === 'waiting')) {
       const p = state.pendingPrompt;
       state.pendingPrompt = null;
       state.isMyTurn = true;

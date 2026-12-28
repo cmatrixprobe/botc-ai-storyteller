@@ -211,9 +211,18 @@ type State struct {
 	Config                GameConfig         `json:"config"`
 	AIDecisionLog         []AIDecisionEntry  `json:"ai_decision_log"`
 	PendingRuling         *NightRulingDraft  `json:"pending_ruling,omitempty"`
+	PendingNightPrompt    *NightPromptInfo   `json:"pending_night_prompt,omitempty"` // Strictly projected only to the currently-prompted viewer
 	BMR                   *BMRState          `json:"bmr,omitempty"`
 	SnV                   *SnVState          `json:"snv,omitempty"`
 	Exp                   *ExpState          `json:"exp,omitempty"`
+}
+
+// NightPromptInfo carries the viewer's own currently-active night prompt so page refreshes
+// or dropped WebSocket frames immediately recover the wake panel instead of stalling on sleeping.
+type NightPromptInfo struct {
+	RoleID     string `json:"role_id"`
+	ActionType string `json:"action_type"`
+	Order      int    `json:"order,omitempty"`
 }
 
 // ExpState holds state for the 8 experimental characters used by Broken Circles (bc),
@@ -493,6 +502,10 @@ func (s State) Copy() State {
 			}
 		}
 		cp.PendingRuling = &pr
+	}
+	if s.PendingNightPrompt != nil {
+		pnp := *s.PendingNightPrompt
+		cp.PendingNightPrompt = &pnp
 	}
 	cp.BMR = s.BMR.Copy()
 	cp.SnV = s.SnV.Copy()

@@ -454,6 +454,18 @@ class ApiService {
   }
 
   /**
+   * Force-skip the currently blocking night action via HTTP REST (owner or human DM).
+   * Works reliably even if WebSocket is reconnecting, and returns authoritative updated room state.
+   * Backend: POST /v1/rooms/{room_id}/force-skip-night
+   */
+  async forceSkipNight(roomId) {
+    return this._fetch(`/v1/rooms/${roomId}/force-skip-night`, {
+      method: 'POST',
+      body: JSON.stringify({})
+    });
+  }
+
+  /**
    * Fetch online spectators & currently AI-proxied human users in a room.
    * Backend: GET /v1/rooms/{room_id}/manage-info
    */

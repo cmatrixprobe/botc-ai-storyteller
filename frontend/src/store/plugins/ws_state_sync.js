@@ -108,19 +108,84 @@ export function syncRoomState(state, store, { adoptRoomId = false } = {}) {
   syncEvilTeamInfo(state, store);
 
   // Feedback #3: Restore NightOverlay when player reloads / reconnects via REST during first_night or night
-  // (e.g. WeChat / mobile refresh for passive roles like Undertaker on First Night).
+  // (e.g. WeChat / mobile refresh for passive roles like Undertaker on First Night), AND recover the viewer's
+  // own currently-active night prompt so refreshes or dropped WS frames never strand them on "夜幕降临…".
   const mySeat = store.state && store.state.seatIndex;
   const nightStep = store.state && store.state.night && store.state.night.step;
   if (!isMeDM && mySeat >= 1) {
-    if (state.phase === 'first_night' && nightStep === 'idle') {
-      store.commit('night/showRoleReveal');
-    } else if (state.phase === 'night' && nightStep === 'idle') {
-      store.commit('night/setStep', 'sleeping');
-    } else if ((state.phase === 'day' || state.phase === 'nomination' || state.phase === 'voting') &&
-               !store._pendingNightReset && nightStep && nightStep !== 'idle') {
-      store.commit('night/reset');
+    if (state.phase === 'first_night' || state.phase === 'night') {
+      if (nightStep === 'idle') {
+        if (state.phase === 'first_night') {
+          store.commit('night/showRoleReveal');
+        } else {
+          store.commit('night/setStep', 'sleeping');
+        }
+      }
+      if (state.pending_night_prompt && state.pending_night_prompt.role_id) {
+        const curStep = store.state && store.state.night && store.state.night.step;
+        if (['role_reveal', 'team_reveal', 'sleeping', 'waiting'].includes(curStep)) {
+          const pending = store.state.night.pendingPrompt;
+          const samePending = pending &&
+            pending.roleId === state.pending_night_prompt.role_id &&
+            pending.actionType === (state.pending_night_prompt.action_type || 'passive');
+          if (!samePending && (curStep === 'sleeping' || curStep === 'waiting' || !pending)) {
+            syncPendingNightPrompt(state.pending_night_prompt, store);
+          }
+        }
+      }
+    } else if (state.phase === 'day' || state.phase === 'nomination' || state.phase === 'voting') {
+      // Only defer night reset while actively reading a role/team/result card;
+      // never trap sleeping/waiting/woken/selecting screens once the server is already in Day!
+      const readingCard = store._pendingNightReset && ['role_reveal', 'team_reveal', 'result'].includes(nightStep);
+      if (!readingCard && nightStep && nightStep !== 'idle') {
+        store._pendingNightReset = false;
+        store.commit('night/reset');
+      }
     }
   }
+}
+
+function isNightActionTargetAllowed(roleId, player) {
+  if (!player) return false;
+  if (roleId === 'imp' || roleId === 'pithag' || roleId === 'cerenovus' || roleId === 'barber_swap') return true;
+  if (roleId === 'poisoner' || roleId === 'pukka' || roleId === 'shabaloth' || roleId === 'po' ||
+      roleId === 'zombuul' || roleId === 'assassin' || roleId === 'godfather' ||
+      roleId === 'fanggu' || roleId === 'vigormortis' || roleId === 'nodashii' || roleId === 'vortox' ||
+      roleId === 'witch' || roleId === 'dreamer' || roleId === 'seamstress') {
+    return !player.isMe;
+  }
+  if (roleId === 'innkeeper' || roleId === 'fortuneteller') {
+    return player.isAlive;
+  }
+  return !player.isMe && player.isAlive;
+}
+
+export function buildNightPromptTargets(nightRoleId, actionType, players) {
+  const list = Array.isArray(players) ? players : [];
+  if (actionType === 'select_one' || actionType === 'select_two' || actionType === 'select_three' || actionType === 'select_one_and_role') {
+    return list
+      .filter(p => isNightActionTargetAllowed(nightRoleId, p))
+      .sort((a, b) => a.seatIndex - b.seatIndex)
+      .map(p => ({ seatIndex: p.seatIndex, id: p.id }));
+  }
+  if (actionType === 'select_dead') {
+    return list
+      .filter(p => p && !p.isAlive && !p.isMe)
+      .sort((a, b) => a.seatIndex - b.seatIndex)
+      .map(p => ({ seatIndex: p.seatIndex, id: p.id }));
+  }
+  return [];
+}
+
+function syncPendingNightPrompt(prompt, store) {
+  const nightRoleId = prompt.role_id || '';
+  if (!nightRoleId) return;
+  const nightRoleData = store.getters && store.getters.rolesByKey ? store.getters.rolesByKey.get(nightRoleId) : null;
+  const roleName = i18n.te('roles.' + nightRoleId) ? i18n.t('roles.' + nightRoleId) : (nightRoleData ? nightRoleData.name : nightRoleId);
+  const abilityText = i18n.te('roles.' + nightRoleId + '_ability') ? i18n.t('roles.' + nightRoleId + '_ability') : (nightRoleData ? nightRoleData.ability : '');
+  const actionType = prompt.action_type || 'passive';
+  const targets = buildNightPromptTargets(nightRoleId, actionType, store.state.players.players);
+  store.commit('night/queuePrompt', { roleId: nightRoleId, roleName, abilityText, actionType, targets });
 }
 
 function syncEvilTeamInfo(state, store) {

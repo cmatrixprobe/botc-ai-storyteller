@@ -693,11 +693,31 @@ export default {
     advanceToNight() {
       this.$store.dispatch("advancePhase", "night");
     },
-    forceSkipNight() {
-      this.$store.commit("sendCommand", {
-        type: "force_skip_night_action",
-        data: {}
-      });
+    async forceSkipNight() {
+      const targetRid = this.$store.state.roomId;
+      if (!targetRid) return;
+      try {
+        const res = await apiService.forceSkipNight(targetRid);
+        if (res && res.state && this.$store.state.roomId === targetRid) {
+          syncRoomState(res.state, this.$store);
+        }
+        if (res && res.status === 'skipped') {
+          const rem = Number(res.remaining) || 0;
+          this.$store.commit("ui/showToast", {
+            message: rem > 0 ? `已跳过 1 个夜行动（剩余 ${rem} 个）` : "夜晚行动已全部完成",
+            type: "info"
+          });
+        } else if (res && res.status === 'pending_ruling') {
+          this.$store.commit("ui/showToast", { message: "夜晚行动已收集完毕，请在上方裁决后天亮", type: "info" });
+        } else if (res && (res.status === 'dawn' || res.status === 'already_day')) {
+          this.$store.commit("ui/showToast", { message: "已推进到白天", type: "info" });
+        }
+      } catch (_e) {
+        this.$store.commit("sendCommand", {
+          type: "force_skip_night_action",
+          data: {}
+        });
+      }
     },
     sendAnnouncement() {
       const msg = (this.announceText || "").trim();
