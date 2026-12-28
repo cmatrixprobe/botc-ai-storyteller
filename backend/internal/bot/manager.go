@@ -188,12 +188,14 @@ func (m *Manager) AddBots(ctx context.Context, req AddBotsRequest, dispatcher Co
 // OnEvent broadcasts an event to all bots in a room.
 // If a bot is kicked/leaves via player.left or replaced via bot.taken_over, also removes it from memory.
 func (m *Manager) OnEvent(ctx context.Context, roomID string, ev types.Event) {
-	if ev.EventType == "player.left" || ev.EventType == "bot.taken_over" {
+	if ev.EventType == "player.left" || ev.EventType == "bot.taken_over" || ev.EventType == "seat.rebound" {
 		var pl map[string]string
 		_ = json.Unmarshal(ev.Payload, &pl)
 		removeUID := ""
 		if ev.EventType == "bot.taken_over" {
 			removeUID = pl["bot_user_id"]
+		} else if ev.EventType == "seat.rebound" {
+			removeUID = pl["old_user_id"]
 		} else {
 			removeUID = pl["user_id"]
 			if removeUID == "" {

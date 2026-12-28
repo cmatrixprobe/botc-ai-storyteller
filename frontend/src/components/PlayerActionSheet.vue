@@ -81,6 +81,14 @@
           </button>
           <button
             class="action-sheet__action manage"
+            v-if="canManageOfflineSeat"
+            @click="openTakeoverPicker"
+          >
+            <font-awesome-icon icon="users" />
+            <span>重新分配此座位（原玩家离线时可用）</span>
+          </button>
+          <button
+            class="action-sheet__action manage"
             v-if="canToggleTargetProxy"
             :disabled="proxyBusy"
             @click="toggleTargetProxy"
@@ -113,7 +121,7 @@
             ← 返回
           </button>
           <p class="action-sheet__takeover-hint">
-            选择当前房间里正在观战的好友，立即接管 {{ targetSeatIndex }}号机器人（继承角色、生死与投票权）：
+            选择当前房间里正在观战的好友，立即接管 {{ targetSeatIndex }}号{{ isTargetBot ? '机器人' : '离线' }}座位（继承角色、生死与投票权）：
           </p>
           <div v-if="loadingSpectators" class="action-sheet__takeover-empty">正在读取在线观战列表...</div>
           <div v-else-if="spectators.length === 0" class="action-sheet__takeover-empty">
@@ -245,6 +253,15 @@ export default {
     },
     canManageTargetBot() {
       return this.canManageRoom && this.isTargetBot && this.phase !== "ended";
+    },
+    canManageOfflineSeat() {
+      return !!(
+        this.canManageRoom &&
+        this.targetPlayer &&
+        !this.isTargetBot &&
+        !this.targetPlayer.isMe &&
+        this.phase !== "ended"
+      );
     },
     canToggleTargetProxy() {
       return this.canManageRoom && this.targetPlayer && !this.isTargetBot && this.phase !== "lobby" && this.phase !== "ended";

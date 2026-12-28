@@ -145,46 +145,39 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 	if _, exists := state.Players[cmd.ActorUserID]; exists {
 		return nil, nil, fmt.Errorf("player already joined")
 	}
-	if state.Phase != PhaseLobby {
-		return nil, nil, fmt.Errorf("cannot join after game started")
-	}
 
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
 
-	// Reclaim an offline same-nickname human seat atomically in Lobby (e.g. player switched browsers
-	// or refreshed with a new session) — keeps exact seat number and preserves room ownership!
+	// Reclaim an offline same-nickname human seat atomically in ANY phase (lobby or in-progress game,
+	// e.g. player switched browsers/origins and got a fresh quick-login user_id). Keeps exact seat number,
+	// role, alive state, night actions and room ownership instead of stranding the player as a spectator!
 	replaceOfflineUID := strings.TrimSpace(payload["replace_offline_user_id"])
-	if replaceOfflineUID != "" && replaceOfflineUID != cmd.ActorUserID && !strings.HasPrefix(replaceOfflineUID, "bot-") {
+	if replaceOfflineUID != "" && replaceOfflineUID != cmd.ActorUserID && !strings.HasPrefix(replaceOfflineUID, "bot-") && state.Phase != PhaseEnded {
 		if oldP, ok := state.Players[replaceOfflineUID]; ok && !oldP.IsDM {
 			name := strings.TrimSpace(payload["name"])
 			if name == "" || name == "Player" {
 				name = oldP.Name
 			}
+			if len([]rune(name)) > 20 {
+				name = string([]rune(name)[:20])
+			}
 			if name == "" {
 				name = fmt.Sprintf("玩家%d", oldP.SeatNumber)
 			}
-			evs := []types.Event{
-				newEvent(cmd, "player.left", map[string]string{
-					"user_id":     replaceOfflineUID,
-					"seat_number": fmt.Sprintf("%d", oldP.SeatNumber),
-					"reason":      "reclaimed_same_nickname",
-				}),
-				newEvent(cmd, "player.joined", map[string]string{
-					"role":        "player",
-					"name":        name,
-					"seat_number": fmt.Sprintf("%d", oldP.SeatNumber),
-				}),
-			}
-			if state.OwnerID == replaceOfflineUID {
-				evs = append(evs, newEvent(cmd, "owner.changed", map[string]string{
-					"old_owner":      replaceOfflineUID,
-					"new_owner":      cmd.ActorUserID,
-					"new_owner_name": name,
-				}))
-			}
-			return evs, acceptedResult(cmd.CommandID), nil
+			ev := newEvent(cmd, "seat.rebound", map[string]string{
+				"old_user_id": replaceOfflineUID,
+				"new_user_id": cmd.ActorUserID,
+				"name":        name,
+				"seat_number": fmt.Sprintf("%d", oldP.SeatNumber),
+				"reason":      "reclaimed_same_nickname",
+			})
+			return []types.Event{ev}, acceptedResult(cmd.CommandID), nil
 		}
+	}
+
+	if state.Phase != PhaseLobby {
+		return nil, nil, fmt.Errorf("cannot join after game started")
 	}
 
 	// Enforce MaxPlayers seat capacity so seated count never exceeds room limit (e.g. 9/7).

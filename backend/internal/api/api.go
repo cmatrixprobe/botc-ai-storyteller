@@ -408,15 +408,16 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 	if existing, ok := st.Players[userID]; ok {
 		return existing.SeatNumber, ""
 	}
-	if st.Phase != engine.PhaseLobby {
+	if st.Phase == engine.PhaseEnded {
 		return 0, ""
 	}
 	name := strings.TrimSpace(displayName)
 	joinPayload := map[string]string{"name": name}
 
-	// If a human rejoins a Lobby with a new session/browser using the same real nickname as an
-	// OFFLINE seated human (e.g. Seat 2 "lsh" after switching tabs/devices), reclaim that exact seat
-	// instead of creating a duplicate ghost seat or hitting "room is full"!
+	// If a human rejoins with a new session/browser/origin using the same real nickname as an
+	// OFFLINE seated human (e.g. Seat 1 "Cmatrix" after switching devices or origins), reclaim that
+	// exact seat — in lobby OR mid-game — preserving role/seat/alive/night actions without creating
+	// a duplicate spectator identity that leaves the game stuck waiting for the original seat.
 	if name != "" && !strings.EqualFold(name, "Player") && !strings.HasPrefix(name, "玩家") && !strings.HasPrefix(userID, "bot-") {
 		onlineSet := make(map[string]bool)
 		for _, uid := range ra.OnlineUserIDs() {
@@ -431,6 +432,11 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 				break
 			}
 		}
+	}
+
+	if st.Phase != engine.PhaseLobby && joinPayload["replace_offline_user_id"] == "" {
+		// In-progress game with no matching offline seat: join as spectator only.
+		return 0, ""
 	}
 
 	payload, _ := json.Marshal(joinPayload)
@@ -448,6 +454,16 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 	}
 	updated := ra.GetState()
 	if p, ok := updated.Players[userID]; ok {
+		// If the old identity had AI proxy enabled (temporary host fallback), disable it now that
+		// the real player reclaimed the seat so the human is prompted instead of the proxy bot.
+		if oldUID := joinPayload["replace_offline_user_id"]; oldUID != "" && s.botMgr != nil {
+			for _, pid := range s.botMgr.ProxyUserIDs(roomID) {
+				if pid == oldUID {
+					s.botMgr.SetProxyBot(context.Background(), roomID, oldUID, updated, ra, false)
+					break
+				}
+			}
+		}
 		return p.SeatNumber, ""
 	}
 	return 0, ""

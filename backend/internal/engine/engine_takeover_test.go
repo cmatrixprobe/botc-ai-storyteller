@@ -127,3 +127,84 @@ func TestSnVEmptyNightAutoAdvancesToDay(t *testing.T) {
 		t.Fatalf("expected empty SnV night to auto-dawn to Day 4, got phase=%s day=%d", st.Phase, st.DayCount)
 	}
 }
+
+func TestSeatReboundMidGamePreservesRoleSeatAndNightReference(t *testing.T) {
+	st := NewState("room-rebound")
+	st.Phase = PhaseFirstNight
+	st.OwnerID = "old-seat1"
+	st.Players["old-seat1"] = Player{
+		UserID: "old-seat1", Name: "Cmatrix", SeatNumber: 1,
+		Role: "empath", TrueRole: "empath", Team: "good", Alive: true, HasGhostVote: true,
+	}
+	st.Players["p2"] = Player{UserID: "p2", Name: "lsh", SeatNumber: 2, Role: "imp", TrueRole: "imp", Team: "evil", Alive: true}
+	st.SeatOrder = []string{"old-seat1", "p2"}
+	st.DemonID = "p2"
+	st.NightActions = []NightAction{{UserID: "old-seat1", RoleID: "empath", Order: 36, ActionType: "info"}}
+	st.CurrentAction = 0
+	st.SnV = &SnVState{CerenovusTargetID: "old-seat1"}
+
+	raw, _ := json.Marshal(map[string]string{
+		"name":                    "Cmatrix",
+		"replace_offline_user_id": "old-seat1",
+	})
+	evs, _, err := HandleCommand(st, types.CommandEnvelope{
+		CommandID:   "cmd-reclaim-midgame",
+		RoomID:      "room-rebound",
+		Type:        "join",
+		ActorUserID: "new-seat1",
+		Payload:     raw,
+	})
+	if err != nil || len(evs) != 1 || evs[0].EventType != "seat.rebound" {
+		t.Fatalf("expected seat.rebound event, got evs=%+v err=%v", evs, err)
+	}
+	applyEventsToState(&st, evs)
+	if _, oldExists := st.Players["old-seat1"]; oldExists {
+		t.Fatal("expected old identity removed from Players")
+	}
+	np, ok := st.Players["new-seat1"]
+	if !ok || np.SeatNumber != 1 || np.Role != "empath" || np.TrueRole != "empath" || np.Team != "good" || np.Name != "Cmatrix" {
+		t.Fatalf("expected role/seat preserved on new identity, got %+v", np)
+	}
+	if st.OwnerID != "new-seat1" {
+		t.Fatalf("expected OwnerID transferred, got %q", st.OwnerID)
+	}
+	if st.SeatOrder[0] != "new-seat1" {
+		t.Fatalf("expected SeatOrder preserved with new identity, got %+v", st.SeatOrder)
+	}
+	if len(st.NightActions) != 1 || st.NightActions[0].UserID != "new-seat1" {
+		t.Fatalf("expected pending NightAction rebound to new identity, got %+v", st.NightActions)
+	}
+	if st.SnV.CerenovusTargetID != "new-seat1" {
+		t.Fatalf("expected edition state reference rebound, got %+v", st.SnV)
+	}
+}
+
+func TestHostCanReassignOfflineHumanSeat(t *testing.T) {
+	st := NewState("room-host-rebind")
+	st.Phase = PhaseDay
+	st.OwnerID = "owner-1"
+	st.Players["owner-1"] = Player{UserID: "owner-1", Name: "房主", SeatNumber: 1, Alive: true}
+	st.Players["old-human"] = Player{UserID: "old-human", Name: "离线1号", SeatNumber: 2, Role: "chef", TrueRole: "chef", Team: "good", Alive: true}
+	st.SeatOrder = []string{"owner-1", "old-human"}
+
+	raw, _ := json.Marshal(map[string]string{
+		"bot_user_id":    "old-human",
+		"target_user_id": "new-man",
+		"target_name":    "新玩家",
+	})
+	evs, _, err := HandleCommand(st, types.CommandEnvelope{
+		CommandID:   "cmd-host-rebind",
+		RoomID:      "room-host-rebind",
+		Type:        "takeover_bot",
+		ActorUserID: "owner-1",
+		Payload:     raw,
+	})
+	if err != nil || len(evs) != 1 || evs[0].EventType != "seat.rebound" {
+		t.Fatalf("expected seat.rebound event, got evs=%+v err=%v", evs, err)
+	}
+	applyEventsToState(&st, evs)
+	np, ok := st.Players["new-man"]
+	if !ok || np.SeatNumber != 2 || np.TrueRole != "chef" || np.Name != "新玩家" {
+		t.Fatalf("expected human seat reassigned preserving role, got %+v", np)
+	}
+}

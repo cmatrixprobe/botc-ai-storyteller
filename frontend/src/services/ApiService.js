@@ -601,7 +601,8 @@ class ApiService {
     const headers = {};
     if (this._passcode) headers['X-Access-Passcode'] = this._passcode;
     if (this._token) headers['Authorization'] = `Bearer ${this._token}`;
-    const response = await fetch(`${API_BASE}/v1/rooms/active`, { headers });
+    const nameQs = this._displayName ? `?nickname=${encodeURIComponent(this._displayName)}` : '';
+    const response = await fetch(`${API_BASE}/v1/rooms/active${nameQs}`, { headers });
     if (!response.ok) return { rooms: [] };
     return response.json();
   }

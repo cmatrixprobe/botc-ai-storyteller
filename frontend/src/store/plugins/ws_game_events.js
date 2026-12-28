@@ -95,6 +95,24 @@ export function processGameEvent(pe, store, { isReplay = false } = {}) {
       }
       break;
     }
+    case 'seat.rebound': {
+      const seatNum = parseInt(eventData.seat_number, 10) || 0;
+      const targetName = eventData.name || `${seatNum}号玩家`;
+      if (!isReplay) {
+        if (store.state.roomId) {
+          apiService.getRoomState(store.state.roomId).then(st => {
+            syncRoomState(st, store);
+          }).catch(() => {});
+        }
+        store.commit('ui/showToast', {
+          message: eventData.new_user_id === apiService.userId
+            ? `你已回到 ${seatNum}号位，正在同步角色身份！`
+            : `${targetName} 已回到 ${seatNum}号座位`,
+          type: 'info'
+        });
+      }
+      break;
+    }
     case 'player.proxy.changed': {
       const uid = eventData.user_id || '';
       const enabled = eventData.enabled === 'true';

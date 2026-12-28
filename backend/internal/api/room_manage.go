@@ -92,12 +92,32 @@ func (s *Server) takeoverBot(w http.ResponseWriter, r *http.Request) {
 	isOwner := st.OwnerID == userID
 	isDM := st.Players[userID].IsDM
 	if !isOwner && !isDM {
-		http.Error(w, "只有房主或说书人可以分配真人接管机器人座位", http.StatusForbidden)
+		http.Error(w, "只有房主或说书人可以分配真人接管座位", http.StatusForbidden)
 		return
 	}
 
+	sourceUID := strings.TrimSpace(req.BotUserID)
+	if sourceUID == "" {
+		http.Error(w, "缺少目标座位", http.StatusBadRequest)
+		return
+	}
+	if !strings.HasPrefix(sourceUID, "bot-") {
+		// Reassigning an offline human seat: only allowed while that human has no active WS session.
+		oldP, exists := st.Players[sourceUID]
+		if !exists || oldP.IsDM {
+			http.Error(w, "目标座位不存在或为说书人", http.StatusBadRequest)
+			return
+		}
+		for _, onlineID := range ra.OnlineUserIDs() {
+			if onlineID == sourceUID {
+				http.Error(w, "该玩家当前在线，无法将其座位分配给其他人", http.StatusConflict)
+				return
+			}
+		}
+	}
+
 	payload, _ := json.Marshal(map[string]string{
-		"bot_user_id":    strings.TrimSpace(req.BotUserID),
+		"bot_user_id":    sourceUID,
 		"target_user_id": strings.TrimSpace(req.TargetUserID),
 		"target_name":    strings.TrimSpace(req.TargetName),
 	})
@@ -118,7 +138,7 @@ func (s *Server) takeoverBot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"status":         "ok",
-		"bot_user_id":    req.BotUserID,
+		"bot_user_id":    sourceUID,
 		"target_user_id": req.TargetUserID,
 	})
 }
