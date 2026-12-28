@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -15,8 +14,6 @@ type madnessStubJudge struct {
 	breakMadness bool
 	calls        int
 	lastExpected string
-	lastMessage  string
-	lastRecent   []game.ChatContextLine
 }
 
 func (m *madnessStubJudge) JudgeSetup(_ context.Context, _ game.SetupJudgeRequest) (*game.SetupJudgeDecision, error) {
@@ -34,8 +31,6 @@ func (m *madnessStubJudge) JudgeMayorBounce(_ context.Context, _ game.MayorBounc
 func (m *madnessStubJudge) JudgeSnVDecision(_ context.Context, req game.SnVDecisionRequest) (*game.SnVDecisionResult, error) {
 	m.calls++
 	m.lastExpected = req.ExpectedRole
-	m.lastMessage = req.ChatMessage
-	m.lastRecent = append([]game.ChatContextLine(nil), req.RecentMessages...)
 	return &game.SnVDecisionResult{BoolResult: m.breakMadness, Reasoning: "测试疯狂判定"}, nil
 }
 
@@ -363,7 +358,7 @@ func TestTabletopManualBreakMadnessAndMezephelesConfirm(t *testing.T) {
 	st.Phase = PhaseDay
 	st.DayCount = 1
 	st.DemonID = "fg"
-	st.SnV = &SnVState{CerenovusTargetID: "u1", CerenovusMadRole: "chef", CerenovusChosenTargetID: "u1", CerenovusChallengePending: true}
+	st.SnV = &SnVState{CerenovusTargetID: "u1", CerenovusMadRole: "chef"}
 	st.Players["u1"] = Player{UserID: "u1", Name: "甲", SeatNumber: 1, Alive: true, Team: "good", TrueRole: "savant", Role: "savant"}
 	st.Players["u2"] = Player{UserID: "u2", Name: "乙", SeatNumber: 2, Alive: true, Team: "good", TrueRole: "mutant", Role: "mutant", IsPoisoned: true}
 	st.Players["u3"] = Player{UserID: "u3", Name: "丙", SeatNumber: 3, Alive: true, Team: "good", TrueRole: "oracle", Role: "oracle"}
@@ -401,9 +396,6 @@ func TestTabletopManualBreakMadnessAndMezephelesConfirm(t *testing.T) {
 	}
 	if st.SnV.CerenovusTargetID != "" {
 		t.Fatalf("expected CerenovusTargetID cleared, got %q", st.SnV.CerenovusTargetID)
-	}
-	if st.SnV.CerenovusChosenTargetID != "" || st.SnV.CerenovusChallengePending {
-		t.Fatalf("expected Cerenovus chosen target and pending challenge cleared, got %+v", st.SnV)
 	}
 
 	// 2. Mezepheles tabletop verbal confirmation -> sets MezephelesPendingID -> converts Good player at night!
@@ -476,102 +468,5 @@ func TestTabletopManualBreakMadnessAndMezephelesConfirm(t *testing.T) {
 	applyEventsToState(&stCh, evsDis)
 	if stCh.SnV.CerenovusChallengePending {
 		t.Fatal("expected CerenovusChallengePending cleared after dismiss")
-	}
-}
-
-func TestMadnessCheckReceivesRecentPublicChatContextAndDeathClearsPending(t *testing.T) {
-	st := NewState("r-mad-ctx")
-	st.Edition = "snv"
-	st.Phase = PhaseDay
-	st.DayCount = 1
-	st.DemonID = "fg"
-	st.SnV = &SnVState{
-		CerenovusActorID:          "cere",
-		CerenovusChosenTargetID:   "vic",
-		CerenovusTargetID:         "vic",
-		CerenovusMadRole:          "chef",
-		CerenovusChallengePending: true,
-	}
-	st.Players["vic"] = Player{UserID: "vic", Name: "受害者", SeatNumber: 1, Alive: true, Team: "good", TrueRole: "savant", Role: "savant"}
-	st.Players["norm"] = Player{UserID: "norm", Name: "普通人", SeatNumber: 2, Alive: true, Team: "good", TrueRole: "oracle", Role: "oracle"}
-	st.Players["cere"] = Player{UserID: "cere", Name: "洗脑师", SeatNumber: 3, Alive: true, Team: "evil", TrueRole: "cerenovus", Role: "cerenovus"}
-	st.Players["fg"] = Player{UserID: "fg", Name: "方古", SeatNumber: 4, Alive: true, Team: "evil", TrueRole: "fanggu", Role: "fanggu"}
-
-	mj := &madnessStubJudge{breakMadness: false}
-	// Prior public chat by another player must be stored in State.RecentPublicChats.
-	evs1, _, err := HandleCommandWithJudge(st, types.CommandEnvelope{
-		CommandID: "chat-1", RoomID: st.RoomID, Type: "public_chat", ActorUserID: "norm",
-		Payload: []byte(`{"message":"我觉得1号可能被洗脑了"}`),
-	}, mj)
-	if err != nil {
-		t.Fatalf("normal public_chat failed: %v", err)
-	}
-	applyEventsToState(&st, evs1)
-	if len(st.RecentPublicChats) != 1 {
-		t.Fatalf("expected 1 recent public chat, got %d", len(st.RecentPublicChats))
-	}
-
-	// Whisper must NOT enter public chat context.
-	evsW, _, err := HandleCommand(st, types.CommandEnvelope{
-		CommandID: "wh-1", RoomID: st.RoomID, Type: "whisper", ActorUserID: "norm",
-		Payload: []byte(`{"to_user_id":"vic","message":"私聊不应进入公屏上下文"}`),
-	})
-	if err != nil {
-		t.Fatalf("whisper failed: %v", err)
-	}
-	applyEventsToState(&st, evsW)
-	if len(st.RecentPublicChats) != 1 {
-		t.Fatalf("whisper must not be stored as public chat, got %d", len(st.RecentPublicChats))
-	}
-
-	// Current target message invokes judge with prior public chat as context.
-	evs2, _, err := HandleCommandWithJudge(st, types.CommandEnvelope{
-		CommandID: "chat-2", RoomID: st.RoomID, Type: "public_chat", ActorUserID: "vic",
-		Payload: []byte(`{"message":"对，我就是"}`),
-	}, mj)
-	if err != nil {
-		t.Fatalf("target public_chat failed: %v", err)
-	}
-	applyEventsToState(&st, evs2)
-	if mj.calls != 1 || mj.lastExpected != "chef" {
-		t.Fatalf("expected 1 madness_check with chef, got calls=%d expected=%q", mj.calls, mj.lastExpected)
-	}
-	if mj.lastMessage != "对，我就是" {
-		t.Fatalf("unexpected current chat message %q", mj.lastMessage)
-	}
-	if len(mj.lastRecent) != 1 || mj.lastRecent[0].SenderName != "普通人" || mj.lastRecent[0].SenderSeat != 2 ||
-		mj.lastRecent[0].Message != "我觉得1号可能被洗脑了" {
-		t.Fatalf("unexpected recent chat context: %+v", mj.lastRecent)
-	}
-
-	// Bounded ring buffer keeps only the newest maxRecentPublicChats entries.
-	for i := 0; i < maxRecentPublicChats+3; i++ {
-		st.Reduce(EventPayload{
-			Type: "public.chat",
-			Payload: map[string]string{
-				"sender_name": "普通人",
-				"sender_seat": "2",
-				"message":     fmt.Sprintf("msg-%d", i),
-			},
-		})
-	}
-	if len(st.RecentPublicChats) != maxRecentPublicChats {
-		t.Fatalf("expected recent chats capped at %d, got %d", maxRecentPublicChats, len(st.RecentPublicChats))
-	}
-	if st.RecentPublicChats[len(st.RecentPublicChats)-1].Message != fmt.Sprintf("msg-%d", maxRecentPublicChats+2) {
-		t.Fatalf("unexpected newest recent chat: %+v", st.RecentPublicChats[len(st.RecentPublicChats)-1])
-	}
-
-	// Death of the Cerenovus target clears active madness, pending challenge and Cerenovus target choice.
-	applyEventsToState(&st, []types.Event{newEvent(types.CommandEnvelope{RoomID: st.RoomID}, "player.died", map[string]string{
-		"user_id": "vic",
-		"cause":   "execution",
-	})})
-	if st.Players["vic"].Alive {
-		t.Fatal("expected target to be dead")
-	}
-	if st.SnV.CerenovusTargetID != "" || st.SnV.CerenovusMadRole != "" ||
-		st.SnV.CerenovusChosenTargetID != "" || st.SnV.CerenovusChallengePending {
-		t.Fatalf("expected Cerenovus state cleared after target death, got %+v", st.SnV)
 	}
 }

@@ -532,7 +532,7 @@ export default {
       return this.myRoleId === "cerenovus" && this.cerenovusTargetSeat > 0;
     },
     canBreakMadness() {
-      return this.isMeAlive && !!(this.cerenovusMadRole || this.myRoleId === "mutant");
+      return !!(this.cerenovusMadRole || this.myRoleId === "mutant");
     },
     mezephelesWord() {
       return (this.myRole && this.myRole.mezephelesWord) || "";

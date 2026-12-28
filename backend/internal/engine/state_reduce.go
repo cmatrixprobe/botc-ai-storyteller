@@ -7,12 +7,9 @@ package engine
 import (
 	"encoding/json"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
-
-const maxRecentPublicChats = 12
 
 // Reduce applies an event to the state.
 func (s *State) Reduce(event EventPayload) {
@@ -191,9 +188,7 @@ func (s *State) Reduce(event EventPayload) {
 		s.reducePlayerUnpoison(event.Payload["user_id"])
 	case "demon.changed":
 		s.reduceDemonChanged(event)
-	case "public.chat":
-		s.reducePublicChat(event)
-	case "whisper.sent", "evil_team.chat":
+	case "public.chat", "whisper.sent", "evil_team.chat":
 		// Just increment chat seq
 	case "ai.decision":
 		s.reduceAIDecision(event)
@@ -601,52 +596,11 @@ func (s *State) reduceExecutionResolved(event EventPayload) {
 	s.reducePlayerDied(executedID)
 }
 
-func (s *State) reducePublicChat(event EventPayload) {
-	msg := strings.TrimSpace(event.Payload["message"])
-	if msg == "" {
-		return
-	}
-	if runes := []rune(msg); len(runes) > 240 {
-		msg = string(runes[:240]) + "…"
-	}
-	seat := 0
-	if raw := event.Payload["sender_seat"]; raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			seat = n
-		}
-	}
-	s.RecentPublicChats = append(s.RecentPublicChats, PublicChatLine{
-		SenderName: strings.TrimSpace(event.Payload["sender_name"]),
-		SenderSeat: seat,
-		Message:    msg,
-	})
-	if len(s.RecentPublicChats) > maxRecentPublicChats {
-		s.RecentPublicChats = append([]PublicChatLine(nil), s.RecentPublicChats[len(s.RecentPublicChats)-maxRecentPublicChats:]...)
-	}
-}
-
 func (s *State) reducePlayerDied(userID string) {
 	if p, ok := s.Players[userID]; ok {
 		p.Alive = false
 		s.Players[userID] = p
 	}
-	if s.SnV == nil {
-		return
-	}
-	if s.SnV.CerenovusTargetID != userID && s.SnV.CerenovusChosenTargetID != userID {
-		return
-	}
-	snv := s.SnV.Copy()
-	if snv.CerenovusTargetID == userID {
-		snv.CerenovusTargetID = ""
-		snv.CerenovusMadRole = ""
-		snv.CerenovusChallengePending = false
-	}
-	if snv.CerenovusChosenTargetID == userID {
-		snv.CerenovusChosenTargetID = ""
-		snv.CerenovusChallengePending = false
-	}
-	s.SnV = snv
 }
 
 func (s *State) reducePlayerFlag(userID string, flag string) {
@@ -954,7 +908,6 @@ func (s *State) reduceRoomReset() {
 	s.Winner = ""
 	s.WinReason = ""
 	s.GameRecap = ""
-	s.RecentPublicChats = []PublicChatLine{}
 	s.PhaseStartedAt = 0
 	s.PhaseEndsAt = 0
 	s.ExtensionsUsed = 0

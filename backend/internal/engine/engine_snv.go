@@ -1,11 +1,10 @@
 // engine_snv.go — 《梦殒春宵》（Sects & Violets）全 25 角色自动规则引擎与 AI 创意裁决集成
 //
 // 完整实现：
-//
-//	镇民(13)：钟表匠、筑梦师、舞蛇人、数学家、卖花女孩、城镇公告员、神谕者、博学者、女裁缝、哲学家、艺术家、杂耍艺人、贤者
-//	外来者(4)：畸形秀演员、心上人、理发师、呆瓜
-//	爪牙(4)：镜像双子、女巫、洗脑师、麻脸巫婆
-//	恶魔(4)：方古、亡骨魔、诺-达鲺、涡流
+//   镇民(13)：钟表匠、筑梦师、舞蛇人、数学家、卖花女孩、城镇公告员、神谕者、博学者、女裁缝、哲学家、艺术家、杂耍艺人、贤者
+//   外来者(4)：畸形秀演员、心上人、理发师、呆瓜
+//   爪牙(4)：镜像双子、女巫、洗脑师、麻脸巫婆
+//   恶魔(4)：方古、亡骨魔、诺-达鲺、涡流
 package engine
 
 import (
@@ -1504,12 +1503,11 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 
 	gctx := buildGameContextWithJudge(state, judge)
 	dec, err := snvJudge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
-		Kind:           "madness_check",
-		Board:          game.BuildBoardSnapshot(gctx),
-		ActorUserID:    cmd.ActorUserID,
-		ChatMessage:    msg,
-		RecentMessages: recentChatContext(state, 8),
-		ExpectedRole:   expectedRole,
+		Kind:         "madness_check",
+		Board:        game.BuildBoardSnapshot(gctx),
+		ActorUserID:  cmd.ActorUserID,
+		ChatMessage:  msg,
+		ExpectedRole: expectedRole,
 	})
 	if err != nil || dec == nil || !dec.BoolResult {
 		return nil
@@ -1544,8 +1542,6 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 		snvCopy := stateCopy.SnV.Copy()
 		snvCopy.CerenovusTargetID = ""
 		snvCopy.CerenovusMadRole = ""
-		snvCopy.CerenovusChosenTargetID = ""
-		snvCopy.CerenovusChallengePending = false
 		patchEv := emitSnVPatchEvent(cmd, snvCopy)
 		events = append(events, patchEv)
 		applyEventsToState(&stateCopy, []types.Event{patchEv})
@@ -1556,26 +1552,6 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 	applyEventsToState(&stateCopy, hookEvs)
 	events = append(events, checkWinCondition(stateCopy, cmd)...)
 	return events
-}
-
-// recentChatContext converts the tail of State.RecentPublicChats into judge context lines.
-func recentChatContext(state State, limit int) []game.ChatContextLine {
-	if len(state.RecentPublicChats) == 0 || limit <= 0 {
-		return nil
-	}
-	start := len(state.RecentPublicChats) - limit
-	if start < 0 {
-		start = 0
-	}
-	out := make([]game.ChatContextLine, 0, len(state.RecentPublicChats)-start)
-	for _, line := range state.RecentPublicChats[start:] {
-		out = append(out, game.ChatContextLine{
-			SenderName: line.SenderName,
-			SenderSeat: line.SenderSeat,
-			Message:    line.Message,
-		})
-	}
-	return out
 }
 
 // handleBreakMadness lets a player who intentionally broke Cerenovus or Mutant madness during
@@ -1626,7 +1602,6 @@ func handleBreakMadness(state State, cmd types.CommandEnvelope) ([]types.Event, 
 		snvCopy := stateCopy.SnV.Copy()
 		snvCopy.CerenovusTargetID = ""
 		snvCopy.CerenovusMadRole = ""
-		snvCopy.CerenovusChosenTargetID = ""
 		snvCopy.CerenovusChallengePending = false
 		patchEv := emitSnVPatchEvent(cmd, snvCopy)
 		events = append(events, patchEv)
