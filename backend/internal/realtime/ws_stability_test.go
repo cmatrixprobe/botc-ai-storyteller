@@ -337,6 +337,84 @@ func TestWS_ConcurrentBroadcastAndCloseRaceFree(t *testing.T) {
 	wg.Wait()
 }
 
+// TestWS_RematchReplaySkipsOldGameEndedAndRoomSwitchUpdatesOnlineCount verifies:
+// 1. Rejoining a room after a finished match + room.reset (LastSeq=0) never replays Match #1's game.ended/phase/chat.
+// 2. Switching WS subscription from Room A to Room B immediately decrements Room A's OnlineCount to 0.
+func TestWS_RematchReplaySkipsOldGameEndedAndRoomSwitchUpdatesOnlineCount(t *testing.T) {
+	_, st, jwtMgr, roomMgr, ts, cleanup := setupTestWSServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	roomA := "room-rematch-a"
+	roomB := "room-rematch-b"
+	userID := "u-host"
+	now := time.Now().UTC()
+	_ = st.CreateRoom(ctx, store.Room{ID: roomA, CreatedBy: userID, DMUserID: userID, Status: "lobby", CreatedAt: now})
+	_ = st.CreateRoom(ctx, store.Room{ID: roomB, CreatedBy: userID, DMUserID: userID, Status: "lobby", CreatedAt: now})
+	_ = st.AddRoomMember(ctx, store.RoomMember{RoomID: roomA, UserID: userID, Role: "player", Joined: now})
+	_ = st.AddRoomMember(ctx, store.RoomMember{RoomID: roomB, UserID: userID, Role: "player", Joined: now})
+
+	evs := []store.StoredEvent{
+		{RoomID: roomA, Seq: 1, EventID: "e1", EventType: "player.joined", ActorUserID: userID, PayloadJSON: `{"name":"lsh","role":"player","seat_number":"1"}`, ServerTime: now},
+		{RoomID: roomA, Seq: 2, EventID: "e2", EventType: "game.started", ActorUserID: userID, PayloadJSON: `{}`, ServerTime: now},
+		{RoomID: roomA, Seq: 3, EventID: "e3", EventType: "phase.day", ActorUserID: "sys", PayloadJSON: `{"night_deaths":"[]"}`, ServerTime: now},
+		{RoomID: roomA, Seq: 4, EventID: "e4", EventType: "public.chat", ActorUserID: userID, PayloadJSON: `{"message":"match1-chat","sender_seat":"1"}`, ServerTime: now},
+		{RoomID: roomA, Seq: 5, EventID: "e5", EventType: "game.ended", ActorUserID: "sys", PayloadJSON: `{"winner":"good","reason":"恶魔死亡"}`, ServerTime: now},
+		{RoomID: roomA, Seq: 6, EventID: "e6", EventType: "room.reset", ActorUserID: userID, PayloadJSON: `{"reset_by":"u-host"}`, ServerTime: now},
+		{RoomID: roomA, Seq: 7, EventID: "e7", EventType: "room.settings.changed", ActorUserID: userID, PayloadJSON: `{"edition":"tb"}`, ServerTime: now},
+	}
+	if err := st.AppendEvents(ctx, roomA, evs, nil, nil); err != nil {
+		t.Fatalf("append events: %v", err)
+	}
+
+	tok, _ := jwtMgr.Generate(userID)
+	conn := dialTestWS(t, ts, tok)
+	defer conn.Close()
+
+	writeWSJSON(t, conn, WSMessage{
+		Type:      "subscribe",
+		RequestID: "sub-a",
+		Payload:   mustMarshal(SubscribePayload{RoomID: roomA, LastSeq: 0}),
+	})
+
+	var replayedTypes []string
+	for {
+		m := readWSMsg(t, conn, 3*time.Second)
+		if m.Type == "event" {
+			var pe types.ProjectedEvent
+			_ = json.Unmarshal(m.Payload, &pe)
+			replayedTypes = append(replayedTypes, pe.EventType)
+			if pe.EventType == "game.ended" || pe.EventType == "phase.day" || pe.EventType == "public.chat" || pe.EventType == "room.reset" {
+				t.Fatalf("stale pre-reset match event leaked during replay: %s (all=%v)", pe.EventType, replayedTypes)
+			}
+		} else if m.Type == "subscribed" {
+			break
+		}
+	}
+	if roomMgr.OnlineCount(roomA) != 1 {
+		t.Fatalf("expected roomA OnlineCount=1, got %d", roomMgr.OnlineCount(roomA))
+	}
+
+	// Switch same WS session to roomB -> roomA OnlineCount must drop immediately to 0!
+	writeWSJSON(t, conn, WSMessage{
+		Type:      "subscribe",
+		RequestID: "sub-b",
+		Payload:   mustMarshal(SubscribePayload{RoomID: roomB, LastSeq: 0}),
+	})
+	for {
+		m := readWSMsg(t, conn, 3*time.Second)
+		if m.Type == "subscribed" && m.RequestID == "sub-b" {
+			break
+		}
+	}
+	if got := roomMgr.OnlineCount(roomA); got != 0 {
+		t.Fatalf("expected roomA OnlineCount=0 after switching to roomB, got %d", got)
+	}
+	if got := roomMgr.OnlineCount(roomB); got != 1 {
+		t.Fatalf("expected roomB OnlineCount=1, got %d", got)
+	}
+}
+
 func TestWSDisconnectAfterDestroyRoomDoesNotSpawnZombieActor(t *testing.T) {
 	_, st, jwtMgr, roomMgr, ts, cleanup := setupTestWSServer(t)
 	defer cleanup()

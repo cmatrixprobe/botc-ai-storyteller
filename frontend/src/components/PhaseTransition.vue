@@ -60,7 +60,10 @@ export default {
   },
   watch: {
     phase(newPhase, oldPhase) {
-      if (!newPhase || newPhase === oldPhase || newPhase === 'lobby') return;
+      if (!newPhase || !oldPhase || newPhase === oldPhase || newPhase === 'lobby') return;
+      // Never pop full-screen phase banners ("游戏结束" / "首夜降临") during WS historical catch-up or on Home
+      if (this.$store.$ws && this.$store.$ws._isReplaying) return;
+      if (this.$store.state.ui && this.$store.state.ui.screen === 'home') return;
       // Don't slam the black curtain on top of first-night role reveal
       if (newPhase === 'first_night' && this.isNightCardBlocking) {
         return;

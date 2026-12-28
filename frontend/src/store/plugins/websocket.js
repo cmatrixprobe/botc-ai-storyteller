@@ -99,8 +99,22 @@ export class WebSocketManager {
         this._store.commit('setReconnecting', true);
       }
     };
+    const onPageHide = () => {
+      // Gracefully send WS close frame when closing tab or backgrounding PWA so server drops online_count immediately
+      if (this._socket && this._socket.readyState === WebSocket.OPEN) {
+        const sock = this._socket;
+        this._socket = null;
+        sock.onopen = null;
+        sock.onmessage = null;
+        sock.onclose = null;
+        sock.onerror = null;
+        this._stopPing();
+        try { sock.close(1000); } catch (_e) { /* ignore */ }
+      }
+    };
     document.addEventListener('visibilitychange', onResume);
     window.addEventListener('pageshow', onResume);
+    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
   }
@@ -462,6 +476,7 @@ export default store => {
       case 'setRoomId':
         if (payload) { ws.connect(payload); } else { ws.disconnect(); }
         break;
+      case 'resetRoom':
       case 'disconnect':
         ws.disconnect();
         break;

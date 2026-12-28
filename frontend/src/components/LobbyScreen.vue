@@ -140,37 +140,39 @@
     <!-- Card 3: Edition Picker + Team Preview + Start Game (Owner / DM) -->
     <section class="lobby-card" v-if="canManageRoom">
       <div class="lobby-row lobby-row--tight">
-        <span class="lobby-section-title">选择剧本</span>
-        <span class="lobby-teams" v-if="teamPreview">{{ teamPreview }}</span>
+        <div class="lobby-edition-head">
+          <span class="lobby-section-title">选择剧本</span>
+          <span class="lobby-teams" v-if="teamPreview">{{ teamPreview }}</span>
+        </div>
+        <button
+          class="lobby-pill-btn lobby-pill-btn--compact"
+          :class="{ active: customRoles.length > 0 }"
+          @click="showCustomRoles = true"
+        >
+          <font-awesome-icon icon="sliders-h" />
+          <span>{{ customRoles.length > 0 ? `自选 (${customRoles.length})` : '自选板子' }}</span>
+        </button>
       </div>
 
       <EditionPicker @change="onEditionChange" />
 
       <div class="lobby-divider-line"></div>
 
-      <!-- Discussion Timer + Custom Roles Board -->
-      <div class="lobby-row lobby-row--wrap">
+      <!-- Discussion Timer (compact single-row layout for mobile) -->
+      <div class="lobby-timer-row">
+        <span class="lobby-label">讨论计时</span>
         <div class="lobby-timer-group">
-          <span class="lobby-label">讨论计时</span>
           <button
             v-for="opt in timerOptions"
             :key="opt.sec"
-            class="lobby-pill-btn"
+            class="lobby-pill-btn lobby-timer-pill"
             :class="{ active: discussionDurationSec === opt.sec }"
             @click="setDiscussionTimerOption(opt.sec)"
           >{{ opt.label }}</button>
         </div>
-        <button
-          class="lobby-pill-btn"
-          :class="{ active: customRoles.length > 0 }"
-          @click="showCustomRoles = true"
-        >
-          <font-awesome-icon icon="sliders-h" />
-          <span>{{ customRoles.length > 0 ? `已自选板子 (${customRoles.length})` : '自选板子' }}</span>
-        </button>
       </div>
       <p v-if="discussionDurationSec === -1" class="lobby-timer-note">
-        随人数递减：每天按存活人数 × 1 分钟自动计时（最少 3 分钟，最多 15 分钟）
+        动态计时：每天按存活人数 × 1 分钟自动递减（最少 3 分，最多 15 分）
       </p>
 
       <CustomRolesModal v-if="showCustomRoles" @close="showCustomRoles = false" />
@@ -234,12 +236,11 @@ export default {
       showCustomRoles: false,
       showWechatTip: typeof navigator !== "undefined" && /MicroMessenger/i.test(navigator.userAgent || ""),
       timerOptions: [
-        { sec: 0, label: "不限时" },
-        { sec: -1, label: "随人数递减" },
+        { sec: 0, label: "不限" },
+        { sec: -1, label: "动态" },
         { sec: 300, label: "5分" },
         { sec: 480, label: "8分" },
-        { sec: 720, label: "12分" },
-        { sec: 900, label: "15分" }
+        { sec: 720, label: "12分" }
       ],
       lanHost: "",
       qrDataUrl: "",
@@ -699,11 +700,38 @@ export default {
   gap: 8px;
 }
 
+.lobby-edition-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lobby-pill-btn--compact {
+  padding: 4px 9px;
+  font-size: 0.72rem;
+}
+
+.lobby-timer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
 .lobby-timer-group {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lobby-timer-pill {
+  padding: 4px 8px;
+  font-size: 0.72rem;
+  white-space: nowrap;
 }
 
 .lobby-timer-note {

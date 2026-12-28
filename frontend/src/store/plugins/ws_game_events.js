@@ -221,7 +221,7 @@ export function processGameEvent(pe, store, { isReplay = false } = {}) {
       store.commit('setCustomRoles', []);
       voiceService.setAutoNightMuted(false);
       store.commit('ui/setScreen', 'lobby');
-      if (store.state.roomId) {
+      if (!isReplay && store.state.roomId) {
         apiService.getRoomState(store.state.roomId).then(st => {
           syncRoomState(st, store);
         }).catch(() => {});

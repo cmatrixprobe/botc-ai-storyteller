@@ -51,14 +51,32 @@ type CommandPayload struct {
 }
 
 const (
-	wsReadWait       = 90 * time.Second
-	wsPingPeriod     = 25 * time.Second
+	wsReadWait       = 45 * time.Second
+	wsPingPeriod     = 15 * time.Second
 	wsWriteWait      = 15 * time.Second
 	wsEnqueueTimeout = 2 * time.Second
 	wsSendBufSize    = 512
 	wsWorkBufSize    = 64
 	wsHistoryBatch   = 200
 )
+
+// isMatchScopedEvent returns true for gameplay/phase/chat events belonging to a single match
+// that should not be replayed from earlier finished games before the latest room.reset.
+func isMatchScopedEvent(eventType string) bool {
+	switch eventType {
+	case "game.started", "phase.first_night", "phase.night", "phase.day", "phase.nomination",
+		"nomination.created", "defense.progress", "defense.ended", "vote.cast",
+		"nomination.resolved", "execution.resolved", "player.died", "player.executed",
+		"player.revived", "role.assigned", "role.changed", "bluffs.assigned",
+		"team.recognition", "night.action.prompt", "night.action.completed", "night.info",
+		"game.ended", "game.recap", "slayer.shot", "time.extended", "timer.set",
+		"reminder.added", "player.alignment.changed", "public.chat", "whisper.sent",
+		"evil_team.chat":
+		return true
+	default:
+		return false
+	}
+}
 
 type WSServer struct {
 	upgrader     websocket.Upgrader
@@ -380,6 +398,14 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		s.sendError(reqID, "internal", "cannot load room")
 		return
 	}
+	if oldRoom, oldSubID := s.getSubscription(); oldRoom != "" && oldSubID != "" && oldRoom != payload.RoomID {
+		if s.voiceHub != nil {
+			s.voiceHub.UnregisterSession(oldRoom, s.id, s.userID)
+		}
+		if oldRA := s.roomMgr.Get(oldRoom); oldRA != nil {
+			oldRA.Unsubscribe(oldSubID)
+		}
+	}
 	s.setSubscription(payload.RoomID, s.id)
 	viewer := projection.ViewerForState(ra.GetState(), s.userID)
 	ra.Subscribe(s.id, &room.Subscriber{
@@ -396,10 +422,14 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		return
 	}
 	// Paginate historical catch-up cleanly across >200 event games without ever blocking on dead clients.
-	// When LastSeq == 0, scope chat/gameplay replay to the latest match (skip chat from games before the last room.reset/game.started).
+	// When LastSeq == 0:
+	//   - Skip all match-scoped events from earlier finished matches before the latest room.reset
+	//     (so rejoining a rematch room never replays old game.ended / deaths / night logs!).
+	//   - Scope chat replay to the latest match boundary (room.reset or game.started).
 	afterSeq := payload.LastSeq
 	runningState := baseState
 	var replayBatches [][]store.StoredEvent
+	lastResetSeq := int64(0)
 	lastMatchBoundarySeq := int64(0)
 	for {
 		batch, err := s.store.LoadEventsAfter(ctx, payload.RoomID, afterSeq, wsHistoryBatch)
@@ -412,7 +442,10 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		}
 		if payload.LastSeq == 0 {
 			for _, e := range batch {
-				if e.EventType == "room.reset" || e.EventType == "game.started" {
+				if e.EventType == "room.reset" {
+					lastResetSeq = e.Seq
+					lastMatchBoundarySeq = e.Seq
+				} else if e.EventType == "game.started" {
 					lastMatchBoundarySeq = e.Seq
 				}
 			}
@@ -426,6 +459,12 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 	for _, batch := range replayBatches {
 		evList := storedEventsToEvents(batch)
 		for _, pe := range projection.ProjectEventStream(runningState, evList, s.userID) {
+			if lastResetSeq > 0 && pe.Seq < lastResetSeq && (isMatchScopedEvent(pe.EventType) || pe.EventType == "room.reset") {
+				continue
+			}
+			if lastResetSeq > 0 && pe.Seq == lastResetSeq && pe.EventType == "room.reset" {
+				continue
+			}
 			if lastMatchBoundarySeq > 0 && pe.Seq < lastMatchBoundarySeq &&
 				(pe.EventType == "public.chat" || pe.EventType == "whisper.sent" || pe.EventType == "evil_team.chat") {
 				continue
