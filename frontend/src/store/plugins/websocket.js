@@ -40,6 +40,7 @@ const WS_URL = process.env.VUE_APP_WS_URL || DEFAULT_WS_URL;
 const PING_INTERVAL_MS = 18000;
 const PONG_TIMEOUT_MS = 9000;
 const RESUME_PROBE_TIMEOUT_MS = 4000;
+const CONNECT_TIMEOUT_MS = 8000;
 const INITIAL_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 30000;
 
@@ -50,11 +51,13 @@ export class WebSocketManager {
     this._pingTimer = null;
     this._pongTimeoutTimer = null;
     this._pongDeadlineAt = 0;
+    this._connectTimer = null;
     this._reconnectTimer = null;
     this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
     this._maxReconnectDelay = MAX_RECONNECT_DELAY_MS;
     this._lastSeq = 0;
     this._isReplaying = false;
+    this._consecutiveHandshakeFailures = 0;
     this._pingInterval = PING_INTERVAL_MS;
     this._pongTimeoutMs = PONG_TIMEOUT_MS;
     this._resumeProbeTimeoutMs = RESUME_PROBE_TIMEOUT_MS;
@@ -108,17 +111,43 @@ export class WebSocketManager {
       return;
     }
     this._clearReconnectTimer();
+    this._clearConnectTimer();
     this.disconnect({ preserveSeq });
     const token = apiService.token;
-    if (!token) return;
+    if (!token) {
+      // Wait for auth to recover instead of staying silently stuck on "未连接"
+      this._roomId = roomId;
+      this._store.commit('setReconnecting', true);
+      apiService.ensureAuth().then(() => {
+        if (this._roomId === roomId && apiService.token) {
+          this.connect(roomId, { preserveSeq: true });
+        }
+      }).catch(() => {
+        this._scheduleReconnect();
+      });
+      return;
+    }
 
     this._roomId = roomId;
+    this._store.commit('setReconnecting', true);
     const wsUrl = `${WS_URL}?token=${encodeURIComponent(token)}`;
     const ws = new WebSocket(wsUrl);
     this._socket = ws;
+    let opened = false;
+
+    // Guard against iOS Safari / WeChat / reverse-proxy wedged CONNECTING handshakes on refresh
+    this._connectTimer = setTimeout(() => {
+      this._connectTimer = null;
+      if (this._socket === ws && ws.readyState === WebSocket.CONNECTING) {
+        this._forceReconnect();
+      }
+    }, CONNECT_TIMEOUT_MS);
 
     ws.onopen = () => {
       if (this._socket !== ws) return;
+      opened = true;
+      this._clearConnectTimer();
+      this._consecutiveHandshakeFailures = 0;
       this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
       this._isOffline = false;
       this._store.commit('setConnected', true);
@@ -135,15 +164,26 @@ export class WebSocketManager {
       this._handleMessage(event.data);
     };
 
-    ws.onclose = (event) => {
+    ws.onclose = () => {
       if (this._socket !== ws) return;
+      this._clearConnectTimer();
       this._socket = null;
       this._stopPing();
       this._pendingRequests = {};
       this._store.commit('setConnected', false);
       this._store.commit('vote/setVotePending', false);
-      if (event.code !== 1000 && this._roomId) {
+      // Intentional disconnect() detaches onclose before closing, so ANY onclose reaching here
+      // while _roomId is active (even code 1000 from Caddy/iOS reload) MUST auto-reconnect!
+      if (this._roomId) {
         this._store.commit('setReconnecting', true);
+        if (!opened) {
+          this._consecutiveHandshakeFailures++;
+          if (this._consecutiveHandshakeFailures >= 2) {
+            // Probe REST /state so an expired/invalid JWT auto-refreshes via ApiService._fetch 401 handler
+            this._consecutiveHandshakeFailures = 0;
+            this._fetchRoomState();
+          }
+        }
         this._scheduleReconnect();
       }
     };
@@ -156,6 +196,7 @@ export class WebSocketManager {
   disconnect({ preserveSeq = false } = {}) {
     const prevRoomId = this._roomId;
     this._stopPing();
+    this._clearConnectTimer();
     this._clearReconnectTimer();
     if (!preserveSeq) {
       if (prevRoomId) {
@@ -336,6 +377,13 @@ export class WebSocketManager {
       this._pongTimeoutTimer = null;
     }
     this._pongDeadlineAt = 0;
+  }
+
+  _clearConnectTimer() {
+    if (this._connectTimer) {
+      clearTimeout(this._connectTimer);
+      this._connectTimer = null;
+    }
   }
 
   _clearReconnectTimer() {

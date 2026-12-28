@@ -8,7 +8,8 @@
         v-if="roomId"
         class="top-bar__status"
         :class="statusClass"
-        :title="statusTitle"
+        :title="connected ? statusTitle : '点击立即重连'"
+        @click="onStatusClick"
       >
         <span class="top-bar__dot"></span>
         <span class="top-bar__status-text">{{ statusText }}</span>
@@ -178,6 +179,11 @@ export default {
     clearInterval(this.tickHandle);
   },
   methods: {
+    onStatusClick() {
+      if (!this.connected && this.$store.$ws) {
+        this.$store.$ws._forceReconnect();
+      }
+    },
     toggleVoicePanel() {
       this.$store.commit("voice/togglePanel");
     },
