@@ -14,18 +14,21 @@ import (
 )
 
 type Config struct {
-	HTTPAddr          string
-	StaticDir         string // Optional directory containing built frontend/dist for single-port NAS deployment
-	DataDir           string // Directory for persistent server-side JSON data (e.g. match_history.json)
-	AccessPasscode    string // Optional shared passcode to protect public-internet deployments & LLM quota
-	WSReadBufferSize  int
-	WSWriteBufferSize int
-	DBDSN             string
-	RedisAddr         string
-	JWTSecret         string
-	SnapshotInterval  int64
-	PrometheusAddr    string
-	TraceStdout       bool
+	HTTPAddr  string
+	StaticDir string // Optional directory containing built frontend/dist for single-port NAS deployment
+	DataDir   string // Directory for persistent server-side JSON data (e.g. match_history.json)
+	// HistoryExcludeNicknames lists nicknames (case-insensitive) whose matches are never
+	// persisted to history/leaderboard, e.g. QA or test accounts. Env: HISTORY_EXCLUDE_NICKNAMES (comma separated).
+	HistoryExcludeNicknames []string
+	AccessPasscode          string // Optional shared passcode to protect public-internet deployments & LLM quota
+	WSReadBufferSize        int
+	WSWriteBufferSize       int
+	DBDSN                   string
+	RedisAddr               string
+	JWTSecret               string
+	SnapshotInterval        int64
+	PrometheusAddr          string
+	TraceStdout             bool
 
 	// RabbitMQ configuration
 	RabbitMQURL string
@@ -37,9 +40,9 @@ type Config struct {
 
 	// AutoDM configuration
 	AutoDMEnabled          bool
-	AutoDMNarrationEnabled bool // When false (default), AI only performs setup composition & balance rulings without spamming public chat
+	AutoDMNarrationEnabled bool   // When false (default), AI only performs setup composition & balance rulings without spamming public chat
 	AutoDMLLMProvider      string // "openai", "gemini", "deepseek", or "custom"
-	HTTPSProxy        string // Proxy URL, e.g., "http://127.0.0.1:7890"
+	HTTPSProxy             string // Proxy URL, e.g., "http://127.0.0.1:7890"
 
 	AutoDMLLMBaseURL string
 	AutoDMLLMAPIKey  string
@@ -67,6 +70,18 @@ func getEnv(key, def string) string {
 		return def
 	}
 	return v
+}
+
+// splitCSV splits a comma separated env value into trimmed, non-empty items.
+func splitCSV(v string) []string {
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if item := strings.TrimSpace(p); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func getEnvInt(key string, def int) int {
@@ -180,18 +195,19 @@ func Load() Config {
 	}
 
 	return Config{
-		HTTPAddr:          getEnv("HTTP_ADDR", ":8080"),
-		StaticDir:         getEnv("STATIC_DIR", ""),
-		DataDir:           getEnv("DATA_DIR", "./data"),
-		AccessPasscode:    strings.TrimSpace(getEnv("ACCESS_PASSCODE", "")),
-		WSReadBufferSize:  getEnvInt("WS_READ_BUFFER", 4096),
-		WSWriteBufferSize: getEnvInt("WS_WRITE_BUFFER", 4096),
-		DBDSN:             getEnv("DB_DSN", "memory"),
-		RedisAddr:         getEnv("REDIS_ADDR", ""),
-		JWTSecret:         getEnv("JWT_SECRET", "dev-secret-change"),
-		SnapshotInterval:  int64(getEnvInt("SNAPSHOT_INTERVAL", 50)),
-		PrometheusAddr:    getEnv("PROM_ADDR", ":9090"),
-		TraceStdout:       getEnvBool("TRACE_STDOUT", false),
+		HTTPAddr:                getEnv("HTTP_ADDR", ":8080"),
+		StaticDir:               getEnv("STATIC_DIR", ""),
+		DataDir:                 getEnv("DATA_DIR", "./data"),
+		HistoryExcludeNicknames: splitCSV(getEnv("HISTORY_EXCLUDE_NICKNAMES", "")),
+		AccessPasscode:          strings.TrimSpace(getEnv("ACCESS_PASSCODE", "")),
+		WSReadBufferSize:        getEnvInt("WS_READ_BUFFER", 4096),
+		WSWriteBufferSize:       getEnvInt("WS_WRITE_BUFFER", 4096),
+		DBDSN:                   getEnv("DB_DSN", "memory"),
+		RedisAddr:               getEnv("REDIS_ADDR", ""),
+		JWTSecret:               getEnv("JWT_SECRET", "dev-secret-change"),
+		SnapshotInterval:        int64(getEnvInt("SNAPSHOT_INTERVAL", 50)),
+		PrometheusAddr:          getEnv("PROM_ADDR", ":9090"),
+		TraceStdout:             getEnvBool("TRACE_STDOUT", false),
 
 		// RabbitMQ (empty = disabled, falls back to direct in-process async execution)
 		RabbitMQURL: getEnv("RABBITMQ_URL", ""),
@@ -205,10 +221,10 @@ func Load() Config {
 		AutoDMEnabled:          getEnvBool("AUTODM_ENABLED", true) && apiKey != "",
 		AutoDMNarrationEnabled: getEnvBool("AUTODM_NARRATION_ENABLED", false),
 		AutoDMLLMProvider:      provider,
-		AutoDMLLMBaseURL:  baseURL,
-		AutoDMLLMAPIKey:   apiKey,
-		AutoDMLLMModel:    model,
-		AutoDMLLMTimeout:  time.Duration(getEnvInt("AUTODM_LLM_TIMEOUT_SEC", 30)) * time.Second,
+		AutoDMLLMBaseURL:       baseURL,
+		AutoDMLLMAPIKey:        apiKey,
+		AutoDMLLMModel:         model,
+		AutoDMLLMTimeout:       time.Duration(getEnvInt("AUTODM_LLM_TIMEOUT_SEC", 30)) * time.Second,
 
 		// Google Gemini specific
 		GeminiAPIKey: geminiKey,

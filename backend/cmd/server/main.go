@@ -209,6 +209,9 @@ func main() {
 	}
 
 	historyStore, histErr := stats.NewHistoryStore(cfg.DataDir)
+	if histErr == nil {
+		historyStore.SetExcludeNicknames(cfg.HistoryExcludeNicknames)
+	}
 	if histErr != nil {
 		logger.Warn("failed to load persisted match history, starting with empty history",
 			zap.String("data_dir", cfg.DataDir), zap.Error(histErr))

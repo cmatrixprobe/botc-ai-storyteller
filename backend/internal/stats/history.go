@@ -127,6 +127,9 @@ type HistoryStore struct {
 	maxMatches int
 	matches    []MatchRecord
 	aliases    map[string]PlayerAlias // canonicalNickKey(alias) -> PlayerAlias
+
+	// excludeNicknames (canonicalNickKey form) are never recorded, so QA/test accounts do not pollute history.
+	excludeNicknames map[string]struct{}
 }
 
 // NewHistoryStore initializes a HistoryStore backed by <dataDir>/match_history.json.
@@ -230,6 +233,38 @@ func (h *HistoryStore) saveToDiskLocked() error {
 	return nil
 }
 
+// SetExcludeNicknames marks nicknames (case-insensitive) whose matches must never be recorded.
+// Used for QA/test accounts so they stay out of history and the leaderboard.
+func (h *HistoryStore) SetExcludeNicknames(names []string) {
+	if len(names) == 0 {
+		h.excludeNicknames = nil
+		return
+	}
+	set := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		if key := canonicalNickKey(n); key != "" {
+			set[key] = struct{}{}
+		}
+	}
+	h.excludeNicknames = set
+}
+
+// hasExcludedPlayer reports whether any non-bot participant uses an excluded nickname.
+func (h *HistoryStore) hasExcludedPlayer(players []MatchPlayer) bool {
+	if len(h.excludeNicknames) == 0 {
+		return false
+	}
+	for _, p := range players {
+		if p.IsBot {
+			continue
+		}
+		if _, hit := h.excludeNicknames[canonicalNickKey(p.Nickname)]; hit {
+			return true
+		}
+	}
+	return false
+}
+
 // RecordFromState extracts and persists a completed game's authoritative match record.
 // Deduplicates by roomID + endSeq so the same match is never recorded twice.
 func (h *HistoryStore) RecordFromState(roomID string, endSeq int64, st engine.State, finishedAt time.Time) (*MatchRecord, bool, error) {
@@ -294,6 +329,11 @@ func (h *HistoryStore) RecordFromState(roomID string, endSeq int64, st engine.St
 			mp.Won = &won
 		}
 		players = append(players, mp)
+	}
+
+	if h.hasExcludedPlayer(players) {
+		// QA/test accounts: skip persistence entirely so the leaderboard stays clean.
+		return nil, false, nil
 	}
 
 	sort.Slice(players, func(i, j int) bool {
