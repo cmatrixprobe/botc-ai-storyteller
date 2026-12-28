@@ -297,3 +297,68 @@ func TestHistoryStoreManualAliasMergeChainPersistAndDelete(t *testing.T) {
 		t.Fatalf("expected 2 players after deleting alias 明明, got %+v", respAfter.Leaderboard)
 	}
 }
+
+func TestHistoryStoreExcludesConfiguredNicknames(t *testing.T) {
+	hs, err := NewHistoryStore("")
+	if err != nil {
+		t.Fatalf("NewHistoryStore failed: %v", err)
+	}
+	hs.SetExcludeNicknames([]string{"Cmatrix", " qa-bot "})
+
+	st := engine.State{
+		RoomID:     "300001",
+		Edition:    "tb",
+		Phase:      engine.PhaseEnded,
+		Winner:     "good",
+		DayCount:   1,
+		NightCount: 1,
+		Players: map[string]engine.Player{
+			"u1": {
+				UserID:     "u1",
+				Name:       "cmatrix",
+				SeatNumber: 1,
+				Role:       "chef",
+				TrueRole:   "chef",
+				Team:       "good",
+				Alive:      true,
+			},
+			"u2": {
+				UserID:     "u2",
+				Name:       "老二",
+				SeatNumber: 2,
+				Role:       "imp",
+				TrueRole:   "imp",
+				Team:       "evil",
+				Alive:      false,
+			},
+		},
+	}
+
+	rec, added, err := hs.RecordFromState("300001", 10, st, time.Now())
+	if err != nil {
+		t.Fatalf("RecordFromState err: %v", err)
+	}
+	if added || rec != nil {
+		t.Fatalf("expected excluded match to be skipped, added=%v rec=%v", added, rec)
+	}
+	if resp := hs.Query("", "", 0); resp.TotalMatches != 0 {
+		t.Fatalf("expected 0 matches persisted, got %d", resp.TotalMatches)
+	}
+
+	st.RoomID = "300002"
+	st.Players["u1"] = engine.Player{
+		UserID:     "u1",
+		Name:       "小染",
+		SeatNumber: 1,
+		Role:       "chef",
+		TrueRole:   "chef",
+		Team:       "good",
+		Alive:      true,
+	}
+	if _, added, err = hs.RecordFromState("300002", 11, st, time.Now()); err != nil || !added {
+		t.Fatalf("expected normal match recorded, added=%v err=%v", added, err)
+	}
+	if resp := hs.Query("", "", 0); resp.TotalMatches != 1 {
+		t.Fatalf("expected 1 match persisted, got %d", resp.TotalMatches)
+	}
+}
