@@ -221,10 +221,21 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		if state.SnV != nil && state.SnV.PhilosopherUsed && state.SnV.PhilosopherID == viewer.UserID && state.SnV.PhilosopherAbilityRole != "" {
 			philAbilityForViewer = state.SnV.PhilosopherAbilityRole
 		}
-		// Project active Cerenovus madness role strictly to the mad player
+		// Project active Cerenovus madness role & pending challenge strictly to the mad player
 		cereMadForViewer := ""
+		cereChallengePending := false
 		if state.SnV != nil && state.SnV.CerenovusTargetID == viewer.UserID && state.SnV.CerenovusMadRole != "" {
 			cereMadForViewer = state.SnV.CerenovusMadRole
+			cereChallengePending = state.SnV.CerenovusChallengePending
+		}
+		// Project Cerenovus challenge capability strictly to Cerenovus (never leaks poison!)
+		cereCanChallenge := false
+		cereTargetSeat := 0
+		if hasViewer && viewerPlayer.TrueRole == "cerenovus" && state.SnV != nil && state.SnV.CerenovusChosenTargetID != "" {
+			if tp, ok := state.Players[state.SnV.CerenovusChosenTargetID]; ok && tp.Alive {
+				cereTargetSeat = tp.SeatNumber
+				cereCanChallenge = state.SnV.CerenovusChallengeDay != state.DayCount
+			}
 		}
 		// Project Mezepheles secret word & used flag strictly to Mezepheles
 		mezWordForViewer := ""
@@ -243,6 +254,9 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 			p.SpyApparentRole = ""
 			p.ButlerMaster = ""
 			p.CerenovusMadRole = ""
+			p.CerenovusChallengePending = false
+			p.CerenovusCanChallenge = false
+			p.CerenovusTargetSeat = 0
 			p.MezephelesWord = ""
 			p.MezephelesUsed = false
 			if id == viewer.UserID {
@@ -255,6 +269,11 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 				}
 				if cereMadForViewer != "" {
 					p.CerenovusMadRole = cereMadForViewer
+					p.CerenovusChallengePending = cereChallengePending
+				}
+				if cereTargetSeat > 0 {
+					p.CerenovusCanChallenge = cereCanChallenge
+					p.CerenovusTargetSeat = cereTargetSeat
 				}
 				if mezWordForViewer != "" {
 					p.MezephelesWord = mezWordForViewer

@@ -284,8 +284,13 @@ export function processGameEvent(pe, store, { isReplay = false } = {}) {
         soundService.speak('夜幕降临，天黑请闭眼');
       }
       store.commit('players/resetNominationFlags');
-      if (store.state.players.myRole && store.state.players.myRole.cerenovusMadRole) {
-        store.commit('players/updateMyRole', { cerenovusMadRole: '' });
+      if (store.state.players.myRole) {
+        store.commit('players/updateMyRole', {
+          cerenovusMadRole: '',
+          cerenovusChallengePending: false,
+          cerenovusCanChallenge: false,
+          cerenovusTargetSeat: 0
+        });
       }
       addPhaseTimeline('night', store);
       scheduleDMRefresh(store);
@@ -801,6 +806,20 @@ function handleNightActionCompleted(pe, d, store) {
       });
     }
   }
+  // Track Cerenovus's chosen target seat so the daytime anonymous madness challenge button is ready at dawn
+  if (d.role_id === 'cerenovus' && d.targets && store.state.players.myRole) {
+    try {
+      const tids = typeof d.targets === 'string' ? JSON.parse(d.targets) : d.targets;
+      const tid = Array.isArray(tids) ? tids[0] : '';
+      const tp = store.state.players.players.find(pl => pl && pl.id === tid);
+      if (tp && tp.seatIndex > 0) {
+        store.commit('players/updateMyRole', {
+          cerenovusTargetSeat: tp.seatIndex,
+          cerenovusCanChallenge: true
+        });
+      }
+    } catch (_e) { /* ignore */ }
+  }
 
   // Skip auto-complete results during game start (e.g. imp first night no_action)
   // to avoid overriding role_reveal or idle state
@@ -912,7 +931,21 @@ function handleNightInfo(d, store, isReplay = false) {
   }
   // Sync per-player madness / Mezepheles state into myRole immediately on live night.info
   if (detail.infoType === 'cerenovus_madness' && content && content.mad_role && store.state.players.myRole) {
-    store.commit('players/updateMyRole', { cerenovusMadRole: content.mad_role });
+    store.commit('players/updateMyRole', { cerenovusMadRole: content.mad_role, cerenovusChallengePending: false });
+  } else if (detail.infoType === 'cerenovus_challenge' && store.state.players.myRole) {
+    const patch = { cerenovusChallengePending: true };
+    if (content && content.mad_role) patch.cerenovusMadRole = content.mad_role;
+    store.commit('players/updateMyRole', patch);
+    if (!isReplay) {
+      soundService.playWakeChime();
+    }
+  } else if (detail.infoType === 'cerenovus_challenge_sent' && store.state.players.myRole) {
+    store.commit('players/updateMyRole', { cerenovusCanChallenge: false });
+    if (!isReplay) {
+      store.commit('ui/showToast', { message: '已匿名向目标发送破疯二次确认提醒', type: 'info' });
+    }
+  } else if (detail.infoType === 'cerenovus_challenge_reply' && !isReplay) {
+    store.commit('ui/showToast', { message: '洗脑目标已确认未打破疯狂，游戏继续', type: 'info' });
   } else if (detail.infoType === 'mezepheles_word' && content && content.word && store.state.players.myRole) {
     store.commit('players/updateMyRole', { mezephelesWord: content.word, mezephelesUsed: false });
   } else if (detail.infoType === 'mezepheles_confirm' && store.state.players.myRole) {

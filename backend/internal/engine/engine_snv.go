@@ -423,6 +423,8 @@ func resolveSnVExecutionAndDusk(state State, cmd types.CommandEnvelope) ([]types
 	snv.WitchCursedID = ""
 	snv.CerenovusTargetID = ""
 	snv.CerenovusMadRole = ""
+	snv.CerenovusChosenTargetID = ""
+	snv.CerenovusChallengePending = false
 	snv.AbnormalCount = 0
 	events = append(events, emitSnVPatchEvent(cmd, snv))
 	return events, false
@@ -692,6 +694,9 @@ func resolveNightSnVPre(state State, cmd types.CommandEnvelope) ([]types.Event, 
 	if act, ok := findFirstCompletedActionForRole(state, "cerenovus"); ok && len(act.TargetIDs) > 0 && act.TargetRole != "" {
 		state.SnV = snv
 		if isSnVActorAbleToAct(state, snv, act.UserID) {
+			snv.CerenovusActorID = act.UserID
+			snv.CerenovusChosenTargetID = act.TargetIDs[0]
+			snv.CerenovusChallengePending = false
 			if !isSnVMalfunctioning(state, act.UserID) {
 				snv.CerenovusTargetID = act.TargetIDs[0]
 				snv.CerenovusMadRole = act.TargetRole
@@ -1597,6 +1602,7 @@ func handleBreakMadness(state State, cmd types.CommandEnvelope) ([]types.Event, 
 		snvCopy := stateCopy.SnV.Copy()
 		snvCopy.CerenovusTargetID = ""
 		snvCopy.CerenovusMadRole = ""
+		snvCopy.CerenovusChallengePending = false
 		patchEv := emitSnVPatchEvent(cmd, snvCopy)
 		events = append(events, patchEv)
 		applyEventsToState(&stateCopy, []types.Event{patchEv})
@@ -1606,5 +1612,75 @@ func handleBreakMadness(state State, cmd types.CommandEnvelope) ([]types.Event, 
 	events = append(events, hookEvs...)
 	applyEventsToState(&stateCopy, hookEvs)
 	events = append(events, checkWinCondition(stateCopy, cmd)...)
+	return events, acceptedResult(cmd.CommandID), nil
+}
+
+// handleCerenovusChallenge lets Cerenovus anonymously nudge their chosen madness target during
+// daytime (once per day) to double-confirm whether they broke madness. Never leaks Cerenovus's
+// identity to the target, and never leaks poisoning to Cerenovus.
+func handleCerenovusChallenge(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+	if !isDaytimePhase(state.Phase) {
+		return nil, nil, fmt.Errorf("只能在白天发起疯狂二次确认")
+	}
+	actor, ok := state.Players[cmd.ActorUserID]
+	if !ok || actor.IsDM || actor.TrueRole != "cerenovus" {
+		return nil, nil, fmt.Errorf("只有洗脑师可以发起疯狂确认提醒")
+	}
+	if !isSnVActorAbleToAct(state, state.SnV, cmd.ActorUserID) {
+		return nil, nil, fmt.Errorf("洗脑师当前无法使用该提醒")
+	}
+	if state.SnV == nil || state.SnV.CerenovusChosenTargetID == "" {
+		return nil, nil, fmt.Errorf("昨晚未指定洗脑目标")
+	}
+	if state.SnV.CerenovusChallengeDay == state.DayCount {
+		return nil, nil, fmt.Errorf("今天已经发起过一次疯狂确认提醒了")
+	}
+
+	snvCopy := state.SnV.Copy()
+	snvCopy.CerenovusChallengeDay = state.DayCount
+
+	var events []types.Event
+	// Only actually notify target when Cerenovus was sober & target is still alive
+	if snvCopy.CerenovusTargetID != "" && snvCopy.CerenovusMadRole != "" {
+		if target, exists := state.Players[snvCopy.CerenovusTargetID]; exists && target.Alive && !target.IsDM {
+			snvCopy.CerenovusChallengePending = true
+			events = append(events, newEvent(cmd, "night.info", map[string]string{
+				"user_id":   snvCopy.CerenovusTargetID,
+				"role_id":   target.Role,
+				"info_type": "cerenovus_challenge",
+				"content":   fmt.Sprintf(`{"mad_role":"%s"}`, snvCopy.CerenovusMadRole),
+				"message":   fmt.Sprintf("⚡ 疯狂核对提醒：请确认你刚刚是否打破了【%s】的疯狂要求？（可在弹窗或技能页选择承认破疯或继续游戏）", roleNameCN(snvCopy.CerenovusMadRole)),
+			}))
+		}
+	}
+
+	events = append(events,
+		emitSnVPatchEvent(cmd, snvCopy),
+		newEvent(cmd, "night.info", map[string]string{
+			"user_id":   cmd.ActorUserID,
+			"role_id":   "cerenovus",
+			"info_type": "cerenovus_challenge_sent",
+			"message":   "已匿名向洗脑目标发送破疯二次确认提醒。",
+		}),
+	)
+	return events, acceptedResult(cmd.CommandID), nil
+}
+
+// handleDismissMadnessChallenge lets a challenged Cerenovus victim confirm they did NOT break madness.
+func handleDismissMadnessChallenge(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+	if state.SnV == nil || state.SnV.CerenovusTargetID != cmd.ActorUserID || !state.SnV.CerenovusChallengePending {
+		return nil, nil, fmt.Errorf("当前没有待确认的疯狂核对")
+	}
+	snvCopy := state.SnV.Copy()
+	snvCopy.CerenovusChallengePending = false
+	events := []types.Event{emitSnVPatchEvent(cmd, snvCopy)}
+	if snvCopy.CerenovusActorID != "" {
+		events = append(events, newEvent(cmd, "night.info", map[string]string{
+			"user_id":   snvCopy.CerenovusActorID,
+			"role_id":   "cerenovus",
+			"info_type": "cerenovus_challenge_reply",
+			"message":   "洗脑目标已二次确认未打破疯狂，游戏继续（局后复盘可核对）。",
+		}))
+	}
 	return events, acceptedResult(cmd.CommandID), nil
 }

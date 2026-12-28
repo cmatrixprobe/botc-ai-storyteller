@@ -117,6 +117,10 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		return handleKlutzChoose(state, cmd)
 	case "break_madness":
 		return handleBreakMadness(state, cmd)
+	case "cerenovus_challenge":
+		return handleCerenovusChallenge(state, cmd)
+	case "dismiss_madness_challenge":
+		return handleDismissMadnessChallenge(state, cmd)
 	case "amnesiac_guess":
 		return handleAmnesiacGuess(state, cmd)
 	case "mezepheles_confirm":

@@ -58,6 +58,22 @@
 
     <!-- Global overlays -->
     <ConfirmDialog />
+    <div v-if="showMadnessChallenge" class="madness-challenge-overlay" role="dialog" aria-modal="true">
+      <div class="madness-challenge-card">
+        <div class="madness-challenge-card__title">⚡ 疯狂二次确认</div>
+        <p class="madness-challenge-card__body">
+          有人提示你刚刚可能打破了洗脑师的疯狂要求（今日须宣称自己是<strong>【{{ madnessRoleCN }}】</strong>）。请按实际发言诚实确认（不暴露对方身份，局后复盘可见）：
+        </p>
+        <div class="madness-challenge-card__actions">
+          <button type="button" class="madness-btn madness-btn--admit" @click="admitMadnessBreak">
+            承认打破疯狂（接受处决）
+          </button>
+          <button type="button" class="madness-btn madness-btn--keep" @click="dismissMadnessChallenge">
+            未打破疯狂（继续游戏）
+          </button>
+        </div>
+      </div>
+    </div>
     <SettingsPanel v-if="showSettings" @close="showSettings = false" />
     <ReferenceModal v-if="showReference" @close="showReference = false" />
     <FeedbackModal v-if="feedbackOpen" @close="closeFeedback" />
@@ -138,6 +154,18 @@ export default {
       feedbackOpen: state => !!(state.modals && state.modals.feedback)
     }),
     ...mapGetters("game", ["isNight"]),
+    ...mapState("players", ["myRole"]),
+    ...mapState("game", ["phase"]),
+    showMadnessChallenge() {
+      const isDay = ["day", "nomination", "voting"].includes(this.phase);
+      return this.screen === "game" && isDay && !!(this.myRole && this.myRole.cerenovusChallengePending);
+    },
+    madnessRoleCN() {
+      const rid = (this.myRole && this.myRole.cerenovusMadRole) || "";
+      if (!rid) return "";
+      const key = "roles." + rid;
+      return this.$te(key) ? this.$t(key) : rid;
+    },
     appDynamicStyle() {
       if (this.keyboardOpen && this.viewportHeightPx > 0) {
         return { height: `${this.viewportHeightPx}px`, bottom: "auto" };
@@ -165,6 +193,12 @@ export default {
     clearToast() {
       clearTimeout(this.toastTimer);
       this.$store.commit("ui/clearToast");
+    },
+    admitMadnessBreak() {
+      this.$store.dispatch("sendBreakMadness");
+    },
+    dismissMadnessChallenge() {
+      this.$store.dispatch("sendDismissMadnessChallenge");
     },
     detectMobile() {
       this.$store.commit("ui/setIsMobile", window.innerWidth <= 768);
@@ -448,6 +482,70 @@ ul {
 .screen-fade-leave-to {
   opacity: 0;
   transform: translateY(-10px);
+}
+
+.madness-challenge-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.madness-challenge-card {
+  width: 100%;
+  max-width: 340px;
+  background: #1a1528;
+  border: 2px solid rgba(180, 110, 255, 0.65);
+  border-radius: 14px;
+  padding: 18px 16px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+  text-align: center;
+
+  &__title {
+    font-size: 1rem;
+    font-weight: 700;
+    color: #e4b8ff;
+    margin-bottom: 10px;
+  }
+
+  &__body {
+    font-size: 0.84rem;
+    line-height: 1.55;
+    color: rgba(255, 255, 255, 0.88);
+    margin: 0 0 14px;
+    text-align: left;
+  }
+
+  &__actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+}
+
+.madness-btn {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+
+  &--admit {
+    background: rgba(206, 1, 0, 0.28);
+    border: 1px solid rgba(255, 92, 92, 0.7);
+    color: #ffd0d0;
+  }
+
+  &--keep {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    color: #fff;
+  }
 }
 
 .app-toast {

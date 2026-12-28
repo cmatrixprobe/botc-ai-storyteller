@@ -583,7 +583,15 @@ export default new Vuex.Store({
       commit('sendCommand', { type: 'amnesiac_guess', data: { guess: g } });
     },
     sendBreakMadness({ commit }) {
+      commit('players/updateMyRole', { cerenovusChallengePending: false });
       commit('sendCommand', { type: 'break_madness', data: {} });
+    },
+    sendCerenovusChallenge({ commit }) {
+      commit('sendCommand', { type: 'cerenovus_challenge', data: {} });
+    },
+    sendDismissMadnessChallenge({ commit }) {
+      commit('players/updateMyRole', { cerenovusChallengePending: false });
+      commit('sendCommand', { type: 'dismiss_madness_challenge', data: {} });
     },
     sendMezephelesConfirm({ commit, state }, targetSeat) {
       const target = state.players.players.find(p => p.seatIndex === targetSeat);

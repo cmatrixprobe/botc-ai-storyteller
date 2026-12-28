@@ -12,6 +12,27 @@
         </span>
       </div>
 
+      <!-- Cerenovus Active Tabletop Challenge (anonymously prompts brainwashed victim to double-confirm) -->
+      <div class="skills-view__special-card is-madness" v-if="canCerenovusChallengeCard">
+        <p class="skills-view__hint">
+          <strong>洗脑师核对提醒（每天一次）</strong>：
+          <template v-if="cerenovusCanChallenge">
+            昨晚你对 <strong>{{ cerenovusTargetSeat }}号</strong> 施加了疯狂；如果觉得对方刚刚口头打破了疯狂，可匿名向对方弹一次二次确认（不暴露你的身份）：
+          </template>
+          <template v-else>
+            今日已向 {{ cerenovusTargetSeat }}号 发送过疯狂核对提醒。
+          </template>
+        </p>
+        <button
+          v-if="cerenovusCanChallenge"
+          class="skills-view__action"
+          :class="{ disabled: !isDaytime }"
+          @click="onCerenovusChallengeClick"
+        >
+          {{ cereChallengeArmed ? `再次点击确认：向 ${cerenovusTargetSeat}号 发起破疯二次确认` : `匿名提醒 ${cerenovusTargetSeat}号 确认是否破疯` }}
+        </button>
+      </div>
+
       <!-- Tabletop Madness Voluntary Trigger (Cerenovus target / Mutant — default trust, review audited) -->
       <div class="skills-view__special-card is-madness" v-if="canBreakMadness">
         <p class="skills-view__hint" v-if="cerenovusMadRole">
@@ -451,12 +472,15 @@ export default {
       jugglerGuesses: [],
       madnessArmed: false,
       madnessArmTimer: null,
+      cereChallengeArmed: false,
+      cereChallengeTimer: null,
       mezConfirmSeat: 0,
       mezArmTimer: null
     };
   },
   beforeDestroy() {
     clearTimeout(this.madnessArmTimer);
+    clearTimeout(this.cereChallengeTimer);
     clearTimeout(this.mezArmTimer);
   },
   computed: {
@@ -497,6 +521,15 @@ export default {
     },
     cerenovusMadRole() {
       return (this.myRole && this.myRole.cerenovusMadRole) || "";
+    },
+    cerenovusTargetSeat() {
+      return (this.myRole && this.myRole.cerenovusTargetSeat) || 0;
+    },
+    cerenovusCanChallenge() {
+      return !!(this.myRole && this.myRole.cerenovusCanChallenge);
+    },
+    canCerenovusChallengeCard() {
+      return this.myRoleId === "cerenovus" && this.cerenovusTargetSeat > 0;
     },
     canBreakMadness() {
       return !!(this.cerenovusMadRole || this.myRoleId === "mutant");
@@ -611,6 +644,23 @@ export default {
         this.amnesiacGuess = "";
       } catch (error) {
         this.errorMessage = error && error.message ? error.message : "猜测提交失败";
+      }
+    },
+    async onCerenovusChallengeClick() {
+      if (!this.isDaytime || !this.cerenovusCanChallenge) return;
+      if (!this.cereChallengeArmed) {
+        this.cereChallengeArmed = true;
+        clearTimeout(this.cereChallengeTimer);
+        this.cereChallengeTimer = setTimeout(() => { this.cereChallengeArmed = false; }, 5000);
+        return;
+      }
+      this.cereChallengeArmed = false;
+      clearTimeout(this.cereChallengeTimer);
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendCerenovusChallenge");
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "发送提醒失败";
       }
     },
     async onBreakMadnessClick() {

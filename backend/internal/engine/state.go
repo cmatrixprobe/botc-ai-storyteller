@@ -51,9 +51,12 @@ type Player struct {
 	ButlerMaster    string            `json:"butler_master,omitempty"`
 	SpyApparentRole        string            `json:"spy_apparent_role,omitempty"`        // 间谍在信息角色面前显示的假身份
 	PhilosopherAbilityRole string            `json:"philosopher_ability_role,omitempty"` // 仅投影给哲学家本人，用于解锁白天主动技能面板
-	CerenovusMadRole       string            `json:"cerenovus_mad_role,omitempty"`       // 仅投影给当日被洗脑者本人，用于展示面杀破疯按钮
-	MezephelesWord         string            `json:"mezepheles_word,omitempty"`          // 仅投影给灵言师本人，用于展示密语与面杀听词确认按钮
-	MezephelesUsed         bool              `json:"mezepheles_used,omitempty"`          // 仅投影给灵言师本人，标识密语转化是否已登记/生效
+	CerenovusMadRole          string            `json:"cerenovus_mad_role,omitempty"`          // 仅投影给当日被洗脑者本人，用于展示面杀破疯按钮
+	CerenovusChallengePending bool              `json:"cerenovus_challenge_pending,omitempty"` // 仅投影给被洗脑者本人：洗脑师发起了匿名破疯二次确认
+	CerenovusCanChallenge     bool              `json:"cerenovus_can_challenge,omitempty"`     // 仅投影给洗脑师本人：今日可向目标发起一次匿名破疯确认
+	CerenovusTargetSeat       int               `json:"cerenovus_target_seat,omitempty"`       // 仅投影给洗脑师本人：昨晚选中的洗脑目标座位
+	MezephelesWord            string            `json:"mezepheles_word,omitempty"`             // 仅投影给灵言师本人，用于展示密语与面杀听词确认按钮
+	MezephelesUsed            bool              `json:"mezepheles_used,omitempty"`             // 仅投影给灵言师本人，标识密语转化是否已登记/生效
 	Reminders              []string          `json:"reminders"`
 	NightInfo       map[string]string `json:"night_info,omitempty"`
 }
@@ -271,8 +274,12 @@ type SnVState struct {
 	GoodTwinID             string            `json:"good_twin_id,omitempty"`
 	EvilTwinID             string            `json:"evil_twin_id,omitempty"`
 	WitchCursedID          string            `json:"witch_cursed_id,omitempty"`
-	CerenovusTargetID      string            `json:"cerenovus_target_id,omitempty"`
-	CerenovusMadRole       string            `json:"cerenovus_mad_role,omitempty"`
+	CerenovusTargetID         string            `json:"cerenovus_target_id,omitempty"`
+	CerenovusMadRole          string            `json:"cerenovus_mad_role,omitempty"`
+	CerenovusActorID          string            `json:"cerenovus_actor_id,omitempty"`
+	CerenovusChosenTargetID   string            `json:"cerenovus_chosen_target_id,omitempty"`
+	CerenovusChallengePending bool              `json:"cerenovus_challenge_pending,omitempty"`
+	CerenovusChallengeDay     int               `json:"cerenovus_challenge_day,omitempty"`
 	SeamstressUsed         bool              `json:"seamstress_used,omitempty"`
 	PhilosopherUsed        bool              `json:"philosopher_used,omitempty"`
 	PhilosopherID          string            `json:"philosopher_id,omitempty"`

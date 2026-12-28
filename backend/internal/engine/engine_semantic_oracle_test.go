@@ -425,4 +425,48 @@ func TestTabletopManualBreakMadnessAndMezephelesConfirm(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected duplicate mezepheles_confirm to be rejected")
 	}
+
+	// 3. Cerenovus anonymous challenge -> victim receives pending prompt -> dismiss clears & replies; once/day limit enforced!
+	stCh := NewState("r-tt-chal")
+	stCh.Edition = "snv"
+	stCh.Phase = PhaseDay
+	stCh.DayCount = 1
+	stCh.DemonID = "fg"
+	stCh.SnV = &SnVState{
+		CerenovusActorID:        "cere",
+		CerenovusChosenTargetID: "vic",
+		CerenovusTargetID:       "vic",
+		CerenovusMadRole:        "chef",
+	}
+	stCh.Players["cere"] = Player{UserID: "cere", SeatNumber: 1, Alive: true, Team: "evil", TrueRole: "cerenovus", Role: "cerenovus"}
+	stCh.Players["vic"] = Player{UserID: "vic", SeatNumber: 2, Alive: true, Team: "good", TrueRole: "savant", Role: "savant"}
+	stCh.Players["fg"] = Player{UserID: "fg", SeatNumber: 3, Alive: true, Team: "evil", TrueRole: "fanggu", Role: "fanggu"}
+
+	evsChal, _, err := HandleCommand(stCh, types.CommandEnvelope{
+		CommandID: "ch1", RoomID: stCh.RoomID, Type: "cerenovus_challenge", ActorUserID: "cere",
+	})
+	if err != nil {
+		t.Fatalf("cerenovus_challenge failed: %v", err)
+	}
+	applyEventsToState(&stCh, evsChal)
+	if !stCh.SnV.CerenovusChallengePending || stCh.SnV.CerenovusChallengeDay != 1 {
+		t.Fatalf("expected CerenovusChallengePending=true & day=1, got %+v", stCh.SnV)
+	}
+	// Second challenge same day must be rejected (anti-spam!)
+	if _, _, err := HandleCommand(stCh, types.CommandEnvelope{
+		CommandID: "ch2", RoomID: stCh.RoomID, Type: "cerenovus_challenge", ActorUserID: "cere",
+	}); err == nil {
+		t.Fatal("expected second cerenovus_challenge on same day to be rejected")
+	}
+	// Victim dismisses challenge -> clears pending & notifies Cerenovus
+	evsDis, _, err := HandleCommand(stCh, types.CommandEnvelope{
+		CommandID: "ch3", RoomID: stCh.RoomID, Type: "dismiss_madness_challenge", ActorUserID: "vic",
+	})
+	if err != nil {
+		t.Fatalf("dismiss_madness_challenge failed: %v", err)
+	}
+	applyEventsToState(&stCh, evsDis)
+	if stCh.SnV.CerenovusChallengePending {
+		t.Fatal("expected CerenovusChallengePending cleared after dismiss")
+	}
 }
