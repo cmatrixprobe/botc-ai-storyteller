@@ -42,7 +42,7 @@ const PONG_TIMEOUT_MS = 9000;
 const RESUME_PROBE_TIMEOUT_MS = 4000;
 const CONNECT_TIMEOUT_MS = 8000;
 const INITIAL_RECONNECT_DELAY_MS = 1000;
-const MAX_RECONNECT_DELAY_MS = 30000;
+const MAX_RECONNECT_DELAY_MS = 8000;
 
 export class WebSocketManager {
   constructor(store) {
@@ -58,6 +58,9 @@ export class WebSocketManager {
     this._lastSeq = 0;
     this._isReplaying = false;
     this._consecutiveHandshakeFailures = 0;
+    this._reconnectAttempts = 0;
+    this._lastCloseCode = 0;
+    this._lastCloseReason = '';
     this._pingInterval = PING_INTERVAL_MS;
     this._pongTimeoutMs = PONG_TIMEOUT_MS;
     this._resumeProbeTimeoutMs = RESUME_PROBE_TIMEOUT_MS;
@@ -68,14 +71,34 @@ export class WebSocketManager {
     this._bindForegroundResume();
   }
 
+  getDiagnostics() {
+    const rs = this._socket ? this._socket.readyState : -1;
+    return {
+      ws_ready_state: rs,
+      ws_reconnecting: !!(this._store && this._store.state && this._store.state.reconnecting),
+      ws_connected: !!(this._store && this._store.state && this._store.state.connected),
+      ws_offline: !!this._isOffline,
+      ws_attempts: this._reconnectAttempts,
+      ws_last_close: this._lastCloseCode || 0,
+      ws_last_reason: this._lastCloseReason || '',
+      page_origin: typeof window !== 'undefined' && window.location ? window.location.origin : ''
+    };
+  }
+
   _bindForegroundResume() {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const probeOrReconnect = () => {
-      if (!this._roomId) return;
+      const rid = this._roomId || (this._store && this._store.state && this._store.state.roomId);
+      if (!rid) return;
+      this._roomId = rid;
       this._fetchRoomState();
+      if (this._socket && this._socket.readyState === WebSocket.CONNECTING) {
+        return;
+      }
       if (!this._socket || this._socket.readyState !== WebSocket.OPEN) {
         this._clearReconnectTimer();
-        this.connect(this._roomId, { preserveSeq: true });
+        this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+        this.connect(rid, { preserveSeq: true });
         return;
       }
       // Socket claims OPEN after mobile background/network switch: immediately probe with short pong timeout
@@ -86,6 +109,14 @@ export class WebSocketManager {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       this._isOffline = false;
       probeOrReconnect();
+    };
+    const onFocus = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      this._isOffline = false;
+      const rid = this._roomId || (this._store && this._store.state && this._store.state.roomId);
+      if (rid && (!this._socket || this._socket.readyState !== WebSocket.OPEN)) {
+        probeOrReconnect();
+      }
     };
     const onOnline = () => {
       this._isOffline = false;
@@ -115,6 +146,7 @@ export class WebSocketManager {
     document.addEventListener('visibilitychange', onResume);
     window.addEventListener('pageshow', onResume);
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
   }
@@ -143,9 +175,18 @@ export class WebSocketManager {
     }
 
     this._roomId = roomId;
+    this._reconnectAttempts++;
     this._store.commit('setReconnecting', true);
     const wsUrl = `${WS_URL}?token=${encodeURIComponent(token)}`;
-    const ws = new WebSocket(wsUrl);
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (err) {
+      this._lastCloseCode = -1;
+      this._lastCloseReason = (err && err.message) || 'WebSocket constructor error';
+      this._scheduleReconnect();
+      return;
+    }
     this._socket = ws;
     let opened = false;
 
@@ -153,6 +194,8 @@ export class WebSocketManager {
     this._connectTimer = setTimeout(() => {
       this._connectTimer = null;
       if (this._socket === ws && ws.readyState === WebSocket.CONNECTING) {
+        this._lastCloseCode = 4008;
+        this._lastCloseReason = 'handshake_timeout';
         this._forceReconnect();
       }
     }, CONNECT_TIMEOUT_MS);
@@ -162,6 +205,9 @@ export class WebSocketManager {
       opened = true;
       this._clearConnectTimer();
       this._consecutiveHandshakeFailures = 0;
+      this._reconnectAttempts = 0;
+      this._lastCloseCode = 0;
+      this._lastCloseReason = '';
       this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
       this._isOffline = false;
       this._store.commit('setConnected', true);
@@ -178,12 +224,14 @@ export class WebSocketManager {
       this._handleMessage(event.data);
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this._socket !== ws) return;
       this._clearConnectTimer();
       this._socket = null;
       this._stopPing();
       this._pendingRequests = {};
+      this._lastCloseCode = (ev && typeof ev.code === 'number') ? ev.code : 0;
+      this._lastCloseReason = (ev && ev.reason) || (opened ? 'closed_after_open' : 'handshake_failed');
       this._store.commit('setConnected', false);
       this._store.commit('vote/setVotePending', false);
       // Intentional disconnect() detaches onclose before closing, so ANY onclose reaching here
@@ -279,6 +327,11 @@ export class WebSocketManager {
 
   _handleMessage(raw) {
     this._markAlive();
+    if (!this._store.state.connected || this._store.state.reconnecting) {
+      this._isOffline = false;
+      this._store.commit('setConnected', true);
+      this._store.commit('setReconnecting', false);
+    }
     let parsed;
     try { parsed = JSON.parse(raw); } catch (_e) { return; }
     const type = parsed.type;
@@ -304,8 +357,25 @@ export class WebSocketManager {
       case 'pong':
         this._handlePong(parsed.payload);
         break;
-      case 'error':
+      case 'error': {
+        let errPayload = parsed.payload;
+        if (typeof errPayload === 'string') {
+          try { errPayload = JSON.parse(errPayload); } catch (_e) { errPayload = {}; }
+        }
+        if (errPayload && errPayload.code === 'forbidden' && this._roomId && !this._rejoiningForbidden) {
+          // Recovered JWT created a fresh user_id not yet registered as room member — rejoin via REST then re-subscribe
+          this._rejoiningForbidden = true;
+          const rid = this._roomId;
+          apiService.joinRoom(rid).then(() => {
+            if (this._roomId === rid && this._socket && this._socket.readyState === WebSocket.OPEN) {
+              this._send('subscribe', { room_id: rid, last_seq: this._lastSeq });
+            }
+          }).catch(() => {}).finally(() => {
+            this._rejoiningForbidden = false;
+          });
+        }
         break;
+      }
       case 'command_result':
         this._handleCommandResult(parsed);
         break;
@@ -423,9 +493,17 @@ export class WebSocketManager {
     }, timeoutMs);
   }
 
-  _forceReconnect() {
-    const rid = this._roomId;
-    if (!rid || this._isOffline) return;
+  _forceReconnect({ manual = false } = {}) {
+    const rid = this._roomId || (this._store && this._store.state && this._store.state.roomId);
+    if (!rid) return;
+    if (manual) {
+      // Never block an explicit user click on stale navigator.onLine / _isOffline flags (common on macOS/VPN)
+      this._isOffline = false;
+      this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+    } else if (this._isOffline) {
+      return;
+    }
+    this._roomId = rid;
     this._store.commit('setReconnecting', true);
     this.connect(rid, { preserveSeq: true });
   }

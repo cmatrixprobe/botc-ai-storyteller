@@ -181,7 +181,7 @@ export default {
   methods: {
     onStatusClick() {
       if (!this.connected && this.$store.$ws) {
-        this.$store.$ws._forceReconnect();
+        this.$store.$ws._forceReconnect({ manual: true });
       }
     },
     toggleVoicePanel() {

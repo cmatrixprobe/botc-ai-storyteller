@@ -30,8 +30,16 @@ type FeedbackContext struct {
 	RoleID    string `json:"role_id,omitempty"`
 	Client    string `json:"client,omitempty"`
 	Viewport  string `json:"viewport,omitempty"`
-	UserAgent string `json:"user_agent,omitempty"`
-	AppVer    string `json:"app_version,omitempty"`
+	UserAgent      string `json:"user_agent,omitempty"`
+	AppVer         string `json:"app_version,omitempty"`
+	WSReadyState   int    `json:"ws_ready_state,omitempty"`
+	WSConnected    bool   `json:"ws_connected,omitempty"`
+	WSReconnecting bool   `json:"ws_reconnecting,omitempty"`
+	WSOffline      bool   `json:"ws_offline,omitempty"`
+	WSAttempts     int    `json:"ws_attempts,omitempty"`
+	WSLastClose    int    `json:"ws_last_close,omitempty"`
+	WSLastReason   string `json:"ws_last_reason,omitempty"`
+	PageOrigin     string `json:"page_origin,omitempty"`
 }
 
 // FeedbackEntry represents one submitted bug report or product suggestion.

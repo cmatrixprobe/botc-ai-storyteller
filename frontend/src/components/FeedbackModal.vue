@@ -247,6 +247,9 @@ export default {
       const w = typeof window !== "undefined" ? window.innerWidth : 0;
       const h = typeof window !== "undefined" ? window.innerHeight : 0;
       const dpr = typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1;
+      const wsDiag = (this.$store && this.$store.$ws && typeof this.$store.$ws.getDiagnostics === "function")
+        ? this.$store.$ws.getDiagnostics()
+        : {};
       return {
         room_id: this.roomId || "",
         phase: this.roomId ? (this.phase || "") : "",
@@ -259,7 +262,8 @@ export default {
         client,
         viewport: w && h ? `${w}x${h} (dpr=${Math.round(dpr * 10) / 10})` : "",
         user_agent: ua.slice(0, 260),
-        app_version: version
+        app_version: version,
+        ...wsDiag
       };
     },
     diagnosticSummary() {
