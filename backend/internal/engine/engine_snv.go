@@ -1548,3 +1548,63 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 	events = append(events, checkWinCondition(stateCopy, cmd)...)
 	return events
 }
+
+// handleBreakMadness lets a player who intentionally broke Cerenovus or Mutant madness during
+// an in-person / voice game voluntarily request Storyteller madness execution (preserving advanced
+// self-confirmation plays without requiring full-time ASR).
+func handleBreakMadness(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+	if !isDaytimePhase(state.Phase) {
+		return nil, nil, fmt.Errorf("只能在白天触发打破疯狂处决")
+	}
+	actor, ok := state.Players[cmd.ActorUserID]
+	if !ok || !actor.Alive || actor.IsDM {
+		return nil, nil, fmt.Errorf("只有存活玩家可以触发疯狂处决")
+	}
+
+	isCerenovusTarget := state.SnV != nil && state.SnV.CerenovusTargetID == cmd.ActorUserID && state.SnV.CerenovusMadRole != ""
+	isMutant := actor.TrueRole == "mutant"
+	if !isCerenovusTarget && !isMutant {
+		return nil, nil, fmt.Errorf("你当前未处于疯狂约束中")
+	}
+
+	// Poisoned/drunk Mutant without Cerenovus effect cannot be executed by Mutant's own ability;
+	// reply neutrally without leaking poisoning.
+	if !isCerenovusTarget && isMutant && isPlayerMalfunctioning(state, cmd.ActorUserID) {
+		return []types.Event{
+			newEvent(cmd, "night.info", map[string]string{
+				"user_id":   cmd.ActorUserID,
+				"role_id":   actor.Role,
+				"info_type": "madness_notice",
+				"message":   "你声明打破了疯狂，但说书人决定暂不处决你。",
+			}),
+		}, acceptedResult(cmd.CommandID), nil
+	}
+
+	events := []types.Event{
+		newEvent(cmd, "player.died", map[string]string{
+			"user_id": cmd.ActorUserID,
+			"cause":   "madness",
+		}),
+		newEvent(cmd, "public.chat", map[string]string{
+			"sender_name": "说书人",
+			"sender_seat": "0",
+			"message":     fmt.Sprintf("⚡ %d号玩家打破了疯狂规则，被说书人当场处决！", actor.SeatNumber),
+		}),
+	}
+	stateCopy := state.Copy()
+	applyEventsToState(&stateCopy, events)
+	if isCerenovusTarget && stateCopy.SnV != nil {
+		snvCopy := stateCopy.SnV.Copy()
+		snvCopy.CerenovusTargetID = ""
+		snvCopy.CerenovusMadRole = ""
+		patchEv := emitSnVPatchEvent(cmd, snvCopy)
+		events = append(events, patchEv)
+		applyEventsToState(&stateCopy, []types.Event{patchEv})
+	}
+	stateCopy.ExecutedToday = cmd.ActorUserID
+	hookEvs := applyCrossEditionDeathHooksDusk(stateCopy, cmd)
+	events = append(events, hookEvs...)
+	applyEventsToState(&stateCopy, hookEvs)
+	events = append(events, checkWinCondition(stateCopy, cmd)...)
+	return events, acceptedResult(cmd.CommandID), nil
+}

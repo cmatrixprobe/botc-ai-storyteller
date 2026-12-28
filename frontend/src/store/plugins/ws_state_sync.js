@@ -187,6 +187,9 @@ function syncOwnRole(playersMap, store) {
       team: meData.team || '',
       ability: localAbility,
       philosopherAbilityRole: meData.philosopher_ability_role || '',
+      cerenovusMadRole: meData.cerenovus_mad_role || '',
+      mezephelesWord: meData.mezepheles_word || '',
+      mezephelesUsed: !!meData.mezepheles_used,
       isPoisoned: false,
       reminders: Array.isArray(meData.reminders) ? meData.reminders : []
     });

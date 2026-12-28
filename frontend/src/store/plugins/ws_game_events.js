@@ -284,6 +284,9 @@ export function processGameEvent(pe, store, { isReplay = false } = {}) {
         soundService.speak('夜幕降临，天黑请闭眼');
       }
       store.commit('players/resetNominationFlags');
+      if (store.state.players.myRole && store.state.players.myRole.cerenovusMadRole) {
+        store.commit('players/updateMyRole', { cerenovusMadRole: '' });
+      }
       addPhaseTimeline('night', store);
       scheduleDMRefresh(store);
       break;
@@ -906,6 +909,14 @@ function handleNightInfo(d, store, isReplay = false) {
     store.commit('night/setNightInfoDetail', detail);
     store.commit('night/setResult', message);
     return;
+  }
+  // Sync per-player madness / Mezepheles state into myRole immediately on live night.info
+  if (detail.infoType === 'cerenovus_madness' && content && content.mad_role && store.state.players.myRole) {
+    store.commit('players/updateMyRole', { cerenovusMadRole: content.mad_role });
+  } else if (detail.infoType === 'mezepheles_word' && content && content.word && store.state.players.myRole) {
+    store.commit('players/updateMyRole', { mezephelesWord: content.word, mezephelesUsed: false });
+  } else if (detail.infoType === 'mezepheles_confirm' && store.state.players.myRole) {
+    store.commit('players/updateMyRole', { mezephelesUsed: true });
   }
   // 追加到历史记录（夜晚编号 = dayCount + 1，因为 night.info 在 phase.day 之前触发）
   store.commit('night/pushNightInfo', {

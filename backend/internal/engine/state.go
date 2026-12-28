@@ -51,6 +51,9 @@ type Player struct {
 	ButlerMaster    string            `json:"butler_master,omitempty"`
 	SpyApparentRole        string            `json:"spy_apparent_role,omitempty"`        // 间谍在信息角色面前显示的假身份
 	PhilosopherAbilityRole string            `json:"philosopher_ability_role,omitempty"` // 仅投影给哲学家本人，用于解锁白天主动技能面板
+	CerenovusMadRole       string            `json:"cerenovus_mad_role,omitempty"`       // 仅投影给当日被洗脑者本人，用于展示面杀破疯按钮
+	MezephelesWord         string            `json:"mezepheles_word,omitempty"`          // 仅投影给灵言师本人，用于展示密语与面杀听词确认按钮
+	MezephelesUsed         bool              `json:"mezepheles_used,omitempty"`          // 仅投影给灵言师本人，标识密语转化是否已登记/生效
 	Reminders              []string          `json:"reminders"`
 	NightInfo       map[string]string `json:"night_info,omitempty"`
 }

@@ -221,6 +221,18 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		if state.SnV != nil && state.SnV.PhilosopherUsed && state.SnV.PhilosopherID == viewer.UserID && state.SnV.PhilosopherAbilityRole != "" {
 			philAbilityForViewer = state.SnV.PhilosopherAbilityRole
 		}
+		// Project active Cerenovus madness role strictly to the mad player
+		cereMadForViewer := ""
+		if state.SnV != nil && state.SnV.CerenovusTargetID == viewer.UserID && state.SnV.CerenovusMadRole != "" {
+			cereMadForViewer = state.SnV.CerenovusMadRole
+		}
+		// Project Mezepheles secret word & used flag strictly to Mezepheles
+		mezWordForViewer := ""
+		mezUsedForViewer := false
+		if hasViewer && viewerPlayer.TrueRole == "mezepheles" && state.Exp != nil {
+			mezWordForViewer = state.Exp.MezephelesWord
+			mezUsedForViewer = state.Exp.MezephelesConvertedID != "" || state.Exp.MezephelesPendingID != ""
+		}
 
 		for id, p := range cp.Players {
 			isTargetMarionette := p.TrueRole == "marionette"
@@ -230,6 +242,9 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 			p.IsProtected = false
 			p.SpyApparentRole = ""
 			p.ButlerMaster = ""
+			p.CerenovusMadRole = ""
+			p.MezephelesWord = ""
+			p.MezephelesUsed = false
 			if id == viewer.UserID {
 				// Marionette believes they are Good!
 				if isTargetMarionette {
@@ -237,6 +252,13 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 				}
 				if philAbilityForViewer != "" {
 					p.PhilosopherAbilityRole = philAbilityForViewer
+				}
+				if cereMadForViewer != "" {
+					p.CerenovusMadRole = cereMadForViewer
+				}
+				if mezWordForViewer != "" {
+					p.MezephelesWord = mezWordForViewer
+					p.MezephelesUsed = mezUsedForViewer
 				}
 				// Keep only player-known UI state reminders (e.g., slayer_claim_used)
 				var safeReminders []string

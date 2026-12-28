@@ -582,6 +582,14 @@ export default new Vuex.Store({
       if (!g) throw new Error('请输入你猜测的能力描述');
       commit('sendCommand', { type: 'amnesiac_guess', data: { guess: g } });
     },
+    sendBreakMadness({ commit }) {
+      commit('sendCommand', { type: 'break_madness', data: {} });
+    },
+    sendMezephelesConfirm({ commit, state }, targetSeat) {
+      const target = state.players.players.find(p => p.seatIndex === targetSeat);
+      if (!target || !target.id) throw new Error('请选择有效的目标玩家');
+      commit('sendCommand', { type: 'mezepheles_confirm', data: { target: target.id } });
+    },
 
     /**
      * Cast a vote on a nomination.

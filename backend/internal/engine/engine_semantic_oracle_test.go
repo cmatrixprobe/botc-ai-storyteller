@@ -350,3 +350,79 @@ func TestCrossEditionComplexCouplings(t *testing.T) {
 		t.Fatal("expected dead Widow to stop poisoning g1")
 	}
 }
+
+func TestTabletopManualBreakMadnessAndMezephelesConfirm(t *testing.T) {
+	// 1. Voluntary break_madness for Cerenovus target -> executes immediately & clears Cerenovus state!
+	st := NewState("r-tt-mad")
+	st.Edition = "snv"
+	st.Phase = PhaseDay
+	st.DayCount = 1
+	st.DemonID = "fg"
+	st.SnV = &SnVState{CerenovusTargetID: "u1", CerenovusMadRole: "chef"}
+	st.Players["u1"] = Player{UserID: "u1", Name: "甲", SeatNumber: 1, Alive: true, Team: "good", TrueRole: "savant", Role: "savant"}
+	st.Players["u2"] = Player{UserID: "u2", Name: "乙", SeatNumber: 2, Alive: true, Team: "good", TrueRole: "mutant", Role: "mutant", IsPoisoned: true}
+	st.Players["u3"] = Player{UserID: "u3", Name: "丙", SeatNumber: 3, Alive: true, Team: "good", TrueRole: "oracle", Role: "oracle"}
+	st.Players["fg"] = Player{UserID: "fg", Name: "恶魔", SeatNumber: 4, Alive: true, Team: "evil", TrueRole: "fanggu", Role: "fanggu"}
+
+	// Ordinary player cannot call break_madness
+	if _, _, err := HandleCommand(st, types.CommandEnvelope{
+		CommandID: "bm0", RoomID: st.RoomID, Type: "break_madness", ActorUserID: "u3",
+	}); err == nil {
+		t.Fatal("expected non-mad player break_madness to be rejected")
+	}
+
+	// Poisoned Mutant calling break_madness -> survives with neutral notice (no poison leak!)
+	evsPoiMut, _, err := HandleCommand(st, types.CommandEnvelope{
+		CommandID: "bm1", RoomID: st.RoomID, Type: "break_madness", ActorUserID: "u2",
+	})
+	if err != nil {
+		t.Fatalf("poisoned mutant break_madness returned err: %v", err)
+	}
+	applyEventsToState(&st, evsPoiMut)
+	if !st.Players["u2"].Alive {
+		t.Fatal("poisoned Mutant must NOT be executed by break_madness")
+	}
+
+	// Cerenovus target calling break_madness -> executed immediately!
+	evsCere, _, err := HandleCommand(st, types.CommandEnvelope{
+		CommandID: "bm2", RoomID: st.RoomID, Type: "break_madness", ActorUserID: "u1",
+	})
+	if err != nil {
+		t.Fatalf("cerenovus break_madness failed: %v", err)
+	}
+	applyEventsToState(&st, evsCere)
+	if st.Players["u1"].Alive {
+		t.Fatal("expected Cerenovus target calling break_madness to be executed")
+	}
+	if st.SnV.CerenovusTargetID != "" {
+		t.Fatalf("expected CerenovusTargetID cleared, got %q", st.SnV.CerenovusTargetID)
+	}
+
+	// 2. Mezepheles tabletop verbal confirmation -> sets MezephelesPendingID -> converts Good player at night!
+	stMez := NewState("r-tt-mez")
+	stMez.Edition = "bc"
+	stMez.Phase = PhaseDay
+	stMez.DayCount = 1
+	stMez.DemonID = "imp"
+	stMez.Exp = &ExpState{MezephelesWord: "月光"}
+	stMez.Players["mez"] = Player{UserID: "mez", SeatNumber: 1, Alive: true, Team: "evil", TrueRole: "mezepheles", Role: "mezepheles"}
+	stMez.Players["g1"] = Player{UserID: "g1", SeatNumber: 2, Alive: true, Team: "good", TrueRole: "chef", Role: "chef"}
+	stMez.Players["imp"] = Player{UserID: "imp", SeatNumber: 3, Alive: true, Team: "evil", TrueRole: "imp", Role: "imp"}
+
+	evsM, _, err := HandleCommand(stMez, types.CommandEnvelope{
+		CommandID: "mz1", RoomID: stMez.RoomID, Type: "mezepheles_confirm", ActorUserID: "mez", Payload: []byte(`{"target":"g1"}`),
+	})
+	if err != nil {
+		t.Fatalf("mezepheles_confirm failed: %v", err)
+	}
+	applyEventsToState(&stMez, evsM)
+	if stMez.Exp.MezephelesPendingID != "g1" {
+		t.Fatalf("expected MezephelesPendingID=g1, got %q", stMez.Exp.MezephelesPendingID)
+	}
+	// Second confirmation must be rejected (already pending)
+	if _, _, err := HandleCommand(stMez, types.CommandEnvelope{
+		CommandID: "mz2", RoomID: stMez.RoomID, Type: "mezepheles_confirm", ActorUserID: "mez", Payload: []byte(`{"target":"g1"}`),
+	}); err == nil {
+		t.Fatal("expected duplicate mezepheles_confirm to be rejected")
+	}
+}

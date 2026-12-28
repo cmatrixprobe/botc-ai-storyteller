@@ -115,8 +115,12 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		return handleJugglerGuess(state, cmd)
 	case "klutz_choose":
 		return handleKlutzChoose(state, cmd)
+	case "break_madness":
+		return handleBreakMadness(state, cmd)
 	case "amnesiac_guess":
 		return handleAmnesiacGuess(state, cmd)
+	case "mezepheles_confirm":
+		return handleMezephelesConfirm(state, cmd)
 	// FIX-12/13/14: Handle autodm-only command types
 	case "close_vote":
 		return handleCloseVote(state, cmd)

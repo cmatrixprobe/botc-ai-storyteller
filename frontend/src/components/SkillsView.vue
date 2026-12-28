@@ -12,6 +12,44 @@
         </span>
       </div>
 
+      <!-- Tabletop Madness Voluntary Trigger (Cerenovus target / Mutant — default trust, review audited) -->
+      <div class="skills-view__special-card is-madness" v-if="canBreakMadness">
+        <p class="skills-view__hint" v-if="cerenovusMadRole">
+          <strong>洗脑师疯狂要求</strong>：今日请宣称自己是【{{ roleLabelCN(cerenovusMadRole) }}】（面杀局默认信任自觉遵守，局后复盘核对）。
+        </p>
+        <p class="skills-view__hint" v-else>
+          <strong>畸形秀演员疯狂规则</strong>：请勿宣称自己是外来者（面杀局默认信任自觉遵守，局后复盘核对）。
+        </p>
+        <button
+          class="skills-view__action skills-view__action--danger"
+          :class="{ disabled: !isDaytime || !isMeAlive }"
+          @click="onBreakMadnessClick"
+        >
+          {{ madnessArmed ? '再次点击确认：我已打破疯狂（立即申请处决）' : '我已打破疯狂（申请说书人处决）' }}
+        </button>
+      </div>
+
+      <!-- Tabletop Mezepheles Verbal Secret-Word Confirmation (no ASR required) -->
+      <div class="skills-view__special-card is-mez" v-if="canMezepheles">
+        <p class="skills-view__hint">
+          <strong>灵言师密语【{{ mezephelesWord }}】</strong>：
+          <template v-if="mezephelesUsed">已登记密语触发，目标将在当晚转为邪恶阵营。</template>
+          <template v-else>若线下/语音中有存活善良玩家口头说出了密语，点选其座位即可在今晚悄悄转邪：</template>
+        </p>
+        <div class="skills-view__target-grid" v-if="!mezephelesUsed && isDaytime && isMeAlive && targetPlayers.length > 0">
+          <button
+            v-for="player in targetPlayers"
+            :key="'mez-' + player.id"
+            class="skills-view__target"
+            :class="{ 'is-armed': mezConfirmSeat === player.seatIndex }"
+            @click="onMezephelesTargetClick(player.seatIndex)"
+          >
+            {{ mezConfirmSeat === player.seatIndex ? `确认 ${player.seatIndex}号` : $t('square.seat', { n: player.seatIndex }) }}
+          </button>
+        </div>
+        <p class="skills-view__subhint" v-else-if="!mezephelesUsed">仅白天存活时可登记说出密语的玩家。</p>
+      </div>
+
       <p class="skills-view__hint" v-if="!isTroubleBrewing && !isBadMoonRising && !isSectsAndViolets && !isCuratedMixed">
         当前剧本暂无白天主动技能面板。
       </p>
@@ -410,8 +448,16 @@ export default {
       amnesiacGuess: "",
       jugglerSeat: 0,
       jugglerRole: "",
-      jugglerGuesses: []
+      jugglerGuesses: [],
+      madnessArmed: false,
+      madnessArmTimer: null,
+      mezConfirmSeat: 0,
+      mezArmTimer: null
     };
+  },
+  beforeDestroy() {
+    clearTimeout(this.madnessArmTimer);
+    clearTimeout(this.mezArmTimer);
   },
   computed: {
     ...mapState(["edition"]),
@@ -448,6 +494,21 @@ export default {
     },
     canSlayer() {
       return this.myRoleId === "slayer" || this.myAbilityRole === "slayer";
+    },
+    cerenovusMadRole() {
+      return (this.myRole && this.myRole.cerenovusMadRole) || "";
+    },
+    canBreakMadness() {
+      return !!(this.cerenovusMadRole || this.myRoleId === "mutant");
+    },
+    mezephelesWord() {
+      return (this.myRole && this.myRole.mezephelesWord) || "";
+    },
+    mezephelesUsed() {
+      return !!(this.myRole && this.myRole.mezephelesUsed);
+    },
+    canMezepheles() {
+      return this.myRoleId === "mezepheles" && !!this.mezephelesWord;
     },
     ...mapState("players", ["myRole", "players"]),
     ...mapState("game", ["phase"]),
@@ -552,6 +613,40 @@ export default {
         this.errorMessage = error && error.message ? error.message : "猜测提交失败";
       }
     },
+    async onBreakMadnessClick() {
+      if (!this.isDaytime || !this.isMeAlive || !this.canBreakMadness) return;
+      if (!this.madnessArmed) {
+        this.madnessArmed = true;
+        clearTimeout(this.madnessArmTimer);
+        this.madnessArmTimer = setTimeout(() => { this.madnessArmed = false; }, 5000);
+        return;
+      }
+      this.madnessArmed = false;
+      clearTimeout(this.madnessArmTimer);
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendBreakMadness");
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "提交失败";
+      }
+    },
+    async onMezephelesTargetClick(seatIndex) {
+      if (!this.isDaytime || !this.isMeAlive || !this.canMezepheles || this.mezephelesUsed) return;
+      if (this.mezConfirmSeat !== seatIndex) {
+        this.mezConfirmSeat = seatIndex;
+        clearTimeout(this.mezArmTimer);
+        this.mezArmTimer = setTimeout(() => { this.mezConfirmSeat = 0; }, 5000);
+        return;
+      }
+      this.mezConfirmSeat = 0;
+      clearTimeout(this.mezArmTimer);
+      this.errorMessage = "";
+      try {
+        await this.$store.dispatch("sendMezephelesConfirm", seatIndex);
+      } catch (error) {
+        this.errorMessage = error && error.message ? error.message : "登记密语失败";
+      }
+    },
     addJugglerGuess() {
       if (!this.jugglerSeat || !this.jugglerRole || this.jugglerGuesses.length >= 5) return;
       this.jugglerGuesses.push({ seatIndex: this.jugglerSeat, roleId: this.jugglerRole });
@@ -626,6 +721,31 @@ export default {
   overflow-y: auto;
   padding: 16px;
   -webkit-overflow-scrolling: touch;
+
+  &__special-card {
+    margin-bottom: 14px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(154, 52, 255, 0.12);
+    border: 1px solid rgba(180, 110, 255, 0.4);
+
+    &.is-mez {
+      background: rgba($demon, 0.12);
+      border-color: rgba($demon, 0.4);
+    }
+  }
+
+  &__action--danger {
+    background: rgba($demon, 0.28) !important;
+    border-color: rgba($demon, 0.65) !important;
+    color: #ffd0d0 !important;
+  }
+
+  &__target.is-armed {
+    border-color: $demon;
+    background: rgba($demon, 0.35);
+    color: #fff;
+  }
 
   &__card {
     background: rgba(0, 0, 0, 0.35);

@@ -123,4 +123,26 @@ func TestProjection_N01_NoSecretStateLeakToNonDM(t *testing.T) {
 	if Project(secretRemEv, st, types.Viewer{UserID: "p1", IsDM: false}) != nil {
 		t.Fatal("privacy leak: secret reminder must NOT be visible to non-DM player")
 	}
+
+	// CerenovusMadRole & MezephelesWord must be projected STRICTLY to the respective player only!
+	stSec := engine.NewState("r-proj-mad-mez")
+	stSec.Phase = engine.PhaseDay
+	stSec.SnV = &engine.SnVState{CerenovusTargetID: "p1", CerenovusMadRole: "chef"}
+	stSec.Exp = &engine.ExpState{MezephelesWord: "星尘"}
+	stSec.Players["p1"] = engine.Player{UserID: "p1", SeatNumber: 1, Alive: true, Team: "good", Role: "oracle", TrueRole: "oracle"}
+	stSec.Players["p2"] = engine.Player{UserID: "p2", SeatNumber: 2, Alive: true, Team: "evil", Role: "mezepheles", TrueRole: "mezepheles"}
+	stSec.Players["p3"] = engine.Player{UserID: "p3", SeatNumber: 3, Alive: true, Team: "good", Role: "chef", TrueRole: "chef"}
+
+	v1 := ProjectedState(stSec, types.Viewer{UserID: "p1", IsDM: false})
+	if v1.Players["p1"].CerenovusMadRole != "chef" || v1.Players["p2"].MezephelesWord != "" || v1.Players["p1"].MezephelesWord != "" {
+		t.Fatalf("unexpected projection for p1: %+v", v1.Players)
+	}
+	v2 := ProjectedState(stSec, types.Viewer{UserID: "p2", IsDM: false})
+	if v2.Players["p2"].MezephelesWord != "星尘" || v2.Players["p1"].CerenovusMadRole != "" {
+		t.Fatalf("unexpected projection for p2: %+v", v2.Players)
+	}
+	v3 := ProjectedState(stSec, types.Viewer{UserID: "p3", IsDM: false})
+	if v3.Players["p1"].CerenovusMadRole != "" || v3.Players["p2"].MezephelesWord != "" {
+		t.Fatalf("privacy leak: p3 saw CerenovusMadRole or MezephelesWord: %+v", v3.Players)
+	}
 }

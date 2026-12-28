@@ -760,6 +760,34 @@ func capturePhaseSnapshot(
 		if isDemon && p.TrueRole == "imp" {
 			reminders = append(reminders, ReviewReminder{Text: "恶魔", Kind: "demon"})
 		}
+		if state.SnV != nil && state.SnV.CerenovusTargetID == uid && state.SnV.CerenovusMadRole != "" {
+			madCN := state.SnV.CerenovusMadRole
+			if r := game.GetRoleByID(madCN); r != nil && r.NameCN != "" {
+				madCN = r.NameCN
+			}
+			reminders = append(reminders, ReviewReminder{
+				Text: fmt.Sprintf("疯狂→%s", madCN),
+				Kind: "poison",
+			})
+		}
+		if p.TrueRole == "mutant" {
+			reminders = append(reminders, ReviewReminder{
+				Text: "忌跳外来者",
+				Kind: "drunk",
+			})
+		}
+		if p.TrueRole == "mezepheles" && state.Exp != nil && state.Exp.MezephelesWord != "" {
+			reminders = append(reminders, ReviewReminder{
+				Text: fmt.Sprintf("密语:%s", state.Exp.MezephelesWord),
+				Kind: "spy",
+			})
+		}
+		if state.Exp != nil && state.Exp.MezephelesConvertedID == uid {
+			reminders = append(reminders, ReviewReminder{
+				Text: "密语转邪",
+				Kind: "demon",
+			})
+		}
 		if !p.Alive && deathCause[uid] != "" {
 			reminders = append(reminders, ReviewReminder{
 				Text: formatDeathCauseCN(deathCause[uid]),
@@ -871,6 +899,8 @@ func formatDeathCauseCN(cause string) string {
 		return "祖母随孙子殉情"
 	case "moonchild":
 		return "月之子指认死亡"
+	case "madness":
+		return "打破疯狂处决"
 	case "tinker":
 		return "修补匠意外死亡"
 	case "witch_curse":
