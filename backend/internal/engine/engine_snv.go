@@ -222,7 +222,17 @@ func handleArtistAsk(state State, cmd types.CommandEnvelope, judge game.Storytel
 
 	vortox := isVortoxActive(state)
 	mal := isSnVMalfunctioning(state, cmd.ActorUserID)
-	answerBool, reasoning := answerArtistQuestion(state, cmd.ActorUserID, question, vortox, mal, judge)
+	answerBool, reasoning, answerable := answerArtistQuestion(state, cmd.ActorUserID, question, vortox, mal, judge)
+	if !answerable {
+		msg := fmt.Sprintf("艺术家提问「%s」未能判定：当前 AI 只能依据场上当前魔典回答是非题（角色、阵营、座位、存活状态、人数等），历史投票/夜晚行动类问题请改由真人说书人裁定。本次不消耗能力，可重新提问。", question)
+		return []types.Event{newEvent(cmd, "night.info", map[string]string{
+			"user_id":   cmd.ActorUserID,
+			"role_id":   "artist",
+			"info_type": "artist_unanswerable",
+			"content":   `{"retry":true}`,
+			"message":   msg,
+		})}, acceptedResult(cmd.CommandID), nil
+	}
 	snv.ArtistUsed = true
 	if vortox || mal {
 		snv.AbnormalCount++
@@ -1450,7 +1460,7 @@ func generateSavantStatements(state State, actorID string, vortox, mal bool, jud
 	return []string{trueStmt1, falseStmt2}, "规则兜底（一真一假）"
 }
 
-func answerArtistQuestion(state State, actorID, question string, vortox, mal bool, judge game.StorytellerJudge) (bool, string) {
+func answerArtistQuestion(state State, actorID, question string, vortox, mal bool, judge game.StorytellerJudge) (bool, string, bool) {
 	if snvJudge, ok := judge.(game.SnVStorytellerJudge); ok && snvJudge != nil {
 		gctx := buildGameContextWithJudge(state, judge)
 		if dec, err := snvJudge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
@@ -1461,13 +1471,17 @@ func answerArtistQuestion(state State, actorID, question string, vortox, mal boo
 			VortoxActive:  vortox,
 			IsMalfunction: mal,
 		}); err == nil && dec != nil {
-			return dec.BoolResult, dec.Reasoning
+			if dec.CannotAnswer {
+				return false, dec.Reasoning, false
+			}
+			return dec.BoolResult, dec.Reasoning, true
 		}
+		return false, "AI 说书人暂未返回有效回答", false
 	}
 	// Rule fallback if no LLM configured: deterministic hash-free random with Vortox note
 	n, _ := rand.Int(rand.Reader, big.NewInt(2))
 	ans := n.Int64() == 1
-	return ans, "未配置大模型，返回兜底回答"
+	return ans, "未配置大模型，返回兜底回答", true
 }
 
 // checkSnVMadnessPublicChat evaluates public chat messages from the active Cerenovus target or a

@@ -101,7 +101,7 @@
         <!-- Savant (Catfishing) -->
         <div class="skills-view__bmr-block" v-if="canSavant" style="margin-top: 12px;">
           <p class="skills-view__hint">
-            <strong>博学者拜访说书人（每天一次）</strong>：私下获取 2 条陈述（1 真 1 假）。
+            <strong>博学者拜访说书人（每天一次）</strong>：私下获取 2 条陈述（1 真 1 假）。AI 仅依据当前魔典事实生成陈述（角色、阵营、座位、存活、人数等），不涉及前几天投票/夜晚历史。
           </p>
           <button
             class="skills-view__action"
@@ -115,12 +115,12 @@
         <!-- Artist (Broken Circles / Uncertain Death) -->
         <div class="skills-view__bmr-block" v-if="canArtist" style="margin-top: 12px;">
           <p class="skills-view__hint">
-            <strong>艺术家提问（每局一次）</strong>：私下向说书人提出任意是非问题。
+            <strong>艺术家提问（每局一次）</strong>：私下向 AI 说书人提出当前场面可判定的是非题（角色、阵营、座位、存活状态等）；请勿提问前几天投票/提名/夜晚行动等历史问题，无法判定的问题不会消耗次数。
           </p>
           <input
             v-model="artistQuestion"
             class="skills-view__input"
-            placeholder="例如：1号和2号中有恶魔吗？"
+            placeholder="例如：1号和2号中有恶魔吗？（建议只问当前场面问题）"
             :disabled="!isDaytime || !isMeAlive"
             @keydown.enter="submitArtist"
           />
@@ -251,7 +251,7 @@
         <!-- 1. Savant -->
         <div class="skills-view__bmr-block" v-if="canSavant">
           <p class="skills-view__hint">
-            <strong>博学者拜访说书人（每天一次）</strong>：仅博学者（或获得该能力的哲学家）可私下获取 2 条陈述（1真1假；涡流在场时全假）。
+            <strong>博学者拜访说书人（每天一次）</strong>：仅博学者（或获得该能力的哲学家）可私下获取 2 条陈述（1真1假；涡流在场时全假）。AI 仅依据当前魔典事实生成陈述（角色、阵营、座位、存活、人数等），不涉及前几天投票/夜晚历史。
           </p>
           <button
             class="skills-view__action"
@@ -265,12 +265,12 @@
         <!-- 2. Artist -->
         <div class="skills-view__bmr-block" v-if="canArtist" style=" margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.1);">
           <p class="skills-view__hint">
-            <strong>艺术家提问（每局一次）</strong>：向 AI 说书人私下提出任意一个是非问题，AI 对照魔典立刻回答「是 / 否」。
+            <strong>艺术家提问（每局一次）</strong>：向 AI 说书人私下提出当前场面可判定的是非问题，AI 对照当前魔典回答「是 / 否」；请勿提问前几天投票/提名/夜晚行动等历史问题，无法判定的问题不会消耗次数。
           </p>
           <input
             v-model="artistQuestion"
             class="skills-view__input"
-            placeholder="例如：1号到4号座位之间有恶魔吗？"
+            placeholder="例如：1号到4号座位之间有恶魔吗？（建议只问当前场面问题）"
             :disabled="!isDaytime || !isMeAlive"
             @keydown.enter="submitArtist"
           />

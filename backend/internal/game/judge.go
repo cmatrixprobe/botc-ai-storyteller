@@ -179,9 +179,10 @@ type SnVDecisionRequest struct {
 
 // SnVDecisionResult holds the AI Storyteller's Sects & Violets output.
 type SnVDecisionResult struct {
-	BoolResult bool     `json:"bool_result"`          // Yes/No for artist_question, or brokeMadness for madness_check
-	Statements []string `json:"statements,omitempty"` // 2 Chinese statements for savant_statements
-	Reasoning  string   `json:"reasoning"`
+	BoolResult   bool     `json:"bool_result"`          // Yes/No for artist_question, or brokeMadness for madness_check
+	CannotAnswer bool     `json:"cannot_answer,omitempty"` // True when Artist asks a question outside BoardSnapshot facts
+	Statements   []string `json:"statements,omitempty"` // 2 Chinese statements for savant_statements
+	Reasoning    string   `json:"reasoning"`
 }
 
 // SnVStorytellerJudge is an optional extension implemented by LLM judges for Sects & Violets.

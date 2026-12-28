@@ -347,9 +347,10 @@ func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVD
 			answerRule = "当前 vortox_active=false 且 is_malfunction=false（即使魔典中存在涡流，其能力此刻也已失效/未生效）：你必须**严格返回客观真实答案**，绝对不要自行反转！"
 		}
 		taskDesc = fmt.Sprintf(`艺术家（Artist）向你私下提问：%q。
-第一步：严格对照完整魔典的 true_role、team、seat_number、alive 事实得出客观真实答案（是=true / 否=false）。注意区分酒鬼的 true_role="drunk" 与 perceived_role。
-第二步：%s
-输出 JSON：{"bool_result": true或false, "reasoning": "简短中文理由"}`, req.Question, answerRule)
+可用事实仅限上方 BoardSnapshot（当前夜晚/天数、存活人数、已处决目标、恶魔/酒鬼/红鲱鱼 ID、每位玩家的 true_role/perceived_role/team/seat_number/alive/is_poisoned/is_drunk/is_protected）。
+- 如果问题可以完全根据 BoardSnapshot 的当前事实判定：先得出客观真实答案（是=true / 否=false，注意区分酒鬼 true_role="drunk" 与 perceived_role），再按以下规则输出：%s 输出 cannot_answer=false。
+- 如果问题依赖 BoardSnapshot 未提供的信息（如前几天/昨晚的投票、提名、夜晚行动历史、聊天记录、过去死亡时间等），禁止猜测；必须返回 cannot_answer=true、bool_result=false，并说明请改问当前场面问题。
+输出 JSON：{"cannot_answer": true或false, "bool_result": true或false, "reasoning": "简短中文理由"}`, req.Question, answerRule)
 	case "savant_statements":
 		ruleLine := "当前 vortox_active=false 且 is_malfunction=false（即使魔典中存在涡流，其能力此刻也未生效）：请生成恰好 2 条简短、有趣且有推理价值的中文陈述（放入 statements 数组）：**必须严格 1 条为真、1 条为假**（随机顺序，不要标注真假）。"
 		if req.VortoxActive {
@@ -358,7 +359,13 @@ func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVD
 			ruleLine = "当前 is_malfunction=true（博学者醉酒/中毒）：请生成恰好 2 条违背「一真一假」规则的误导陈述（**两条全假**或**两条全真**，禁止给出一真一假，放入 statements 数组）。"
 		}
 		taskDesc = fmt.Sprintf(`博学者（Savant）今天白天拜访你。%s
-陈述应围绕场上真实座位、阵营、角色或事件，具体且可验证（例如“邪恶玩家彼此不相邻”“今天提名的玩家里没有恶魔”“场上有两名外来者”）。
+陈述只能基于上方 BoardSnapshot 中已有的当前事实（当前角色/阵营/座位/存活/中毒/醉酒/受保护/当前已处决目标/存活人数/恶魔等），生成前必须逐条对照 BoardSnapshot 核对真假数量符合上述要求。
+禁止生成依赖历史或快照之外信息的陈述，例如“昨晚谁死了”“昨天谁被提名/投票”“前几天处决了谁”“某人之前说过/做过什么”。不要引用不存在的历史。
+可参考的当前快照类陈述（仅示例，需按实际 Board 核对后再改写）：
+- “X号与Y号座位中恰好有一名邪恶玩家”
+- “当前存活善良玩家数量多于存活邪恶玩家”
+- “场上至少有1名存活的外来者”
+- “X号玩家当前仍然存活”
 输出 JSON：{"statements": ["陈述1", "陈述2"], "reasoning": "简短中文说明哪条真哪条假及平衡意图"}`, ruleLine)
 	case "madness_check":
 		if req.ExpectedRole == "outsider" {

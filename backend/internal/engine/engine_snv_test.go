@@ -11,8 +11,9 @@ import (
 )
 
 type stubSnVJudge struct {
-	artistAnswer bool
-	savantStmts  []string
+	artistAnswer        bool
+	artistCannotAnswer  bool
+	savantStmts         []string
 }
 
 func (s *stubSnVJudge) JudgeSetup(_ context.Context, _ game.SetupJudgeRequest) (*game.SetupJudgeDecision, error) {
@@ -29,7 +30,7 @@ func (s *stubSnVJudge) JudgeMayorBounce(_ context.Context, _ game.MayorBounceReq
 }
 func (s *stubSnVJudge) JudgeSnVDecision(_ context.Context, req game.SnVDecisionRequest) (*game.SnVDecisionResult, error) {
 	if req.Kind == "artist_question" {
-		return &game.SnVDecisionResult{BoolResult: s.artistAnswer, Reasoning: "对照魔典回答"}, nil
+		return &game.SnVDecisionResult{BoolResult: s.artistAnswer, CannotAnswer: s.artistCannotAnswer, Reasoning: "对照魔典回答"}, nil
 	}
 	return &game.SnVDecisionResult{Statements: s.savantStmts, Reasoning: "一真一假"}, nil
 }
@@ -216,3 +217,55 @@ func TestSnVDreamerConsistentPairAcrossRepeatedChecks(t *testing.T) {
 		t.Fatalf("expected Dreamer info to update after target changed role, still got %q", msg3)
 	}
 }
+
+func TestSnVArtistUnanswerableRetryDoesNotConsumeAbility(t *testing.T) {
+	state := NewState("snv-artist-retry")
+	state.Edition = "snv"
+	state.Phase = PhaseDay
+	state.DayCount = 1
+	state.DemonID = "fg"
+	state.Players["artist"] = Player{UserID: "artist", SeatNumber: 1, Alive: true, Team: "good", TrueRole: "artist", Role: "artist"}
+	state.Players["fg"] = Player{UserID: "fg", SeatNumber: 2, Alive: true, Team: "evil", TrueRole: "fanggu", Role: "fanggu"}
+
+	bad := &stubSnVJudge{artistCannotAnswer: true}
+	evs, _, err := HandleCommandWithJudge(state, types.CommandEnvelope{
+		CommandID: "art-bad", RoomID: state.RoomID, Type: "artist_ask", ActorUserID: "artist",
+		Payload: []byte(`{"question":"昨天被处决的是谁？"}`),
+	}, bad)
+	if err != nil {
+		t.Fatalf("unanswerable artist_ask should still be accepted as retry notice: %v", err)
+	}
+	if !hasTestEventType(evs, "night.info") {
+		t.Fatalf("expected artist_unanswerable night.info event, got %+v", evs)
+	}
+	var retryInfoType string
+	for _, ev := range evs {
+		if ev.EventType != "night.info" {
+			continue
+		}
+		var payload map[string]string
+		_ = json.Unmarshal(ev.Payload, &payload)
+		retryInfoType = payload["info_type"]
+	}
+	if retryInfoType != "artist_unanswerable" {
+		t.Fatalf("expected info_type=artist_unanswerable, got %q", retryInfoType)
+	}
+	applyEventsToState(&state, evs)
+	if state.SnV != nil && state.SnV.ArtistUsed {
+		t.Fatal("unanswerable Artist question must NOT consume the once-per-game ability")
+	}
+
+	good := &stubSnVJudge{artistAnswer: true}
+	evs2, _, err := HandleCommandWithJudge(state, types.CommandEnvelope{
+		CommandID: "art-good", RoomID: state.RoomID, Type: "artist_ask", ActorUserID: "artist",
+		Payload: []byte(`{"question":"1号是恶魔吗？"}`),
+	}, good)
+	if err != nil {
+		t.Fatalf("answerable artist_ask failed: %v", err)
+	}
+	applyEventsToState(&state, evs2)
+	if state.SnV == nil || !state.SnV.ArtistUsed {
+		t.Fatal("expected answerable Artist question to consume the ability")
+	}
+}
+
