@@ -46,6 +46,12 @@ func detectPresentEditions(state State) (hasTB, hasBMR, hasSnV bool) {
 		check(p.TrueRole)
 		check(p.Role)
 	}
+	if state.SnV != nil {
+		check(state.SnV.PhilosopherAbilityRole)
+	}
+	if state.Exp != nil {
+		check(state.Exp.CannibalLastExecRole)
+	}
 	return
 }
 

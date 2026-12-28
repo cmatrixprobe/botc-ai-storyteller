@@ -437,6 +437,10 @@ func handleDMResolveNight(state State, cmd types.CommandEnvelope) ([]types.Event
 			}
 		}
 		events = append(events, edInfos...)
+		if pauseEvs := maybePauseForSecondPhaseNightWake(state, stateCopy, cmd, resolveEvents); len(pauseEvs) > 0 {
+			events = append(events, pauseEvs...)
+			return events, acceptedResult(cmd.CommandID), nil
+		}
 		events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, resolveEvents)))
 		events = append(events, checkWinCondition(stateCopy, cmd)...)
 		return events, acceptedResult(cmd.CommandID), nil
@@ -524,6 +528,10 @@ func handleDMResolveNight(state State, cmd types.CommandEnvelope) ([]types.Event
 		events = append(events, newEvent(cmd, "night.info", infoPayload))
 	}
 
+	if pauseEvs := maybePauseForSecondPhaseNightWake(state, stateCopy, cmd, resolveEvents); len(pauseEvs) > 0 {
+		events = append(events, pauseEvs...)
+		return events, acceptedResult(cmd.CommandID), nil
+	}
 	events = append(events, newEvent(cmd, "phase.day", buildPhaseDayPayload(stateCopy, resolveEvents)))
 	events = append(events, checkWinCondition(stateCopy, cmd)...)
 	return events, acceptedResult(cmd.CommandID), nil

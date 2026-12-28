@@ -55,21 +55,21 @@ func TestResolveNightImpSelectingDeadTargetHasNoEffect(t *testing.T) {
 	}
 }
 
-func TestResolveNightPoisonerSelectingDeadTargetHasNoEffect(t *testing.T) {
+func TestResolveNightPoisonerSelectingDeadTargetAppliesPoison(t *testing.T) {
 	state := NewState("room-1")
 	state.Phase = PhaseNight
 	state.Players["poisoner"] = Player{UserID: "poisoner", TrueRole: "poisoner", Alive: true, SeatNumber: 1, Team: "evil"}
-	state.Players["dead-good"] = Player{UserID: "dead-good", TrueRole: "chef", Alive: false, SeatNumber: 2, Team: "good"}
+	state.Players["dead-spy"] = Player{UserID: "dead-spy", TrueRole: "spy", Alive: false, SeatNumber: 2, Team: "evil"}
 	state.NightActions = []NightAction{{
 		UserID:     "poisoner",
 		RoleID:     "poisoner",
 		Completed:  true,
-		TargetIDs:  []string{"dead-good"},
+		TargetIDs:  []string{"dead-spy"},
 		ActionType: "select_one",
 	}}
 
 	events := resolveNight(state, types.CommandEnvelope{CommandID: "cmd-3", ActorUserID: "poisoner", RoomID: state.RoomID})
-	if hasTestEventType(events, "player.poisoned") {
-		t.Fatal("expected dead poison target to behave like a skipped poison")
+	if !hasTestEventType(events, "player.poisoned") {
+		t.Fatal("expected Poisoner to be able to poison a dead player per official BotC rules")
 	}
 }

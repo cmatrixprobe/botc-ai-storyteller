@@ -451,3 +451,40 @@ func TestWSDisconnectAfterDestroyRoomDoesNotSpawnZombieActor(t *testing.T) {
 		t.Fatalf("goroutine leak: WS disconnect recreated a zombie RoomActor for already-destroyed room %s", roomID)
 	}
 }
+
+// TestWSDisconnectDuringSubscribeLeavesNoGhostOnlineCount verifies WS-R5:
+// rapidly closing WS connections right after sending subscribe must never leave ghost subscribers in RoomActor.
+func TestWSDisconnectDuringSubscribeLeavesNoGhostOnlineCount(t *testing.T) {
+	_, st, jwtMgr, roomMgr, ts, cleanup := setupTestWSServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	roomID := "room-ws-r5-ghost"
+	_ = st.CreateRoom(ctx, store.Room{ID: roomID, CreatedBy: "u1", DMUserID: "u1", Status: "lobby", CreatedAt: time.Now().UTC()})
+	_ = st.AddRoomMember(ctx, store.RoomMember{RoomID: roomID, UserID: "u1", Role: "player", Joined: time.Now().UTC()})
+
+	tok, err := jwtMgr.Generate("u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 20; i++ {
+		conn := dialTestWS(t, ts, tok)
+		writeWSJSON(t, conn, WSMessage{
+			Type:      "subscribe",
+			RequestID: fmt.Sprintf("sub-race-%d", i),
+			Payload:   mustMarshal(SubscribePayload{RoomID: roomID, LastSeq: 0}),
+		})
+		// Immediately close without waiting for subscribed ack to exercise readPump vs workPump close race.
+		_ = conn.Close()
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if roomMgr.OnlineCount(roomID) == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected OnlineCount=0 after rapid subscribe+close cycles, got ghost count %d", roomMgr.OnlineCount(roomID))
+}

@@ -46,14 +46,14 @@ func resolveNightTBPre(state State, cmd types.CommandEnvelope) ([]types.Event, t
 			if !isPlayerMalfunctioning(state, intent.UserID) {
 				ctx.poisonTargetID = intent.TargetIDs[0]
 				ctx.poisonerID = intent.UserID
-				if target, exists := state.Players[ctx.poisonTargetID]; exists && target.Alive {
+				if target, exists := state.Players[ctx.poisonTargetID]; exists && !target.IsDM {
 					events = append(events, newEvent(cmd, "player.poisoned", map[string]string{
 						"user_id": ctx.poisonTargetID,
 					}))
 					slog.Info("night.resolve: poisoner applied",
-						"target", ctx.poisonTargetID, "poisoner", ctx.poisonerID)
+						"target", ctx.poisonTargetID, "poisoner", ctx.poisonerID, "target_alive", target.Alive)
 				} else {
-					slog.Info("night.resolve: poisoner selected dead or missing target, no effect",
+					slog.Info("night.resolve: poisoner selected missing or DM target, no effect",
 						"target", ctx.poisonTargetID, "poisoner", ctx.poisonerID)
 				}
 			}
@@ -120,17 +120,26 @@ func resolveNightTBDemon(state State, cmd types.CommandEnvelope, judge game.Stor
 	return nil
 }
 
-// resolveNightTBPost rolls back Poisoner's poison if Poisoner died during the night.
+// resolveNightTBPost rolls back Poisoner's poison if Poisoner died or lost the Poisoner role (e.g. Imp starpass) during the night.
 func resolveNightTBPost(cmd types.CommandEnvelope, pre tbNightPreContext, allEvents []types.Event) []types.Event {
-	if pre.poisonerID != "" && pre.poisonTargetID != "" && isPlayerDiedInEvents(pre.poisonerID, allEvents) {
-		slog.Info("night.resolve: poison rollback",
-			"poisoner", pre.poisonerID, "target", pre.poisonTargetID)
-		return []types.Event{newEvent(cmd, "poison.rollback", map[string]string{
-			"user_id": pre.poisonTargetID,
-			"reason":  "poisoner_died",
-		})}
+	if pre.poisonerID == "" || pre.poisonTargetID == "" {
+		return nil
 	}
-	return nil
+	reason := ""
+	if isPlayerDiedInEvents(pre.poisonerID, allEvents) {
+		reason = "poisoner_died"
+	} else if isPlayerLostRoleInEvents(pre.poisonerID, "poisoner", allEvents) {
+		reason = "poisoner_role_changed"
+	}
+	if reason == "" {
+		return nil
+	}
+	slog.Info("night.resolve: poison rollback",
+		"poisoner", pre.poisonerID, "target", pre.poisonTargetID, "reason", reason)
+	return []types.Event{newEvent(cmd, "poison.rollback", map[string]string{
+		"user_id": pre.poisonTargetID,
+		"reason":  reason,
+	})}
 }
 
 func resolveNightWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
@@ -167,26 +176,11 @@ func resolveDemonKill(targetID, demonID, poisonTargetID, protectTargetID, monkID
 		return events
 	}
 
-	// 优先级 1：士兵免疫（中毒/醉酒时失效，含跨剧本动态异常）
+	// 优先级 1~2.5：士兵免疫 / 僧侣与旅店老板保护 / BMR 保护
 	targetPoisoned := targetID == poisonTargetID || isPlayerMalfunctioning(state, targetID)
-	if hasEffectiveAbility(state, targetID, "soldier") && !targetPoisoned {
-		slog.Info("night.resolve: soldier immune", "target", targetID)
+	if immune, reason := isTargetImmuneToDemonAttack(state, targetID, poisonTargetID, protectTargetID, monkID); immune {
+		slog.Info("night.resolve: demon kill blocked", "target", targetID, "reason", reason)
 		return events
-	}
-
-	// 优先级 2：僧侣/旅店老板保护（僧侣自身中毒/醉酒时保护无效）
-	monkPoisoned := monkID == poisonTargetID || (monkID != "" && isPlayerMalfunctioning(state, monkID))
-	if target.IsProtected || (targetID == protectTargetID && monkID != "" && !monkPoisoned) {
-		slog.Info("night.resolve: protection effective", "target", targetID)
-		return events
-	}
-
-	// 优先级 2.5：跨剧本 BMR 保护（水手/茶艺师/弄臣）
-	if state.BMR != nil {
-		if blocked, reason := isProtectedFromDeathBMR(state, targetID, state.BMR, false, true); blocked {
-			slog.Info("night.resolve: bmr protection effective", "target", targetID, "by", reason)
-			return events
-		}
 	}
 
 	// 优先级 3：镇长转移（接入 AI 说书人动态平衡裁决）
@@ -211,6 +205,16 @@ func resolveDemonKill(targetID, demonID, poisonTargetID, protectTargetID, monkID
 			}))
 		}
 		if shouldBounce && bounceTarget != "" {
+			bt, btExists := state.Players[bounceTarget]
+			if !btExists || !bt.Alive || bt.IsDM {
+				slog.Info("night.resolve: mayor bounce target unavailable, safe night", "from", targetID, "to", bounceTarget)
+				return events
+			}
+			if immune, reason := isTargetImmuneToDemonAttack(state, bounceTarget, poisonTargetID, protectTargetID, monkID); immune {
+				slog.Info("night.resolve: mayor bounce target immune, safe night",
+					"from", targetID, "to", bounceTarget, "reason", reason)
+				return events
+			}
 			slog.Info("night.resolve: mayor bounce", "from", targetID, "to", bounceTarget)
 			events = append(events, newEvent(cmd, "player.died", map[string]string{
 				"user_id": bounceTarget,
@@ -313,7 +317,7 @@ func resolveStarpass(demonID string, state State, cmd types.CommandEnvelope) []t
 	return events
 }
 
-// decideMayorBounceTarget 优先请 AI 说书人裁决镇长弹刀是否触发及弹刀目标，否则回退安全随机选择。
+// decideMayorBounceTarget 优先请 AI/真人说书人裁决镇长弹刀是否触发及弹刀目标，否则回退安全随机选择。
 func decideMayorBounceTarget(mayorID, demonID, poisonTargetID, protectTargetID, monkID string, state State, judge game.StorytellerJudge) (string, bool, string) {
 	candidates := collectMayorBounceCandidates(mayorID, demonID, poisonTargetID, protectTargetID, monkID, state)
 	if len(candidates) == 0 {
@@ -338,32 +342,50 @@ func decideMayorBounceTarget(mayorID, demonID, poisonTargetID, protectTargetID, 
 		}
 		slog.Warn("night.resolve: AI mayor bounce failed, falling back to random", "err", err)
 	}
-	idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(candidates))))
-	return candidates[idx.Int64()], true, ""
+	// 无 Judge 随机兜底时，优先从非免疫目标中随机挑选；若全部免疫则仍允许弹给免疫目标制造平安夜
+	var pool []string
+	for _, uid := range candidates {
+		if immune, _ := isTargetImmuneToDemonAttack(state, uid, poisonTargetID, protectTargetID, monkID); !immune {
+			pool = append(pool, uid)
+		}
+	}
+	if len(pool) == 0 {
+		pool = candidates
+	}
+	idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(pool))))
+	return pool[idx.Int64()], true, ""
+}
+
+func isTargetImmuneToDemonAttack(state State, targetID, poisonTargetID, protectTargetID, monkID string) (bool, string) {
+	target, exists := state.Players[targetID]
+	if !exists {
+		return false, ""
+	}
+	targetPoisoned := targetID == poisonTargetID || isPlayerMalfunctioning(state, targetID)
+	if hasEffectiveAbility(state, targetID, "soldier") && !targetPoisoned {
+		return true, "soldier"
+	}
+	monkPoisoned := monkID == poisonTargetID || (monkID != "" && isPlayerMalfunctioning(state, monkID))
+	if target.IsProtected || (targetID == protectTargetID && monkID != "" && !monkPoisoned) {
+		return true, "protection"
+	}
+	if state.BMR != nil {
+		if blocked, reason := isProtectedFromDeathBMR(state, targetID, state.BMR, false, true); blocked {
+			return true, "bmr_" + reason
+		}
+	}
+	return false, ""
 }
 
 func collectMayorBounceCandidates(mayorID, demonID, poisonTargetID, protectTargetID, monkID string, state State) []string {
-	monkEffective := monkID != "" && monkID != poisonTargetID
-	if monk, ok := state.Players[monkID]; ok && monk.IsPoisoned {
-		monkEffective = false
-	}
-
-	var preferred, fallback []string
+	var candidates []string
 	for uid, p := range state.Players {
 		if uid == mayorID || uid == demonID || !p.Alive || p.IsDM {
 			continue
 		}
-		fallback = append(fallback, uid)
-		isProtected := monkEffective && uid == protectTargetID
-		isImmuneSoldier := p.TrueRole == "soldier" && uid != poisonTargetID && !p.IsPoisoned
-		if !isProtected && !isImmuneSoldier {
-			preferred = append(preferred, uid)
-		}
+		candidates = append(candidates, uid)
 	}
-	if len(preferred) > 0 {
-		return preferred
-	}
-	return fallback
+	return candidates
 }
 
 // buildIntentMap 从 NightActions 构建 role -> action 的意图映射。
@@ -386,6 +408,26 @@ func isPlayerDiedInEvents(userID string, events []types.Event) bool {
 			if payload["user_id"] == userID {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// isPlayerLostRoleInEvents 检查给定事件列表中指定玩家是否因传位或变身失去原角色（如投毒者接任小恶魔）。
+func isPlayerLostRoleInEvents(userID, roleID string, events []types.Event) bool {
+	for _, e := range events {
+		if e.EventType != "role.changed" && e.EventType != "demon.changed" {
+			continue
+		}
+		var payload map[string]string
+		_ = json.Unmarshal(e.Payload, &payload)
+		if e.EventType == "role.changed" && payload["user_id"] == userID {
+			if newTrue := payload["true_role"]; newTrue != "" && newTrue != roleID {
+				return true
+			}
+		}
+		if e.EventType == "demon.changed" && payload["new_demon"] == userID {
+			return true
 		}
 	}
 	return false

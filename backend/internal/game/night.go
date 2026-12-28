@@ -256,7 +256,14 @@ func (na *NightAgent) resolveWasherwoman(req AbilityRequest, malfunctioning bool
 	}
 
 	if townsfolkID == "" || wrongID == "" {
-		return &AbilityResult{Success: false, Message: "无法找到足够的玩家"}, nil
+		// 官方规则边界：例如 5 人男爵局仅剩洗衣妇一名镇民（且无间谍伪装为镇民），应明确告知而非静默无消息
+		result.Message = "你得知：场上没有其他镇民"
+		result.Information = &AbilityInfo{
+			Type:    "washerwoman",
+			Content: map[string]interface{}{"no_townsfolk": true},
+			IsFalse: false,
+		}
+		return result, nil
 	}
 
 	pair := shufflePair(townsfolkID, wrongID)

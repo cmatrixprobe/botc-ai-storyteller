@@ -1737,6 +1737,12 @@ func handleSlayerShot(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 	if !ok {
 		return nil, nil, ErrPlayerNotFound
 	}
+	if shooter.IsDM {
+		return nil, nil, fmt.Errorf("DM cannot use slayer shot")
+	}
+	if !shooter.Alive {
+		return nil, nil, fmt.Errorf("dead player cannot use slayer shot")
+	}
 	isTrueSlayer := hasEffectiveAbility(state, cmd.ActorUserID, "slayer")
 	for _, reminder := range shooter.Reminders {
 		if reminder == "slayer_claim_used" {

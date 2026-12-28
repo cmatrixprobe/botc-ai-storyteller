@@ -147,14 +147,18 @@ export function syncRoomState(state, store, { adoptRoomId = false } = {}) {
 
 function isNightActionTargetAllowed(roleId, player) {
   if (!player) return false;
-  if (roleId === 'imp' || roleId === 'pithag' || roleId === 'cerenovus' || roleId === 'barber_swap') return true;
-  if (roleId === 'poisoner' || roleId === 'pukka' || roleId === 'shabaloth' || roleId === 'po' ||
+  if (roleId === 'imp' || roleId === 'pithag' || roleId === 'cerenovus' ||
+      roleId === 'barber_swap' || roleId === 'fortuneteller' || roleId === 'ravenkeeper') {
+    return true;
+  }
+  if (roleId === 'poisoner' || roleId === 'butler' ||
+      roleId === 'pukka' || roleId === 'shabaloth' || roleId === 'po' ||
       roleId === 'zombuul' || roleId === 'assassin' || roleId === 'godfather' ||
       roleId === 'fanggu' || roleId === 'vigormortis' || roleId === 'nodashii' || roleId === 'vortox' ||
       roleId === 'witch' || roleId === 'dreamer' || roleId === 'seamstress') {
     return !player.isMe;
   }
-  if (roleId === 'innkeeper' || roleId === 'fortuneteller') {
+  if (roleId === 'innkeeper') {
     return player.isAlive;
   }
   return !player.isMe && player.isAlive;

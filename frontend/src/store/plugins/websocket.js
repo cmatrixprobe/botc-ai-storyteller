@@ -460,6 +460,7 @@ export class WebSocketManager {
     if (reqId) delete this._pendingRequests[reqId];
     if (result && result.status === 'rejected') {
       if (cmdType === 'vote') this._store.commit('vote/setVotePending', false);
+      if (cmdType === 'ability.use') this._fetchRoomState();
       const reason = result.reason || '';
       const isBenignAutoJoin = cmdType === 'join' && (reason === 'player already joined' || reason === 'cannot join after game started');
       if (reason && !isBenignAutoJoin) {

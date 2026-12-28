@@ -45,12 +45,20 @@ func (s *State) Reduce(event EventPayload) {
 	case "ravenkeeper.pending":
 		s.AwaitingRavenkeeper = true
 		s.RavenkeeperPendingID = event.Payload["user_id"]
+		s.PendingRuling = nil
+		if s.SubPhase == SubPhaseNightRuling {
+			s.SubPhase = SubPhaseNone
+		}
 	case "ravenkeeper.resolved":
 		s.AwaitingRavenkeeper = false
 		s.RavenkeeperPendingID = ""
 	case "barber_swap.pending":
 		s.AwaitingBarberSwap = true
 		s.BarberSwapDemonID = event.Payload["user_id"]
+		s.PendingRuling = nil
+		if s.SubPhase == SubPhaseNightRuling {
+			s.SubPhase = SubPhaseNone
+		}
 	case "barber_swap.resolved":
 		s.AwaitingBarberSwap = false
 		s.BarberSwapDemonID = ""

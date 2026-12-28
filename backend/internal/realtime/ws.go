@@ -159,6 +159,7 @@ type Session struct {
 	done         chan struct{}
 	closeOnce    sync.Once
 	subMu        sync.RWMutex
+	closed       bool
 	subRoom      string
 	subID        string
 	limiter      *TokenBucket
@@ -168,9 +169,35 @@ type Session struct {
 // Never closes s.send directly so concurrent broadcasters can never panic on send-to-closed-channel.
 func (s *Session) closeSession() {
 	s.closeOnce.Do(func() {
+		s.subMu.Lock()
+		s.closed = true
+		s.subMu.Unlock()
 		close(s.done)
 		_ = s.conn.Close()
 	})
+}
+
+func (s *Session) isClosed() bool {
+	s.subMu.RLock()
+	defer s.subMu.RUnlock()
+	return s.closed
+}
+
+func (s *Session) detachSubscription() {
+	s.subMu.Lock()
+	s.closed = true
+	subRoom, subID := s.subRoom, s.subID
+	s.subRoom = ""
+	s.subID = ""
+	s.subMu.Unlock()
+	if subRoom != "" && s.voiceHub != nil {
+		s.voiceHub.UnregisterSession(subRoom, s.id, s.userID)
+	}
+	if subID != "" && subRoom != "" {
+		if ra := s.roomMgr.Get(subRoom); ra != nil {
+			ra.Unsubscribe(subID)
+		}
+	}
 }
 
 func (s *Session) getSubscription() (roomID, subID string) {
@@ -179,11 +206,16 @@ func (s *Session) getSubscription() (roomID, subID string) {
 	return s.subRoom, s.subID
 }
 
-func (s *Session) setSubscription(roomID, subID string) {
+func (s *Session) setSubscriptionIfOpen(roomID, subID string) (oldRoom, oldSubID string, ok bool) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
+	if s.closed {
+		return "", "", false
+	}
+	oldRoom, oldSubID = s.subRoom, s.subID
 	s.subRoom = roomID
 	s.subID = subID
+	return oldRoom, oldSubID, true
 }
 
 // enqueue pushes an outbound frame onto s.send with done-guard and bounded timeout
@@ -230,15 +262,7 @@ func (s *Session) readPump() {
 			s.logger.Error("ws readPump panic recovered", zap.Any("panic", r))
 		}
 		s.closeSession()
-		subRoom, subID := s.getSubscription()
-		if subRoom != "" && s.voiceHub != nil {
-			s.voiceHub.UnregisterSession(subRoom, s.id, s.userID)
-		}
-		if subID != "" && subRoom != "" {
-			if ra := s.roomMgr.Get(subRoom); ra != nil {
-				ra.Unsubscribe(subID)
-			}
-		}
+		s.detachSubscription()
 	}()
 	_ = s.conn.SetReadDeadline(time.Now().Add(wsReadWait))
 	s.conn.SetPongHandler(func(string) error {
@@ -387,10 +411,16 @@ func (s *Session) handleMessage(msg WSMessage) {
 }
 
 func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
+	if s.isClosed() {
+		return
+	}
 	ctx := context.Background()
 	ok, _, err := s.store.IsMember(ctx, payload.RoomID, s.userID)
 	if err != nil || !ok {
 		s.sendError(reqID, "forbidden", "not a member of room")
+		return
+	}
+	if s.isClosed() {
 		return
 	}
 	ra, err := s.roomMgr.GetOrCreate(ctx, payload.RoomID)
@@ -398,7 +428,11 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		s.sendError(reqID, "internal", "cannot load room")
 		return
 	}
-	if oldRoom, oldSubID := s.getSubscription(); oldRoom != "" && oldSubID != "" && oldRoom != payload.RoomID {
+	oldRoom, oldSubID, open := s.setSubscriptionIfOpen(payload.RoomID, s.id)
+	if !open {
+		return
+	}
+	if oldRoom != "" && oldSubID != "" && oldRoom != payload.RoomID {
 		if s.voiceHub != nil {
 			s.voiceHub.UnregisterSession(oldRoom, s.id, s.userID)
 		}
@@ -406,7 +440,6 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 			oldRA.Unsubscribe(oldSubID)
 		}
 	}
-	s.setSubscription(payload.RoomID, s.id)
 	viewer := projection.ViewerForState(ra.GetState(), s.userID)
 	ra.Subscribe(s.id, &room.Subscriber{
 		UserID: s.userID,
@@ -416,6 +449,10 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 			s.enqueueNonBlocking(b)
 		},
 	})
+	if s.isClosed() {
+		ra.Unsubscribe(s.id)
+		return
+	}
 	baseState, err := s.rebuildRoomState(ctx, payload.RoomID, payload.LastSeq)
 	if err != nil {
 		s.sendError(reqID, "internal", "cannot rebuild room state")
@@ -490,14 +527,24 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		return
 	}
 	if s.voiceHub != nil {
+		if s.isClosed() {
+			return
+		}
 		snap := s.voiceHub.RegisterSession(payload.RoomID, s.id, s.userID, func(b []byte) {
 			s.enqueueNonBlocking(b)
 		})
+		if s.isClosed() {
+			s.voiceHub.UnregisterSession(payload.RoomID, s.id, s.userID)
+			return
+		}
 		s.sendRaw(WSMessage{Type: "voice_state", Payload: mustMarshal(snap)})
 	}
 }
 
 func (s *Session) handleVoiceJoin(reqID string, payload VoiceJoinPayload) {
+	if s.isClosed() {
+		return
+	}
 	subRoom, _ := s.getSubscription()
 	roomID := payload.RoomID
 	if roomID == "" {
@@ -520,6 +567,10 @@ func (s *Session) handleVoiceJoin(reqID string, payload VoiceJoinPayload) {
 	}
 	if _, ok := s.voiceHub.Join(roomID, s.id, s.userID, payload); !ok {
 		s.sendError(reqID, "bad_request", "invalid voice channel")
+		return
+	}
+	if s.isClosed() {
+		s.voiceHub.UnregisterSession(roomID, s.id, s.userID)
 	}
 }
 
