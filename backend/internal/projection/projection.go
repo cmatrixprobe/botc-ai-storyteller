@@ -188,6 +188,8 @@ func sanitizePayload(event types.Event, viewer types.Viewer) json.RawMessage {
 
 func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 	cp := state.Copy()
+	// Server-side only: AI rulings read this from the authoritative state; clients already receive public.chat.
+	cp.RecentPublicChats = nil
 	if !viewer.IsDM && state.Phase != engine.PhaseEnded {
 		viewerPlayer, hasViewer := state.Players[viewer.UserID]
 		isMarionette := hasViewer && viewerPlayer.TrueRole == "marionette"
@@ -273,7 +275,7 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		// Project Cerenovus challenge capability strictly to Cerenovus (never leaks poison!)
 		cereCanChallenge := false
 		cereTargetSeat := 0
-		if hasViewer && viewerPlayer.TrueRole == "cerenovus" && state.SnV != nil && state.SnV.CerenovusChosenTargetID != "" {
+		if hasViewer && viewerPlayer.Alive && viewerPlayer.TrueRole == "cerenovus" && state.SnV != nil && state.SnV.CerenovusChosenTargetID != "" {
 			if tp, ok := state.Players[state.SnV.CerenovusChosenTargetID]; ok && tp.Alive {
 				cereTargetSeat = tp.SeatNumber
 				cereCanChallenge = state.SnV.CerenovusChallengeDay != state.DayCount

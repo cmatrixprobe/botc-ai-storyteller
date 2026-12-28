@@ -164,17 +164,26 @@ type BMRStorytellerJudge interface {
 	JudgeBMRDecision(ctx context.Context, req BMRDecisionRequest) (*BMRDecisionResult, error)
 }
 
+// ChatContextLine is one prior public-chat message supplied as conversational context
+// to contextual Storyteller rulings such as Cerenovus / Mutant madness checks.
+type ChatContextLine struct {
+	SenderName string `json:"sender_name,omitempty"`
+	SenderSeat int    `json:"sender_seat,omitempty"`
+	Message    string `json:"message"`
+}
+
 // SnVDecisionRequest asks the AI Storyteller for a Sects & Violets creative/subjective ruling.
 // Kind: "artist_question", "savant_statements", "madness_check".
 type SnVDecisionRequest struct {
-	Kind          string        `json:"kind"`
-	Board         BoardSnapshot `json:"board"`
-	ActorUserID   string        `json:"actor_user_id,omitempty"`
-	Question      string        `json:"question,omitempty"`       // For artist_question
-	ChatMessage   string        `json:"chat_message,omitempty"`   // For madness_check
-	ExpectedRole  string        `json:"expected_role,omitempty"`  // For cerenovus madness
-	VortoxActive  bool          `json:"vortox_active,omitempty"`  // All Townsfolk info must be false!
-	IsMalfunction bool          `json:"is_malfunction,omitempty"` // Drunk/poisoned
+	Kind           string            `json:"kind"`
+	Board          BoardSnapshot     `json:"board"`
+	ActorUserID    string            `json:"actor_user_id,omitempty"`
+	Question       string            `json:"question,omitempty"`        // For artist_question
+	ChatMessage    string            `json:"chat_message,omitempty"`    // For madness_check
+	RecentMessages []ChatContextLine `json:"recent_messages,omitempty"` // Prior public chat context for madness_check
+	ExpectedRole   string            `json:"expected_role,omitempty"`   // For cerenovus madness
+	VortoxActive   bool              `json:"vortox_active,omitempty"`   // All Townsfolk info must be false!
+	IsMalfunction  bool              `json:"is_malfunction,omitempty"`  // Drunk/poisoned
 }
 
 // SnVDecisionResult holds the AI Storyteller's Sects & Violets output.

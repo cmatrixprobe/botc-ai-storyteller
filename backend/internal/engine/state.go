@@ -204,6 +204,7 @@ type State struct {
 	WinReason             string            `json:"win_reason,omitempty"`
 	GameRecap             string            `json:"game_recap,omitempty"`
 	ChatSeq               int64             `json:"chat_seq"`
+	RecentPublicChats     []PublicChatLine  `json:"recent_public_chats,omitempty"` // Bounded recent public chat for contextual AI rulings
 	LastSeq               int64             `json:"last_seq"`
 	PhaseStartedAt        int64             `json:"phase_started_at"`
 	PhaseEndsAt           int64             `json:"phase_ends_at"`
@@ -215,6 +216,14 @@ type State struct {
 	BMR                   *BMRState          `json:"bmr,omitempty"`
 	SnV                   *SnVState          `json:"snv,omitempty"`
 	Exp                   *ExpState          `json:"exp,omitempty"`
+}
+
+// PublicChatLine is a compact public-chat message kept in State so contextual AI rulings
+// (e.g. Cerenovus / Mutant madness checks) can inspect the recent conversation.
+type PublicChatLine struct {
+	SenderName string `json:"sender_name,omitempty"`
+	SenderSeat int    `json:"sender_seat,omitempty"`
+	Message    string `json:"message"`
 }
 
 // NightPromptInfo carries the viewer's own currently-active night prompt so page refreshes
@@ -489,6 +498,11 @@ func (s State) Copy() State {
 
 	cp.AIDecisionLog = make([]AIDecisionEntry, len(s.AIDecisionLog))
 	copy(cp.AIDecisionLog, s.AIDecisionLog)
+
+	if s.RecentPublicChats != nil {
+		cp.RecentPublicChats = make([]PublicChatLine, len(s.RecentPublicChats))
+		copy(cp.RecentPublicChats, s.RecentPublicChats)
+	}
 
 	if s.PendingRuling != nil {
 		pr := *s.PendingRuling

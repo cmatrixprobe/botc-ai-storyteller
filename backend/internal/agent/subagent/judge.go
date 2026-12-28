@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/llm"
@@ -336,7 +337,9 @@ func (j *AIStorytellerJudge) JudgeBMRDecision(ctx context.Context, req game.BMRD
 
 // JudgeSnVDecision handles creative/subjective Sects & Violets rulings (Artist yes/no, Savant 2 statements, Madness).
 func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVDecisionRequest) (*game.SnVDecisionResult, error) {
-	reqJSON, _ := json.Marshal(req)
+	reqForPrompt := req
+	reqForPrompt.RecentMessages = nil
+	reqJSON, _ := json.Marshal(reqForPrompt)
 	var taskDesc string
 	switch req.Kind {
 	case "artist_question":
@@ -361,20 +364,23 @@ func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVD
 陈述应围绕场上真实座位、阵营、角色或事件，具体且可验证（例如“邪恶玩家彼此不相邻”“今天提名的玩家里没有恶魔”“场上有两名外来者”）。
 输出 JSON：{"statements": ["陈述1", "陈述2"], "reasoning": "简短中文说明哪条真哪条假及平衡意图"}`, ruleLine)
 	case "madness_check":
+		contextBlock := formatRecentChatContext(req.RecentMessages)
 		if req.ExpectedRole == "outsider" {
-			taskDesc = fmt.Sprintf(`请判断畸形秀演员（Mutant）在公屏的发言 %q 是否触发“外来者疯狂处决”规则：
-- 畸形秀演员的规则是：**禁止**试图证明或宣称自己是外来者（例如自称外来者、畸形秀演员、酒鬼、疯子、理发师、呆瓜等外来者身份，或暗示“我是外来者”）。
-- 如果该发言明显在自称/证明自己是外来者 → **违反规则，必须返回 bool_result=true**（触发处决）。
-- 如果该发言在伪装镇民或未宣称自己是外来者 → 未违反规则，返回 bool_result=false。
-注意：只有明确宣称或试图证明自己是外来者时才返回 true。
-输出 JSON：{"bool_result": true或false, "reasoning": "简短中文判断理由"}`, req.ChatMessage)
+			taskDesc = fmt.Sprintf(`请判断畸形秀演员（Mutant）在公屏的当前发言 %q 是否触发“外来者疯狂处决”规则：
+- 规则：畸形秀演员不得试图证明或宣称自己是外来者（例如自称外来者、畸形秀演员、酒鬼、疯子、理发师、呆瓜等外来者身份，或明确暗示“我是外来者”）。
+- 只有**当前这条发言**明确由该玩家本人自我宣称/证明自己是外来者时，才返回 bool_result=true。
+- 以下情况一律返回 false：否定句（如“我不是外来者”）、转述或引用他人发言、假设/反问、讨论规则、吐槽/玩笑但没有明确自认、仅提到某个外来者角色名但未宣称自己是该角色。
+- 最近上下文仅用于理解指代、反讽和对话走向，不要把上下文里的旧发言当作当前违规。
+%s
+输出 JSON：{"bool_result": true或false, "reasoning": "简短中文判断理由"}`, req.ChatMessage, contextBlock)
 		} else {
-			taskDesc = fmt.Sprintf(`请判断被洗脑师（Cerenovus）影响的玩家在公屏的发言 %q 是否违反“疯狂”规则：
-- 该玩家被要求必须疯狂宣称自己是角色 %q。
-- 如果发言公然否认自己是 %q、揭露自己被洗脑、或宣称自己是其他真实角色 → **违反疯狂，返回 bool_result=true**（触发处决）。
-- 如果发言配合宣称自己是 %q，或仅做一般讨论未公然否认 → 未违反疯狂，返回 bool_result=false。
-注意：保持克制，只有在明确公然打破疯狂时才返回 true。
-输出 JSON：{"bool_result": true或false, "reasoning": "简短中文判断理由"}`, req.ChatMessage, req.ExpectedRole, req.ExpectedRole, req.ExpectedRole)
+			taskDesc = fmt.Sprintf(`请判断被洗脑师（Cerenovus）影响的玩家在公屏的当前发言 %q 是否违反“疯狂”规则：
+- 该玩家今天必须疯狂宣称自己是角色 %q。
+- 只有**当前这条发言**明确否认自己是 %q、明确宣称自己是其他真实角色、明确拒绝宣称该角色，或揭露自己被洗脑/被迫疯狂时，才返回 bool_result=true。
+- 以下情况一律返回 false：配合宣称自己是 %q、仅做一般讨论、提到其他角色或其他玩家、转述/引用他人、假设或玩笑反问且没有明确否认自己的身份。
+- 最近上下文仅用于理解指代、反讽和对话走向，不要把上下文里的旧发言当作当前违规。
+%s
+输出 JSON：{"bool_result": true或false, "reasoning": "简短中文判断理由"}`, req.ChatMessage, req.ExpectedRole, req.ExpectedRole, req.ExpectedRole, contextBlock)
 		}
 	default:
 		return nil, fmt.Errorf("unknown SnV judge kind: %s", req.Kind)
@@ -397,6 +403,29 @@ func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVD
 	slog.Info("ai.judge: snv decision made",
 		"kind", req.Kind, "bool", dec.BoolResult, "stmts", len(dec.Statements), "reasoning", dec.Reasoning)
 	return &dec, nil
+}
+
+func formatRecentChatContext(lines []game.ChatContextLine) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n最近公屏上下文（按时间顺序，仅供理解语境，不是当前发言）：\n")
+	for _, line := range lines {
+		sender := strings.TrimSpace(line.SenderName)
+		if line.SenderSeat > 0 {
+			if sender != "" {
+				sender = fmt.Sprintf("%d号 %s", line.SenderSeat, sender)
+			} else {
+				sender = fmt.Sprintf("%d号", line.SenderSeat)
+			}
+		}
+		if sender == "" {
+			sender = "未知玩家"
+		}
+		fmt.Fprintf(&b, "- %s：%s\n", sender, line.Message)
+	}
+	return b.String()
 }
 
 func validateMalfunctionDecision(req game.MalfunctionInfoRequest, dec *game.MalfunctionInfoDecision) error {

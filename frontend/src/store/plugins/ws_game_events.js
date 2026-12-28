@@ -839,6 +839,14 @@ function handlePlayerDied(d, store) {
         type: 'death', dayCount: store.state.game.dayCount, data: { seatIndex: deadPlayer.seatIndex }
       });
     }
+    if (store.state.players.myRole) {
+      if (diedUserId === apiService.userId) {
+        store.commit('players/updateMyRole', { cerenovusChallengePending: false });
+      }
+      if (store.state.players.myRole.cerenovusTargetSeat === deadPlayer.seatIndex) {
+        store.commit('players/updateMyRole', { cerenovusTargetSeat: 0, cerenovusCanChallenge: false });
+      }
+    }
   }
 }
 

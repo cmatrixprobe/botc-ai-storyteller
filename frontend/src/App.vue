@@ -65,8 +65,13 @@
           有人提示你刚刚可能打破了洗脑师的疯狂要求（今日须宣称自己是<strong>【{{ madnessRoleCN }}】</strong>）。请按实际发言诚实确认（不暴露对方身份，局后复盘可见）：
         </p>
         <div class="madness-challenge-card__actions">
-          <button type="button" class="madness-btn madness-btn--admit" @click="admitMadnessBreak">
-            承认打破疯狂（接受处决）
+          <button
+            type="button"
+            class="madness-btn madness-btn--admit"
+            :class="{ 'is-armed': madnessAdmitArmed }"
+            @click="admitMadnessBreak"
+          >
+            {{ madnessAdmitArmed ? '再次点击确认：承认破疯并接受处决' : '承认打破疯狂（接受处决）' }}
           </button>
           <button type="button" class="madness-btn madness-btn--keep" @click="dismissMadnessChallenge">
             未打破疯狂（继续游戏）
@@ -142,7 +147,9 @@ export default {
       showReference: false,
       keyboardOpen: false,
       viewportHeightPx: 0,
-      toastTimer: null
+      toastTimer: null,
+      madnessAdmitArmed: false,
+      madnessAdmitTimer: null
     };
   },
   computed: {
@@ -154,11 +161,16 @@ export default {
       feedbackOpen: state => !!(state.modals && state.modals.feedback)
     }),
     ...mapGetters("game", ["isNight"]),
-    ...mapState("players", ["myRole"]),
+    ...mapState("players", ["myRole", "players"]),
     ...mapState("game", ["phase"]),
+    isMeAlive() {
+      const myId = apiService.userId;
+      const me = (this.players || []).find(p => p.isMe || (myId && p.id === myId));
+      return !me || me.isAlive;
+    },
     showMadnessChallenge() {
       const isDay = ["day", "nomination", "voting"].includes(this.phase);
-      return this.screen === "game" && isDay && !!(this.myRole && this.myRole.cerenovusChallengePending);
+      return this.screen === "game" && isDay && this.isMeAlive && !!(this.myRole && this.myRole.cerenovusChallengePending);
     },
     madnessRoleCN() {
       const rid = (this.myRole && this.myRole.cerenovusMadRole) || "";
@@ -181,6 +193,12 @@ export default {
           this.$store.commit("ui/clearToast");
         }, 3200);
       }
+    },
+    showMadnessChallenge(val) {
+      if (!val) {
+        this.madnessAdmitArmed = false;
+        clearTimeout(this.madnessAdmitTimer);
+      }
     }
   },
   methods: {
@@ -195,9 +213,22 @@ export default {
       this.$store.commit("ui/clearToast");
     },
     admitMadnessBreak() {
+      if (!this.showMadnessChallenge) return;
+      if (!this.madnessAdmitArmed) {
+        this.madnessAdmitArmed = true;
+        clearTimeout(this.madnessAdmitTimer);
+        this.madnessAdmitTimer = setTimeout(() => {
+          this.madnessAdmitArmed = false;
+        }, 5000);
+        return;
+      }
+      this.madnessAdmitArmed = false;
+      clearTimeout(this.madnessAdmitTimer);
       this.$store.dispatch("sendBreakMadness");
     },
     dismissMadnessChallenge() {
+      this.madnessAdmitArmed = false;
+      clearTimeout(this.madnessAdmitTimer);
       this.$store.dispatch("sendDismissMadnessChallenge");
     },
     detectMobile() {
@@ -291,6 +322,7 @@ export default {
   },
   beforeDestroy() {
     clearTimeout(this.toastTimer);
+    clearTimeout(this.madnessAdmitTimer);
     window.removeEventListener("resize", this.detectMobile);
     document.removeEventListener("focusin", this.onFocusIn);
     document.removeEventListener("focusout", this.onFocusOut);
@@ -547,6 +579,12 @@ ul {
     background: rgba(206, 1, 0, 0.28);
     border: 1px solid rgba(255, 92, 92, 0.7);
     color: #ffd0d0;
+
+    &.is-armed {
+      background: rgba(206, 1, 0, 0.58);
+      border-color: #ff6b6b;
+      color: #fff;
+    }
   }
 
   &--keep {
