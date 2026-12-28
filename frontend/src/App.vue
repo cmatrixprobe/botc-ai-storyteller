@@ -332,7 +332,7 @@ body {
   width: 100%;
   height: 100%;
   height: 100dvh;
-  font-family: "Roboto Condensed", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Roboto Condensed", sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   padding: 0;

@@ -67,6 +67,15 @@ new Vue({
   store,
   i18n
 }).$mount("#app");
+window.__botcMounted = true;
+// Strip temporary cache-buster query param added by boot auto-recovery so address bar stays clean
+if (typeof window !== "undefined" && window.location && window.location.search && window.location.search.indexOf("_r=") >= 0) {
+  try {
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete("_r");
+    window.history.replaceState(null, "", cleanUrl.toString());
+  } catch (_e) { /* ignore */ }
+}
 
 // Capture PWA install prompt globally so HomeScreen / InstallAppModal can trigger it on demand
 window.__botcInstallPrompt = null;

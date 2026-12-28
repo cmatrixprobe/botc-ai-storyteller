@@ -113,9 +113,10 @@ func (s *Server) mountStaticSPA(r *chi.Mux) {
 
 		if relPath != "" {
 			if info, statErr := os.Stat(fullPath); statErr == nil && !info.IsDir() {
-				// Long-lived cache for hashed build assets; no-cache for SW / manifest / NAS-hosted APK updates
+				// Long-lived cache for hashed build assets; strict no-store for SW / manifest / APK updates
 				if cleanPath == "/sw.js" || cleanPath == "/static/manifest.json" || strings.HasPrefix(cleanPath, "/download/") {
-					w.Header().Set("Cache-Control", "no-cache")
+					w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+					w.Header().Set("Pragma", "no-cache")
 					if strings.HasSuffix(cleanPath, ".apk") {
 						w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 						w.Header().Set("Content-Disposition", `attachment; filename="botc-ai-storyteller.apk"`)
@@ -139,8 +140,10 @@ func (s *Server) mountStaticSPA(r *chi.Mux) {
 			return
 		}
 
-		// SPA fallback to index.html
-		w.Header().Set("Cache-Control", "no-cache")
+		// SPA fallback to index.html — strict no-store prevents iOS standalone PWA from booting
+		// a stale cached index.html referencing deleted /js/app.<old>.js hashes after NAS updates.
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+		w.Header().Set("Pragma", "no-cache")
 		http.ServeFile(w, req, indexPath)
 	}
 
