@@ -91,6 +91,22 @@ func TestPasscodeGateAndStaticSPAHosting(t *testing.T) {
 		t.Fatalf("expected static js asset, got %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Missing stale hashed entry bundle (/js/app.<old>.js) returns no-store self-healing JS shim instead of white-screen 404
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/js/app.deadbeef.js", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") ||
+		!strings.Contains(rec.Header().Get("Cache-Control"), "no-store") || !strings.Contains(rec.Body.String(), "botc_stale_js_reload") {
+		t.Fatalf("expected self-healing JS shim for stale /js/app.deadbeef.js, got %d ct=%q cc=%q body=%q",
+			rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Cache-Control"), rec.Body.String())
+	}
+
+	// Arbitrary missing static files still return 404
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/js/unknown.js", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown /js/unknown.js, got %d", rec.Code)
+	}
+
 	rec = httptest.NewRecorder()
 	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/nonexistent", nil))
 	if rec.Code != http.StatusNotFound {

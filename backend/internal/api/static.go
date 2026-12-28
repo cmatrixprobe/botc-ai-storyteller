@@ -130,6 +130,21 @@ func (s *Server) mountStaticSPA(r *chi.Mux) {
 			}
 		}
 
+		// Stale hashed entry JS bundles (/js/app.<old>.js or /js/chunk-vendors.<old>.js) requested by
+		// a cached index.html after a NAS container redeploy: return a non-cached self-healing JS shim
+		// that purges stale Service Workers / CacheStorage and reloads fresh index.html instead of
+		// leaving iOS PWA / mobile browsers stranded on a permanent white screen!
+		if strings.HasPrefix(cleanPath, "/js/") && strings.HasSuffix(cleanPath, ".js") {
+			base := path.Base(cleanPath)
+			if strings.HasPrefix(base, "app.") || strings.HasPrefix(base, "chunk-vendors.") {
+				w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+				w.Header().Set("Pragma", "no-cache")
+				_, _ = w.Write([]byte(staleBundleRecoveryJS))
+				return
+			}
+		}
+
 		// Missing static assets (/js/*, /css/*, /img/*, /fonts/*, /static/*, or file extensions)
 		// MUST return 404 instead of index.html so stale clients never receive HTML as JS/CSS.
 		if strings.HasPrefix(cleanPath, "/js/") || strings.HasPrefix(cleanPath, "/css/") ||
@@ -150,3 +165,5 @@ func (s *Server) mountStaticSPA(r *chi.Mux) {
 	r.Get("/*", handler)
 	r.Head("/*", handler)
 }
+
+const staleBundleRecoveryJS = `(function(){try{var k="botc_stale_js_reload";var last=Number(sessionStorage.getItem(k)||"0");if(Date.now()-last<15000){return;}sessionStorage.setItem(k,String(Date.now()));}catch(e){}var done=false;function go(){if(done)return;done=true;try{var u=new URL(window.location.href);u.searchParams.set("_r",String(Date.now()));window.location.replace(u.toString());}catch(e){window.location.reload();}}setTimeout(go,600);try{var p=[];if(window.caches&&caches.keys){p.push(caches.keys().then(function(ks){return Promise.all(ks.map(function(n){return caches.delete(n);}));}));}if(navigator.serviceWorker&&navigator.serviceWorker.getRegistrations){p.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.all(rs.map(function(r){return r.unregister();}));}));}Promise.all(p).then(go,go);}catch(e){go();}})();`

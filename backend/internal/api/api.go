@@ -135,6 +135,7 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 		r.Get("/{room_id}/replay", s.replay)
 		r.Get("/{room_id}/review", s.fetchReview)
 		r.Post("/{room_id}/bots", s.addBots)
+		r.Post("/{room_id}/command", s.dispatchRoomCommand)
 		r.Post("/{room_id}/force-skip-night", s.forceSkipNight)
 		r.Get("/{room_id}/manage-info", s.getRoomManageInfo)
 		r.Post("/{room_id}/takeover-bot", s.takeoverBot)
@@ -953,6 +954,73 @@ func (s *Server) forceSkipNight(w http.ResponseWriter, r *http.Request) {
 		status = "pending_ruling"
 	}
 	writeResp(status, after)
+}
+
+// dispatchRoomCommand provides an authoritative HTTP REST fallback for gameplay/lobby commands
+// (start_game, shuffle_seats, kick_player, transfer_owner, vote, ability.use, etc.) whenever
+// a client's WebSocket is reconnecting after a redeploy or blocked by a restrictive proxy.
+func (s *Server) dispatchRoomCommand(w http.ResponseWriter, r *http.Request) {
+	userID := r.Context().Value(userIDKey).(string)
+	roomID := strings.TrimSpace(chi.URLParam(r, "room_id"))
+	ok, _, _ := s.store.IsMember(r.Context(), roomID, userID)
+	if !ok {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var req struct {
+		CommandID      string          `json:"command_id"`
+		IdempotencyKey string          `json:"idempotency_key"`
+		Type           string          `json:"type"`
+		Data           json.RawMessage `json:"data"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Type) == "" {
+		http.Error(w, "invalid command payload", http.StatusBadRequest)
+		return
+	}
+	ra, err := s.roomMgr.GetOrCreate(r.Context(), roomID)
+	if err != nil {
+		http.Error(w, "room error", http.StatusInternalServerError)
+		return
+	}
+	cmdID := strings.TrimSpace(req.CommandID)
+	if cmdID == "" {
+		cmdID = uuid.NewString()
+	}
+	idemKey := strings.TrimSpace(req.IdempotencyKey)
+	if idemKey == "" {
+		idemKey = cmdID
+	}
+	payload := req.Data
+	if len(payload) == 0 {
+		payload = json.RawMessage(`{}`)
+	}
+	resp := ra.Dispatch(types.CommandEnvelope{
+		CommandID:      cmdID,
+		IdempotencyKey: idemKey,
+		RoomID:         roomID,
+		Type:           strings.TrimSpace(req.Type),
+		ActorUserID:    userID,
+		Payload:        payload,
+	})
+	st := ra.GetState()
+	viewer := projection.ViewerForState(st, userID)
+	projected := projection.ProjectedState(st, viewer)
+
+	w.Header().Set("Content-Type", "application/json")
+	if resp.Err != nil {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"command_id": cmdID,
+			"status":     "rejected",
+			"reason":     resp.Err.Error(),
+			"state":      projected,
+		})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"command_id": cmdID,
+		"status":     "accepted",
+		"state":      projected,
+	})
 }
 
 func (s *Server) llmHealth(w http.ResponseWriter, r *http.Request) {

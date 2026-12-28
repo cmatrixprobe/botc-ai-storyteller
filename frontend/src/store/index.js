@@ -174,6 +174,9 @@ export default new Vuex.Store({
     },
     setConnected(state, connected) {
       state.connected = connected;
+      if (connected) {
+        state.reconnecting = false;
+      }
     },
     setReconnecting(state, reconnecting) {
       state.reconnecting = reconnecting;

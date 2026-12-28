@@ -127,4 +127,27 @@ func TestForceSkipNightRESTEndpoint(t *testing.T) {
 	if res3.Status != "already_day" || res3.Phase != "day" || res3.Remaining != 0 {
 		t.Fatalf("expected status=already_day phase=day remaining=0, got %+v", res3)
 	}
+
+	// 5. Generic HTTP REST command fallback (POST /v1/rooms/{id}/command) works even without WebSocket!
+	cmdReq := httptest.NewRequest(http.MethodPost, "/v1/rooms/"+roomID+"/command",
+		bytes.NewReader([]byte(`{"type":"public_chat","data":{"message":"hello-via-rest"}}`)))
+	cmdReq.Header.Set("Authorization", "Bearer "+tokOwner)
+	cmdReq.Header.Set("Content-Type", "application/json")
+	cmdRec := httptest.NewRecorder()
+	srv.Router.ServeHTTP(cmdRec, cmdReq)
+	if cmdRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on REST /command, got %d (%s)", cmdRec.Code, cmdRec.Body.String())
+	}
+	var cmdRes struct {
+		Status string `json:"status"`
+		State  struct {
+			RoomID string `json:"room_id"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(cmdRec.Body.Bytes(), &cmdRes); err != nil {
+		t.Fatalf("decode cmdRes: %v", err)
+	}
+	if cmdRes.Status != "accepted" || cmdRes.State.RoomID != roomID {
+		t.Fatalf("expected accepted REST command with projected state, got %+v", cmdRes)
+	}
 }

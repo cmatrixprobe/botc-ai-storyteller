@@ -85,14 +85,29 @@ window.addEventListener("beforeinstallprompt", (e) => {
   window.dispatchEvent(new CustomEvent("botc-install-ready"));
 });
 
-// Register Network-First Service Worker for PWA installability & instant NAS auto-updates
-if (
-  "serviceWorker" in navigator &&
-  (window.location.protocol === "https:" ||
+// iOS standalone PWA ("添加到主屏幕") does NOT require a Service Worker, and iOS WKWebView SW cold starts
+// frequently white-screen after NAS redeploys. Actively purge legacy SW/caches on iOS; keep zero-intercept
+// sw.js registered only on non-iOS HTTPS for Android/Desktop PWA installability.
+if ("serviceWorker" in navigator) {
+  const isIOS = /iPhone|iPad|iPod/i.test((navigator && navigator.userAgent) || "");
+  if (isIOS) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        regs.forEach((r) => r.unregister().catch(() => {}));
+      }).catch(() => {});
+      if (window.caches && caches.keys) {
+        caches.keys().then((keys) => {
+          keys.forEach((k) => caches.delete(k).catch(() => {}));
+        }).catch(() => {});
+      }
+    });
+  } else if (
+    window.location.protocol === "https:" ||
     window.location.hostname === "localhost" ||
-    window.location.hostname === "127.0.0.1")
-) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => { /* ignore */ });
-  });
+    window.location.hostname === "127.0.0.1"
+  ) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => { /* ignore */ });
+    });
+  }
 }

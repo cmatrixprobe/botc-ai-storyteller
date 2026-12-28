@@ -79,6 +79,76 @@
       cursor: pointer;
     }
   </style>
+  <script>
+    (function () {
+      function clearCachesAndReload() {
+        var done = false;
+        function go() {
+          if (done) return;
+          done = true;
+          try {
+            var u = new URL(window.location.href);
+            u.searchParams.set("_r", String(Date.now()));
+            window.location.replace(u.toString());
+          } catch (_e) {
+            window.location.reload();
+          }
+        }
+        setTimeout(go, 800);
+        try {
+          var tasks = [];
+          if (window.caches && caches.keys) {
+            tasks.push(caches.keys().then(function (ks) {
+              return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+            }));
+          }
+          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+            tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+              return Promise.all(regs.map(function (r) { return r.unregister(); }));
+            }));
+          }
+          Promise.all(tasks).then(go, go);
+        } catch (_e) {
+          go();
+        }
+      }
+      window.__botcHardReload = clearCachesAndReload;
+
+      function maybeAutoRecover(reasonText) {
+        if (window.__botcMounted) return;
+        try {
+          var last = Number(sessionStorage.getItem("botc_boot_recover_ts") || "0");
+          if (Date.now() - last > 20000) {
+            sessionStorage.setItem("botc_boot_recover_ts", String(Date.now()));
+            clearCachesAndReload();
+            return;
+          }
+        } catch (_e) { /* ignore storage errors */ }
+        var hint = document.getElementById("botc-boot-hint");
+        var btn = document.getElementById("botc-boot-retry");
+        if (hint) hint.textContent = reasonText || "资源加载超时或服务刚更新，请点击下方重新加载";
+        if (btn) btn.style.display = "inline-block";
+      }
+
+      // Registered in <head> BEFORE webpack's <script defer> tags so fast 404/network errors are never missed
+      window.addEventListener("error", function (ev) {
+        if (window.__botcMounted) return;
+        var t = ev && ev.target;
+        if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
+          var src = t.src || t.href || "";
+          if (src.indexOf("/js/") >= 0 || src.indexOf("/css/") >= 0) {
+            maybeAutoRecover("服务刚更新，请点击下方重新加载");
+          }
+        }
+      }, true);
+
+      // Watchdog: auto-recover once if Vue hasn't mounted within 5s, otherwise reveal reload button
+      setTimeout(function () {
+        if (window.__botcMounted) return;
+        maybeAutoRecover("加载较慢，点击下方按钮立即刷新");
+      }, 5000);
+    })();
+  </script>
 </head>
 <body>
 <div id="app">
@@ -89,78 +159,5 @@
     <button type="button" class="botc-boot-shell__btn" id="botc-boot-retry" onclick="window.__botcHardReload && window.__botcHardReload()">重新加载</button>
   </div>
 </div>
-<script>
-  (function () {
-    function clearCachesAndReload() {
-      var done = false;
-      function go() {
-        if (done) return;
-        done = true;
-        try {
-          var u = new URL(window.location.href);
-          u.searchParams.set("_r", String(Date.now()));
-          window.location.replace(u.toString());
-        } catch (_e) {
-          window.location.reload();
-        }
-      }
-      setTimeout(go, 800);
-      try {
-        var tasks = [];
-        if (window.caches && caches.keys) {
-          tasks.push(caches.keys().then(function (ks) {
-            return Promise.all(ks.map(function (k) { return caches.delete(k); }));
-          }));
-        }
-        if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-          tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
-            return Promise.all(regs.map(function (r) { return r.unregister(); }));
-          }));
-        }
-        Promise.all(tasks).then(go, go);
-      } catch (_e) {
-        go();
-      }
-    }
-    window.__botcHardReload = clearCachesAndReload;
-
-    function maybeAutoRecover() {
-      if (window.__botcMounted) return;
-      try {
-        var last = Number(sessionStorage.getItem("botc_boot_recover_ts") || "0");
-        if (Date.now() - last > 30000) {
-          sessionStorage.setItem("botc_boot_recover_ts", String(Date.now()));
-          clearCachesAndReload();
-          return;
-        }
-      } catch (_e) { /* ignore storage errors */ }
-      var hint = document.getElementById("botc-boot-hint");
-      var btn = document.getElementById("botc-boot-retry");
-      if (hint) hint.textContent = "资源加载超时或服务刚更新，请点击下方重新加载";
-      if (btn) btn.style.display = "inline-block";
-    }
-
-    // If a hashed /js/*.js or /css/*.css asset 404s right after a NAS container update, auto-recover once
-    window.addEventListener("error", function (ev) {
-      if (window.__botcMounted) return;
-      var t = ev && ev.target;
-      if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
-        var src = t.src || t.href || "";
-        if (src.indexOf("/js/") >= 0 || src.indexOf("/css/") >= 0) {
-          maybeAutoRecover();
-        }
-      }
-    }, true);
-
-    // Fallback watchdog: never leave iOS PWA stranded on an empty screen
-    setTimeout(function () {
-      if (window.__botcMounted) return;
-      var hint = document.getElementById("botc-boot-hint");
-      var btn = document.getElementById("botc-boot-retry");
-      if (hint) hint.textContent = "加载较慢，点击下方按钮立即刷新";
-      if (btn) btn.style.display = "inline-block";
-    }, 5000);
-  })();
-</script>
 </body>
 </html>

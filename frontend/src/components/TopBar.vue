@@ -135,13 +135,13 @@ export default {
       return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
     },
     statusClass() {
-      if (this.reconnecting) return "reconnecting";
       if (this.connected) return "connected";
+      if (this.reconnecting) return "reconnecting";
       return "disconnected";
     },
     statusText() {
-      if (this.reconnecting) return this.$t("connection.reconnecting");
       if (this.connected) return this.$t("connection.connected");
+      if (this.reconnecting) return this.$t("connection.reconnecting");
       return this.$t("connection.disconnected");
     },
     statusTitle() {

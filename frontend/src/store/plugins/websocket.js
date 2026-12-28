@@ -53,6 +53,7 @@ export class WebSocketManager {
     this._pongDeadlineAt = 0;
     this._connectTimer = null;
     this._reconnectTimer = null;
+    this._healthTimer = null;
     this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
     this._maxReconnectDelay = MAX_RECONNECT_DELAY_MS;
     this._lastSeq = 0;
@@ -154,11 +155,18 @@ export class WebSocketManager {
   connect(roomId, { preserveSeq = false } = {}) {
     if (!preserveSeq && this._roomId === roomId && this._socket &&
         (this._socket.readyState === WebSocket.OPEN || this._socket.readyState === WebSocket.CONNECTING)) {
+      if (this._socket.readyState === WebSocket.OPEN) {
+        this._isOffline = false;
+        this._store.commit('setConnected', true);
+        this._store.commit('setReconnecting', false);
+      }
       return;
     }
     this._clearReconnectTimer();
     this._clearConnectTimer();
     this.disconnect({ preserveSeq });
+    this._roomId = roomId;
+    this._startHealthWatchdog();
     const token = apiService.token;
     if (!token) {
       // Wait for auth to recover instead of staying silently stuck on "未连接"
@@ -261,6 +269,7 @@ export class WebSocketManager {
     this._clearConnectTimer();
     this._clearReconnectTimer();
     if (!preserveSeq) {
+      this._stopHealthWatchdog();
       if (prevRoomId) {
         voiceService.leave({ notifyServer: true });
         resetRoomSeq(prevRoomId);
@@ -288,6 +297,11 @@ export class WebSocketManager {
 
   send(command, data) {
     if (this._socket && this._socket.readyState === WebSocket.OPEN) {
+      if (!this._store.state.connected || this._store.state.reconnecting) {
+        this._isOffline = false;
+        this._store.commit('setConnected', true);
+        this._store.commit('setReconnecting', false);
+      }
       const requestId = Math.random().toString(36).substr(2);
       this._pendingRequests[requestId] = command;
       this._socket.send(JSON.stringify({
@@ -302,13 +316,31 @@ export class WebSocketManager {
       }));
       return;
     }
-    // Queue command while socket is connecting/reconnecting instead of silently dropping it
-    if (this._roomId && command !== 'join') {
-      this._outboundQueue.push({ command, data });
-      if (!this._socket || this._socket.readyState === WebSocket.CLOSED) {
-        this.connect(this._roomId, { preserveSeq: true });
-      }
+    // WebSocket is reconnecting or blocked by a proxy: dispatch immediately via HTTP REST fallback
+    // so the player can ALWAYS operate (start game, transfer owner, kick, vote, night action, chat)!
+    const rid = this._roomId || (this._store && this._store.state && this._store.state.roomId);
+    if (!rid) return;
+    if (!this._socket || this._socket.readyState === WebSocket.CLOSED || this._socket.readyState === WebSocket.CLOSING) {
+      this._isOffline = false;
+      this.connect(rid, { preserveSeq: true });
     }
+    if (command === 'join') return;
+    apiService.sendRoomCommand(rid, command, data || {}).then(res => {
+      if (res && res.state && this._store.state.roomId === rid) {
+        syncRoomState(res.state, this._store);
+      }
+      if (res && res.status === 'rejected') {
+        if (command === 'vote') this._store.commit('vote/setVotePending', false);
+        const reason = res.reason || '';
+        const isBenignAutoJoin = command === 'join' && (reason === 'player already joined' || reason === 'cannot join after game started');
+        if (reason && !isBenignAutoJoin) {
+          this._store.commit('ui/showToast', { message: reason, type: 'error' });
+        }
+      }
+    }).catch(() => {
+      // If REST also fails (e.g. older backend or momentary 502), queue for WS flush once reconnected
+      this._outboundQueue.push({ command, data });
+    });
   }
 
   _flushOutboundQueue() {
@@ -440,11 +472,22 @@ export class WebSocketManager {
   }
 
   _fetchRoomState() {
-    if (!this._roomId) return;
-    apiService.getRoomState(this._roomId).then(state => {
+    const rid = this._roomId;
+    if (!rid) return;
+    apiService.getRoomState(rid).then(state => {
+      if (this._roomId !== rid) return;
       syncRoomState(state, this._store);
+      // HTTP /state succeeded — prove network is reachable even if navigator.onLine / _isOffline is stale
+      if (this._isOffline) {
+        this._isOffline = false;
+      }
+      if ((!this._socket || this._socket.readyState === WebSocket.CLOSED || this._socket.readyState === WebSocket.CLOSING) && !this._reconnectTimer) {
+        this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+        this.connect(rid, { preserveSeq: true });
+      }
     }).catch(() => {});
-    apiService.getRoomManageInfo(this._roomId).then(info => {
+    apiService.getRoomManageInfo(rid).then(info => {
+      if (this._roomId !== rid) return;
       if (info && Array.isArray(info.proxy_user_ids)) {
         this._store.commit('setProxyUserIds', info.proxy_user_ids);
       }
@@ -527,6 +570,42 @@ export class WebSocketManager {
     this._markAlive();
     if (payload && payload.timestamp) {
       this._store.commit('setLatency', Date.now() - payload.timestamp);
+    }
+  }
+
+  _startHealthWatchdog() {
+    if (this._healthTimer) return;
+    this._healthTimer = setInterval(() => {
+      const rid = this._roomId || (this._store && this._store.state && this._store.state.roomId);
+      if (!rid) {
+        this._stopHealthWatchdog();
+        return;
+      }
+      if (this._socket && this._socket.readyState === WebSocket.OPEN) {
+        if (!this._store.state.connected || this._store.state.reconnecting) {
+          this._isOffline = false;
+          this._store.commit('setConnected', true);
+          this._store.commit('setReconnecting', false);
+        }
+        return;
+      }
+      // Keep UI live via REST while WS is reconnecting or blocked by proxy
+      this._fetchRoomState();
+      // Guarantee reconnect never stalls silently after a container redeploy or transient offline event
+      if ((!this._socket || this._socket.readyState === WebSocket.CLOSED || this._socket.readyState === WebSocket.CLOSING) && !this._reconnectTimer) {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          this._isOffline = false;
+          this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+          this.connect(rid, { preserveSeq: true });
+        }
+      }
+    }, 5000);
+  }
+
+  _stopHealthWatchdog() {
+    if (this._healthTimer) {
+      clearInterval(this._healthTimer);
+      this._healthTimer = null;
     }
   }
 

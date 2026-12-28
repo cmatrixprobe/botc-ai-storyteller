@@ -466,6 +466,23 @@ class ApiService {
   }
 
   /**
+   * HTTP REST fallback for dispatching any room command when WebSocket is reconnecting or blocked by proxy.
+   * Backend: POST /v1/rooms/{room_id}/command
+   */
+  async sendRoomCommand(roomId, type, data = {}) {
+    const cmdId = Math.random().toString(36).substr(2) + Date.now().toString(36);
+    return this._fetch(`/v1/rooms/${roomId}/command`, {
+      method: 'POST',
+      body: JSON.stringify({
+        command_id: cmdId,
+        idempotency_key: cmdId,
+        type,
+        data: data || {}
+      })
+    });
+  }
+
+  /**
    * Fetch online spectators & currently AI-proxied human users in a room.
    * Backend: GET /v1/rooms/{room_id}/manage-info
    */
