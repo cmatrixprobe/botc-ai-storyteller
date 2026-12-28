@@ -17,9 +17,12 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 )
 
-const judgeCallTimeout = 12 * time.Second
+const (
+	judgeCallTimeout  = 25 * time.Second
+	setupJudgeTimeout = 10 * time.Second
+)
 
-const storytellerJudgeSystemPrompt = `你是一名经验丰富的《血染钟楼：暗流涌动》（Blood on the Clocktower: Trouble Brewing）资深说书人。
+const storytellerJudgeSystemPrompt = `你是一名经验丰富的《血染钟楼》（Blood on the Clocktower）资深说书人。
 
 核心执裁原则（平衡局势 > 机械随机）：
 1. 终极目标是让好人与邪恶阵营博弈胶着、最好能打到最后 3 人决赛圈（Final 3），避免任何一方前两天一边倒崩盘。
@@ -29,7 +32,7 @@ const storytellerJudgeSystemPrompt = `你是一名经验丰富的《血染钟楼
    - 如果邪恶占优或好人几乎没有有效线索 → 给醉酒/中毒玩家温和/偏小的假信息（仍必须与真实答案不同，不要直接给出真实答案浪费投毒者行动）、减少陌客/间谍干扰，帮好人保留推理空间。
 3. 假信息必须“合情合理、有迷惑性”，像真人说书人精心设计的误导，而不是一眼假；同时必须确实是与真实结果不同的假信息。
 4. 严格遵守规则约束：所有返回的 user_id 和 role_id 必须严格来自输入提供的候选列表，禁止编造 ID。
-5. 只输出单个纯 JSON 对象，不要附加 markdown 代码块或额外解释文字。`
+5. 快速果断决策，避免冗长推演；reasoning 严格控制在 25 字以内；只输出单个纯 JSON 对象，不要附加 markdown 代码块或额外解释文字。`
 
 // AIStorytellerJudge implements game.StorytellerJudge using an LLM router with strict validation.
 type AIStorytellerJudge struct {
@@ -68,6 +71,12 @@ func (j *AIStorytellerJudge) callJSON(ctx context.Context, userPrompt string, ds
 
 // JudgeSetup asks the LLM to choose balanced opening parameters (red herring, bluffs, spy/drunk disguises).
 func (j *AIStorytellerJudge) JudgeSetup(ctx context.Context, req game.SetupJudgeRequest) (*game.SetupJudgeDecision, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	setupCtx, cancel := context.WithTimeout(ctx, setupJudgeTimeout)
+	defer cancel()
+	ctx = setupCtx
 	reqJSON, _ := json.Marshal(req)
 	prompt := fmt.Sprintf(`当前任务：开局平衡布置（Setup）。
 输入数据（JSON）：
@@ -331,27 +340,42 @@ func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVD
 	var taskDesc string
 	switch req.Kind {
 	case "artist_question":
+		var answerRule string
+		if req.VortoxActive || req.IsMalfunction {
+			answerRule = "当前 vortox_active=true 或 is_malfunction=true：你必须返回与客观真实答案**相反**的错误答案（真实为是则返回 false，真实为否则返回 true）。"
+		} else {
+			answerRule = "当前 vortox_active=false 且 is_malfunction=false（即使魔典中存在涡流，其能力此刻也已失效/未生效）：你必须**严格返回客观真实答案**，绝对不要自行反转！"
+		}
 		taskDesc = fmt.Sprintf(`艺术家（Artist）向你私下提问：%q。
-请严格对照完整魔典事实先得出真实答案（是=true / 否=false）。
-- 若 vortox_active=true 或 is_malfunction=true（涡流在场或醉酒/中毒）：必须返回与真实答案**相反**的错误答案！
-- 否则：必须返回客观真实答案。
-输出 JSON：{"bool_result": true或false, "reasoning": "简短中文理由"}`, req.Question)
+第一步：严格对照完整魔典的 true_role、team、seat_number、alive 事实得出客观真实答案（是=true / 否=false）。注意区分酒鬼的 true_role="drunk" 与 perceived_role。
+第二步：%s
+输出 JSON：{"bool_result": true或false, "reasoning": "简短中文理由"}`, req.Question, answerRule)
 	case "savant_statements":
-		ruleLine := "请生成恰好 2 条简短、有趣且有推理价值的中文陈述（放入 statements 数组）：**必须 1 条为真、1 条为假**（随机顺序，不要标注真假）。"
+		ruleLine := "当前 vortox_active=false 且 is_malfunction=false（即使魔典中存在涡流，其能力此刻也未生效）：请生成恰好 2 条简短、有趣且有推理价值的中文陈述（放入 statements 数组）：**必须严格 1 条为真、1 条为假**（随机顺序，不要标注真假）。"
 		if req.VortoxActive {
-			ruleLine = "当前场上有涡流（Vortox）：按规则镇民只能获得假信息，请生成恰好 2 条**全部为假**但听起来合理的中文陈述（放入 statements 数组）。"
+			ruleLine = "当前 vortox_active=true（涡流生效）：按规则镇民只能获得假信息，请生成恰好 2 条**全部为假**但听起来合理的中文陈述（放入 statements 数组）。"
 		} else if req.IsMalfunction {
-			ruleLine = "当前博学者醉酒/中毒：请生成恰好 2 条违背「一真一假」规则的误导陈述（**两条全假**或**两条全真**，禁止给出一真一假，放入 statements 数组）。"
+			ruleLine = "当前 is_malfunction=true（博学者醉酒/中毒）：请生成恰好 2 条违背「一真一假」规则的误导陈述（**两条全假**或**两条全真**，禁止给出一真一假，放入 statements 数组）。"
 		}
 		taskDesc = fmt.Sprintf(`博学者（Savant）今天白天拜访你。%s
 陈述应围绕场上真实座位、阵营、角色或事件，具体且可验证（例如“邪恶玩家彼此不相邻”“今天提名的玩家里没有恶魔”“场上有两名外来者”）。
 输出 JSON：{"statements": ["陈述1", "陈述2"], "reasoning": "简短中文说明哪条真哪条假及平衡意图"}`, ruleLine)
 	case "madness_check":
-		taskDesc = fmt.Sprintf(`请判断玩家在公屏的发言 %q 是否违反“疯狂”规则：
-- 若 expected_role="outsider"（畸形秀演员）：发言是否在试图证明自己是外来者？若是则 bool_result=true（可能被处决）。
-- 否则（洗脑师指定角色 %q）：发言是否公然否认或违背自己宣称 %q 的疯狂要求？若是则 bool_result=true。
+		if req.ExpectedRole == "outsider" {
+			taskDesc = fmt.Sprintf(`请判断畸形秀演员（Mutant）在公屏的发言 %q 是否触发“外来者疯狂处决”规则：
+- 畸形秀演员的规则是：**禁止**试图证明或宣称自己是外来者（例如自称外来者、畸形秀演员、酒鬼、疯子、理发师、呆瓜等外来者身份，或暗示“我是外来者”）。
+- 如果该发言明显在自称/证明自己是外来者 → **违反规则，必须返回 bool_result=true**（触发处决）。
+- 如果该发言在伪装镇民或未宣称自己是外来者 → 未违反规则，返回 bool_result=false。
+注意：只有明确宣称或试图证明自己是外来者时才返回 true。
+输出 JSON：{"bool_result": true或false, "reasoning": "简短中文判断理由"}`, req.ChatMessage)
+		} else {
+			taskDesc = fmt.Sprintf(`请判断被洗脑师（Cerenovus）影响的玩家在公屏的发言 %q 是否违反“疯狂”规则：
+- 该玩家被要求必须疯狂宣称自己是角色 %q。
+- 如果发言公然否认自己是 %q、揭露自己被洗脑、或宣称自己是其他真实角色 → **违反疯狂，返回 bool_result=true**（触发处决）。
+- 如果发言配合宣称自己是 %q，或仅做一般讨论未公然否认 → 未违反疯狂，返回 bool_result=false。
 注意：保持克制，只有在明确公然打破疯狂时才返回 true。
-输出 JSON：{"bool_result": true或false, "reasoning": "简短中文判断理由"}`, req.ChatMessage, req.ExpectedRole, req.ExpectedRole)
+输出 JSON：{"bool_result": true或false, "reasoning": "简短中文判断理由"}`, req.ChatMessage, req.ExpectedRole, req.ExpectedRole, req.ExpectedRole)
+		}
 	default:
 		return nil, fmt.Errorf("unknown SnV judge kind: %s", req.Kind)
 	}

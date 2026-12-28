@@ -78,7 +78,7 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 	case "start_game":
 		return handleStartGameWithJudge(state, cmd, judge)
 	case "public_chat":
-		return handlePublicChat(state, cmd)
+		return handlePublicChatWithJudge(state, cmd, judge)
 	case "whisper":
 		return handleWhisper(state, cmd)
 	case "evil_team_chat":
@@ -748,6 +748,10 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 }
 
 func handlePublicChat(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+	return handlePublicChatWithJudge(state, cmd, nil)
+}
+
+func handlePublicChatWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
 	if payload == nil {
@@ -769,6 +773,8 @@ func handlePublicChat(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 	events := []types.Event{newEvent(cmd, "public.chat", payload)}
 	// Mezepheles secret-word listener: silently arms evil conversion when first good player says the secret word
 	events = append(events, checkMezephelesPublicChat(state, cmd, payload["message"])...)
+	// SnV Cerenovus / Mutant madness listener: only invokes LLM for the active mad target / sober alive Mutant!
+	events = append(events, checkSnVMadnessPublicChat(state, cmd, payload["message"], judge)...)
 	return events, acceptedResult(cmd.CommandID), nil
 }
 
@@ -777,7 +783,7 @@ func handleEvilTeamChat(state State, cmd types.CommandEnvelope) ([]types.Event, 
 	if !ok {
 		return nil, nil, fmt.Errorf("player not found")
 	}
-	if player.Team != "evil" {
+	if player.Team != "evil" || player.TrueRole == "marionette" {
 		return nil, nil, fmt.Errorf("only evil players can use evil team chat")
 	}
 

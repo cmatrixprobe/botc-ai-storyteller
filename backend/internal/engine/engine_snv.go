@@ -55,7 +55,10 @@ func noDashiiPoisonedSet(state State) map[string]bool {
 	if !ok || !demon.Alive || demon.TrueRole != "nodashii" {
 		return res
 	}
-	if demon.IsPoisoned || (state.SnV != nil && (state.SnV.SweetheartDrunkID == state.DemonID || state.SnV.PhilosopherDrunkID == state.DemonID)) {
+	if demon.IsPoisoned ||
+		(state.SnV != nil && (state.SnV.SweetheartDrunkID == state.DemonID || state.SnV.PhilosopherDrunkID == state.DemonID)) ||
+		(state.BMR != nil && (state.BMR.DrunkTurns[state.DemonID] > 0 || state.BMR.MinstrelDrunkActive || state.BMR.PukkaPoisonedID == state.DemonID)) ||
+		(state.Exp != nil && state.Exp.WidowPoisonedID == state.DemonID && isWidowActiveRaw(state)) {
 		return res
 	}
 	idx := -1
@@ -1460,4 +1463,88 @@ func answerArtistQuestion(state State, actorID, question string, vortox, mal boo
 	n, _ := rand.Int(rand.Reader, big.NewInt(2))
 	ans := n.Int64() == 1
 	return ans, "未配置大模型，返回兜底回答"
+}
+
+// checkSnVMadnessPublicChat evaluates public chat messages from the active Cerenovus target or a
+// living sober Mutant via SnVStorytellerJudge("madness_check"). Only runs for those exact players
+// (zero LLM calls for ordinary players) and executes the player if they blatantly broke madness.
+func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message string, judge game.StorytellerJudge) []types.Event {
+	if !isDaytimePhase(state.Phase) || judge == nil {
+		return nil
+	}
+	snvJudge, ok := judge.(game.SnVStorytellerJudge)
+	if !ok || snvJudge == nil {
+		return nil
+	}
+	actor, exists := state.Players[cmd.ActorUserID]
+	if !exists || !actor.Alive || actor.IsDM {
+		return nil
+	}
+	msg := strings.TrimSpace(message)
+	if len([]rune(msg)) < 4 {
+		return nil
+	}
+
+	expectedRole := ""
+	isCerenovus := false
+	if state.SnV != nil && state.SnV.CerenovusTargetID == cmd.ActorUserID && state.SnV.CerenovusMadRole != "" {
+		expectedRole = state.SnV.CerenovusMadRole
+		isCerenovus = true
+	} else if actor.TrueRole == "mutant" && !isPlayerMalfunctioning(state, cmd.ActorUserID) {
+		expectedRole = "outsider"
+	} else {
+		return nil
+	}
+
+	gctx := buildGameContextWithJudge(state, judge)
+	dec, err := snvJudge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
+		Kind:         "madness_check",
+		Board:        game.BuildBoardSnapshot(gctx),
+		ActorUserID:  cmd.ActorUserID,
+		ChatMessage:  msg,
+		ExpectedRole: expectedRole,
+	})
+	if err != nil || dec == nil || !dec.BoolResult {
+		return nil
+	}
+
+	events := []types.Event{
+		newEvent(cmd, "player.died", map[string]string{
+			"user_id": cmd.ActorUserID,
+			"cause":   "madness",
+		}),
+		newEvent(cmd, "public.chat", map[string]string{
+			"sender_name": "说书人",
+			"sender_seat": "0",
+			"message":     fmt.Sprintf("⚡ %d号玩家因打破疯狂规则被说书人当场处决！", actor.SeatNumber),
+		}),
+	}
+	if dec.Reasoning != "" {
+		events = append(events, newEvent(cmd, "ai.decision", map[string]string{
+			"night":        fmt.Sprintf("%d", state.NightCount),
+			"user_id":      cmd.ActorUserID,
+			"player_name":  actor.Name,
+			"role":         "madness_check",
+			"true_result":  expectedRole,
+			"given_result": fmt.Sprintf("打破疯狂处决（%s）", dec.Reasoning),
+			"timestamp":    fmt.Sprintf("%d", time.Now().UnixMilli()),
+		}))
+	}
+
+	stateCopy := state.Copy()
+	applyEventsToState(&stateCopy, events)
+	if isCerenovus && stateCopy.SnV != nil {
+		snvCopy := stateCopy.SnV.Copy()
+		snvCopy.CerenovusTargetID = ""
+		snvCopy.CerenovusMadRole = ""
+		patchEv := emitSnVPatchEvent(cmd, snvCopy)
+		events = append(events, patchEv)
+		applyEventsToState(&stateCopy, []types.Event{patchEv})
+	}
+	stateCopy.ExecutedToday = cmd.ActorUserID
+	hookEvs := applyCrossEditionDeathHooksDusk(stateCopy, cmd)
+	events = append(events, hookEvs...)
+	applyEventsToState(&stateCopy, hookEvs)
+	events = append(events, checkWinCondition(stateCopy, cmd)...)
+	return events
 }

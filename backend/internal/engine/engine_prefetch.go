@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	prefetchTimeout        = 14 * time.Second
+	prefetchTimeout        = 26 * time.Second
 	prefetchMaxConcurrency = 4
 )
 
