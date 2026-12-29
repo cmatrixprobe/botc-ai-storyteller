@@ -65,13 +65,14 @@ func Is(err error, code ErrorCode) bool {
 }
 
 type CommandEnvelope struct {
-	CommandID      string          `json:"command_id"`
-	IdempotencyKey string          `json:"idempotency_key"`
-	RoomID         string          `json:"room_id"`
-	Type           string          `json:"type"`
-	LastSeenSeq    int64           `json:"last_seen_seq"`
-	ActorUserID    string          `json:"actor_user_id"`
-	Payload        json.RawMessage `json:"data"`
+	CommandID       string          `json:"command_id"`
+	IdempotencyKey  string          `json:"idempotency_key"`
+	RoomID          string          `json:"room_id"`
+	Type            string          `json:"type"`
+	LastSeenSeq     int64           `json:"last_seen_seq"`
+	ActorUserID     string          `json:"actor_user_id"`
+	Payload         json.RawMessage `json:"data"`
+	ReclaimSeatFrom string          `json:"-"` // Set by the server after nickname lookup; never read from client payload.
 }
 
 type Event struct {

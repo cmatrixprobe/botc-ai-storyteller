@@ -31,25 +31,13 @@ func ViewerForState(state engine.State, userID string) types.Viewer {
 // incrementally, so historical events are filtered against the state that
 // existed when each event occurred.
 func ProjectEventStream(baseState engine.State, events []types.Event, userID string) []types.ProjectedEvent {
-	state := baseState.Copy()
+	replay := NewEventReplay(baseState, userID, events)
 	projected := make([]types.ProjectedEvent, 0, len(events))
-
 	for _, event := range events {
-		viewer := ViewerForState(state, userID)
-		if pe := Project(event, state, viewer); pe != nil {
+		if pe := replay.Project(event); pe != nil {
 			projected = append(projected, *pe)
 		}
-
-		var payload map[string]string
-		_ = json.Unmarshal(event.Payload, &payload)
-		state.Reduce(engine.EventPayload{
-			Seq:     event.Seq,
-			Type:    event.EventType,
-			Actor:   event.ActorUserID,
-			Payload: payload,
-		})
 	}
-
 	return projected
 }
 

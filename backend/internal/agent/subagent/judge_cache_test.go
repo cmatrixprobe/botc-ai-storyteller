@@ -69,7 +69,7 @@ func (c *countingFullJudge) JudgeBMRDecision(_ context.Context, req game.BMRDeci
 func (c *countingFullJudge) JudgeSnVDecision(_ context.Context, req game.SnVDecisionRequest) (*game.SnVDecisionResult, error) {
 	c.snvCalls.Add(1)
 	if req.Kind == "savant_statements" {
-		return &game.SnVDecisionResult{Statements: []string{"陈述1", "陈述2"}, Reasoning: "一真一假"}, nil
+		return &game.SnVDecisionResult{StatementIDs: []int{1, 4}, Reasoning: "一真一假"}, nil
 	}
 	return &game.SnVDecisionResult{BoolResult: true, Reasoning: "实答"}, nil
 }
@@ -167,5 +167,19 @@ func TestCachingJudgeHitSingleflightErrorRetryAndIsolation(t *testing.T) {
 	_, _ = cj.JudgeSnVDecision(context.Background(), artReq)
 	if got := base.snvCalls.Load(); got != 3 {
 		t.Fatalf("expected artist_question to bypass cache (total snv calls=3), got %d", got)
+	}
+}
+
+func TestJudgeCacheSeparatesSnapshotsWithinTheSameDay(t *testing.T) {
+	before := game.BoardSnapshot{DayNumber: 1, Players: []game.BoardPlayer{{UserID: "p1", Alive: true}}}
+	after := game.BoardSnapshot{DayNumber: 1, Players: []game.BoardPlayer{{UserID: "p1", Alive: false}}}
+	if buildSavantKey(game.SnVDecisionRequest{Board: before}) == buildSavantKey(game.SnVDecisionRequest{Board: after}) {
+		t.Fatal("Savant must not reuse a decision after a board fact changes")
+	}
+	gossip := game.BMRDecisionRequest{Kind: "gossip_truth", Statement: "p1仍然存活", CandidateUserIDs: []string{"p2"}, Board: before}
+	beforeKey := buildBMRKey(gossip)
+	gossip.Board = after
+	if beforeKey == buildBMRKey(gossip) {
+		t.Fatal("Gossip must distinguish the board at each declaration")
 	}
 }

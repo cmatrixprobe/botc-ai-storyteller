@@ -141,18 +141,18 @@ func TestSeatReboundMidGamePreservesRoleSeatAndNightReference(t *testing.T) {
 	st.DemonID = "p2"
 	st.NightActions = []NightAction{{UserID: "old-seat1", RoleID: "empath", Order: 36, ActionType: "info"}}
 	st.CurrentAction = 0
-	st.SnV = &SnVState{CerenovusTargetID: "old-seat1"}
+	st.SnV = &SnVState{CerenovusTargetID: "old-seat1", ArtistUsedBy: map[string]bool{"old-seat1": true}, SavantUsedDayBy: map[string]int{"old-seat1": 3}}
 
 	raw, _ := json.Marshal(map[string]string{
-		"name":                    "Cmatrix",
-		"replace_offline_user_id": "old-seat1",
+		"name": "Cmatrix",
 	})
 	evs, _, err := HandleCommand(st, types.CommandEnvelope{
-		CommandID:   "cmd-reclaim-midgame",
-		RoomID:      "room-rebound",
-		Type:        "join",
-		ActorUserID: "new-seat1",
-		Payload:     raw,
+		CommandID:       "cmd-reclaim-midgame",
+		RoomID:          "room-rebound",
+		Type:            "join",
+		ActorUserID:     "new-seat1",
+		Payload:         raw,
+		ReclaimSeatFrom: "old-seat1",
 	})
 	if err != nil || len(evs) != 1 || evs[0].EventType != "seat.rebound" {
 		t.Fatalf("expected seat.rebound event, got evs=%+v err=%v", evs, err)
@@ -173,6 +173,9 @@ func TestSeatReboundMidGamePreservesRoleSeatAndNightReference(t *testing.T) {
 	}
 	if len(st.NightActions) != 1 || st.NightActions[0].UserID != "new-seat1" {
 		t.Fatalf("expected pending NightAction rebound to new identity, got %+v", st.NightActions)
+	}
+	if !st.SnV.ArtistUsedBy["new-seat1"] || st.SnV.ArtistUsedBy["old-seat1"] || st.SnV.SavantUsedDayBy["new-seat1"] != 3 {
+		t.Fatalf("expected daytime ability uses to move with the seat: %+v", st.SnV)
 	}
 	if st.SnV.CerenovusTargetID != "new-seat1" {
 		t.Fatalf("expected edition state reference rebound, got %+v", st.SnV)

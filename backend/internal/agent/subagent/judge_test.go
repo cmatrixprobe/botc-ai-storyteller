@@ -131,3 +131,50 @@ func TestParseComposeResponseValidatesBaronOutsiders(t *testing.T) {
 		t.Fatalf("expected 7 roles, got %d", len(res.Roles))
 	}
 }
+
+func TestArtistRequiresAnExplicitBooleanFromModel(t *testing.T) {
+	for _, tt := range []struct {
+		name, response string
+		isRejected     bool
+	}{
+		{"missing", `{"cannot_answer":false}`, true},
+		{"null", `{"bool_result":null}`, true},
+		{"wrong type", `{"bool_result":"false"}`, true},
+		{"explicit false", `{"bool_result":false}`, false},
+		{"unanswerable", `{"cannot_answer":true}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			router, cleanup := newMockOpenAIRouter(t, tt.response)
+			defer cleanup()
+			dec, err := NewAIStorytellerJudge(router).JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{Kind: "artist_question"})
+			if (err != nil) != tt.isRejected {
+				t.Fatalf("got decision %+v, error %v", dec, err)
+			}
+			if err == nil && !dec.CannotAnswer && (dec.ArtistTruth == nil || *dec.ArtistTruth) {
+				t.Fatalf("expected explicit false, got %+v", dec)
+			}
+		})
+	}
+}
+
+func TestSavantRejectsUnverifiedOrWrongTruthRatio(t *testing.T) {
+	for _, tt := range []struct {
+		response string
+		isValid  bool
+	}{
+		{`{"statements":["", ""]}`, false},
+		{`{"statement_ids":[1,3]}`, false}, // two true for the empty board
+		{`{"statement_ids":[1,2]}`, false}, // same fact
+		{`{"statement_ids":[4,999]}`, false},
+		{`{"statement_ids":[1,4]}`, true},
+	} {
+		t.Run(tt.response, func(t *testing.T) {
+			router, cleanup := newMockOpenAIRouter(t, tt.response)
+			defer cleanup()
+			_, err := NewAIStorytellerJudge(router).JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{Kind: "savant_statements"})
+			if (err == nil) != tt.isValid {
+				t.Fatalf("isValid=%t, got %v", tt.isValid, err)
+			}
+		})
+	}
+}

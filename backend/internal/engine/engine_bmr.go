@@ -1,6 +1,7 @@
 // engine_bmr.go — 《黯月初升》（Bad Moon Rising）全 25 角色自动规则引擎与 AI 平衡裁决集成
 //
 // 完整实现：
+//
 //   镇民(13)：祖母、水手、侍女、驱魔人、旅店老板、赌徒、造谣者、侍臣、教授、吟游诗人、茶艺师、和平主义者、弄臣
 //   外来者(4)：莽夫、疯子、修补匠、月之子
 //   爪牙(4)：教父、魔鬼代言人、刺客、主谋
@@ -130,6 +131,9 @@ func handleGossipClaim(state State, cmd types.CommandEnvelope) ([]types.Event, *
 		bmr := ensureBMRState(&state).Copy()
 		bmr.GossipStatement = statement
 		bmr.GossipUserID = cmd.ActorUserID
+		board := game.BuildBoardSnapshot(buildGameContext(state))
+		bmr.GossipBoard = &board
+		bmr.GossipSpeakerID = cmd.ActorUserID
 		events = append(events, emitBMRPatchEvent(cmd, bmr))
 	}
 
@@ -814,7 +818,7 @@ func resolveNightBMRPost(state State, cmd types.CommandEnvelope, judge game.Stor
 	if !isFirstNight && bmr.GossipStatement != "" && bmr.GossipUserID != "" {
 		state.BMR = bmr
 		if gp, ok := state.Players[bmr.GossipUserID]; ok && gp.Alive && !isBMRMalfunctioning(state, bmr.GossipUserID) {
-			if victimID, reason := evaluateGossipNightKill(state, bmr.GossipStatement, judge); victimID != "" {
+			if victimID, reason := evaluateGossipNightKill(state, bmr, judge); victimID != "" {
 				bmrTryKill(&state, bmr, cmd, judge, &events, victimID, "gossip", false, false)
 				if reason != "" {
 					events = append(events, newEvent(cmd, "ai.decision", map[string]string{
@@ -831,6 +835,8 @@ func resolveNightBMRPost(state State, cmd types.CommandEnvelope, judge game.Stor
 		}
 		bmr.GossipStatement = ""
 		bmr.GossipUserID = ""
+		bmr.GossipBoard = nil
+		bmr.GossipSpeakerID = ""
 	}
 
 	// 12. Professor (nights 2+, once per game): resurrect a dead Townsfolk
@@ -1188,30 +1194,44 @@ func shouldTinkerDieTonight(state State, tinkerID string, judge game.Storyteller
 	return n.Int64() == 0
 }
 
-func evaluateGossipNightKill(state State, statement string, judge game.StorytellerJudge) (string, string) {
+func buildGossipRequest(state State, bmr *BMRState) (game.BMRDecisionRequest, bool) {
+	// Older games may have recorded the statement without a snapshot. Never judge
+	// those claims against a later board; a human Storyteller can adjudicate them.
+	if bmr.GossipBoard == nil {
+		return game.BMRDecisionRequest{}, false
+	}
 	var candidates []string
 	for uid, p := range state.Players {
 		if !p.IsDM && p.Alive {
 			candidates = append(candidates, uid)
 		}
 	}
-	if len(candidates) == 0 {
+	sort.Strings(candidates)
+	return game.BMRDecisionRequest{
+		Kind:             "gossip_truth",
+		Board:            *bmr.GossipBoard,
+		ActorUserID:      bmr.GossipSpeakerID,
+		Statement:        bmr.GossipStatement,
+		CandidateUserIDs: candidates,
+	}, len(candidates) != 0
+}
+
+func evaluateGossipNightKill(state State, bmr *BMRState, judge game.StorytellerJudge) (string, string) {
+	bmrJudge, ok := judge.(game.BMRStorytellerJudge)
+	if !ok || bmrJudge == nil {
 		return "", ""
 	}
-	if bmrJudge, ok := judge.(game.BMRStorytellerJudge); ok && bmrJudge != nil {
-		gctx := buildGameContextWithJudge(state, judge)
-		if dec, err := bmrJudge.JudgeBMRDecision(context.Background(), game.BMRDecisionRequest{
-			Kind:             "gossip_truth",
-			Board:            game.BuildBoardSnapshot(gctx),
-			Statement:        statement,
-			CandidateUserIDs: candidates,
-		}); err == nil && dec != nil {
-			if dec.BoolResult && dec.ChosenUserID != "" {
+	req, isReady := buildGossipRequest(state, bmr)
+	if !isReady {
+		return "", ""
+	}
+	dec, err := bmrJudge.JudgeBMRDecision(context.Background(), req)
+	if err == nil && dec != nil && dec.BoolResult {
+		for _, candidate := range req.CandidateUserIDs {
+			if candidate == dec.ChosenUserID {
 				return dec.ChosenUserID, dec.Reasoning
 			}
-			return "", ""
 		}
 	}
-	// Fallback without LLM: cannot objectively judge free-text statement, skip kill safely
 	return "", ""
 }

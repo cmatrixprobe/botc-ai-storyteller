@@ -52,7 +52,7 @@ func (s *spyAllEditionsJudge) JudgeBMRDecision(_ context.Context, req game.BMRDe
 }
 func (s *spyAllEditionsJudge) JudgeSnVDecision(_ context.Context, _ game.SnVDecisionRequest) (*game.SnVDecisionResult, error) {
 	s.snvCalls.Add(1)
-	return &game.SnVDecisionResult{Statements: []string{"预加载陈述1", "预加载陈述2"}, Reasoning: "snv预加载"}, nil
+	return &game.SnVDecisionResult{StatementIDs: []int{1, 4}, Reasoning: "snv预加载"}, nil
 }
 
 func TestPrefetchJudgeDecisionsHitsCacheAcrossAllEditions(t *testing.T) {

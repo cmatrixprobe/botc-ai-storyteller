@@ -413,6 +413,7 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 	}
 	name := strings.TrimSpace(displayName)
 	joinPayload := map[string]string{"name": name}
+	var reclaimFrom string
 
 	// If a human rejoins with a new session/browser/origin using the same real nickname as an
 	// OFFLINE seated human (e.g. Seat 1 "Cmatrix" after switching devices or origins), reclaim that
@@ -428,13 +429,13 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 				continue
 			}
 			if !onlineSet[uid] && strings.EqualFold(strings.TrimSpace(p.Name), name) {
-				joinPayload["replace_offline_user_id"] = uid
+				reclaimFrom = uid
 				break
 			}
 		}
 	}
 
-	if st.Phase != engine.PhaseLobby && joinPayload["replace_offline_user_id"] == "" {
+	if st.Phase != engine.PhaseLobby && reclaimFrom == "" {
 		// In-progress game with no matching offline seat: join as spectator only.
 		return 0, ""
 	}
@@ -442,12 +443,13 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 	payload, _ := json.Marshal(joinPayload)
 	cmdID := uuid.NewString()
 	resp := ra.Dispatch(types.CommandEnvelope{
-		CommandID:      cmdID,
-		IdempotencyKey: cmdID,
-		RoomID:         roomID,
-		Type:           "join",
-		ActorUserID:    userID,
-		Payload:        payload,
+		CommandID:       cmdID,
+		IdempotencyKey:  cmdID,
+		RoomID:          roomID,
+		Type:            "join",
+		ActorUserID:     userID,
+		Payload:         payload,
+		ReclaimSeatFrom: reclaimFrom,
 	})
 	if resp.Err != nil {
 		return 0, resp.Err.Error()
@@ -456,7 +458,7 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 	if p, ok := updated.Players[userID]; ok {
 		// If the old identity had AI proxy enabled (temporary host fallback), disable it now that
 		// the real player reclaimed the seat so the human is prompted instead of the proxy bot.
-		if oldUID := joinPayload["replace_offline_user_id"]; oldUID != "" && s.botMgr != nil {
+		if oldUID := reclaimFrom; oldUID != "" && s.botMgr != nil {
 			for _, pid := range s.botMgr.ProxyUserIDs(roomID) {
 				if pid == oldUID {
 					s.botMgr.SetProxyBot(context.Background(), roomID, oldUID, updated, ra, false)
@@ -653,19 +655,37 @@ func (s *Server) fetchEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	baseState, err := s.rebuildRoomState(r.Context(), roomID, afterSeq)
+	// A later seat transfer can grant the viewer access to earlier info, even if
+	// the transfer itself is beyond this page. Use one consistent log for both.
+	stored, err := s.store.LoadEventsUpTo(r.Context(), roomID, 0)
 	if err != nil {
 		http.Error(w, "room error", http.StatusInternalServerError)
 		return
 	}
-	events, err := s.store.LoadEventsAfter(r.Context(), roomID, afterSeq, 200)
-	if err != nil {
-		http.Error(w, "room error", http.StatusInternalServerError)
-		return
-	}
-	projected := projection.ProjectEventStream(baseState, storedEventsToEvents(events), userID)
+	projected := projectEventPage(roomID, userID, afterSeq, storedEventsToEvents(stored))
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(projected)
+}
+
+func projectEventPage(roomID, userID string, afterSeq int64, events []types.Event) []types.ProjectedEvent {
+	const pageSize = 200
+	replay := projection.NewEventReplay(engine.NewState(roomID), userID, events)
+	projected := make([]types.ProjectedEvent, 0)
+	count := 0
+	for _, event := range events {
+		if event.Seq <= afterSeq {
+			replay.Advance(event)
+			continue
+		}
+		if pe := replay.Project(event); pe != nil {
+			projected = append(projected, *pe)
+		}
+		count++
+		if count == pageSize {
+			break
+		}
+	}
+	return projected
 }
 
 // fetchState godoc

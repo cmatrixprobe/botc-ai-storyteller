@@ -9,6 +9,25 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
 
+func handleNicknameReclaim(state State, cmd types.CommandEnvelope, name string) ([]types.Event, *types.CommandResult, error) {
+	oldID := cmd.ReclaimSeatFrom
+	old, exists := state.Players[oldID]
+	if state.Phase == PhaseEnded || !exists || old.IsDM || oldID == cmd.ActorUserID || strings.HasPrefix(oldID, "bot-") {
+		return nil, nil, fmt.Errorf("原座位当前不可回座")
+	}
+	if name == "" || !strings.EqualFold(strings.TrimSpace(old.Name), name) {
+		return nil, nil, fmt.Errorf("原座位昵称已变更")
+	}
+	if len([]rune(name)) > 20 {
+		name = string([]rune(name)[:20])
+	}
+	ev := newEvent(cmd, "seat.rebound", map[string]string{
+		"old_user_id": oldID, "new_user_id": cmd.ActorUserID, "name": name,
+		"seat_number": fmt.Sprintf("%d", old.SeatNumber), "reason": "reclaimed_same_nickname",
+	})
+	return []types.Event{ev}, acceptedResult(cmd.CommandID), nil
+}
+
 func handleTakeoverBot(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
 	if state.Phase == PhaseEnded {
 		return nil, nil, ErrPhaseEnded
@@ -246,6 +265,8 @@ func (s *State) rebindPlayerID(oldID, newID, newName string) {
 			s.SnV.JugglerGuesses[i].UserID = swapID(s.SnV.JugglerGuesses[i].UserID, oldID, newID)
 		}
 		swapDreamerHistory(s.SnV.DreamerHistory, oldID, newID)
+		swapBoolMapKey(s.SnV.ArtistUsedBy, oldID, newID)
+		swapIntMapKey(s.SnV.SavantUsedDayBy, oldID, newID)
 	}
 	if s.Exp != nil {
 		s.Exp.MarionetteID = swapID(s.Exp.MarionetteID, oldID, newID)

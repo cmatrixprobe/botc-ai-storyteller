@@ -464,8 +464,7 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 	//     (so rejoining a rematch room never replays old game.ended / deaths / night logs!).
 	//   - Scope chat replay to the latest match boundary (room.reset or game.started).
 	afterSeq := payload.LastSeq
-	runningState := baseState
-	var replayBatches [][]store.StoredEvent
+	var replayEvents []types.Event
 	lastResetSeq := int64(0)
 	lastMatchBoundarySeq := int64(0)
 	for {
@@ -487,41 +486,23 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 				}
 			}
 		}
-		replayBatches = append(replayBatches, batch)
+		replayEvents = append(replayEvents, storedEventsToEvents(batch)...)
 		afterSeq = batch[len(batch)-1].Seq
 		if len(batch) < wsHistoryBatch {
 			break
 		}
 	}
-	for _, batch := range replayBatches {
-		evList := storedEventsToEvents(batch)
-		for _, pe := range projection.ProjectEventStream(runningState, evList, s.userID) {
-			if lastResetSeq > 0 && pe.Seq < lastResetSeq && (isMatchScopedEvent(pe.EventType) || pe.EventType == "room.reset") {
-				continue
-			}
-			if lastResetSeq > 0 && pe.Seq == lastResetSeq && pe.EventType == "room.reset" {
-				continue
-			}
-			if lastMatchBoundarySeq > 0 && pe.Seq < lastMatchBoundarySeq &&
-				(pe.EventType == "public.chat" || pe.EventType == "whisper.sent" || pe.EventType == "evil_team.chat") {
-				continue
-			}
-			b, _ := json.Marshal(WSMessage{Type: "event", Payload: mustMarshal(pe)})
-			if !s.enqueue(b) {
-				return
-			}
-			s.metrics.ResyncEvents.Inc()
+	replay := projection.NewEventReplay(baseState, s.userID, replayEvents)
+	for _, event := range replayEvents {
+		pe := replay.Project(event)
+		if pe == nil || skipReplayEvent(*pe, lastResetSeq, lastMatchBoundarySeq) {
+			continue
 		}
-		for _, e := range batch {
-			var pl map[string]string
-			_ = json.Unmarshal([]byte(e.PayloadJSON), &pl)
-			runningState.Reduce(engine.EventPayload{
-				Seq:     e.Seq,
-				Type:    e.EventType,
-				Actor:   e.ActorUserID,
-				Payload: pl,
-			})
+		b, _ := json.Marshal(WSMessage{Type: "event", Payload: mustMarshal(pe)})
+		if !s.enqueue(b) {
+			return
 		}
+		s.metrics.ResyncEvents.Inc()
 	}
 	if !s.sendRaw(WSMessage{Type: "subscribed", RequestID: reqID, Payload: json.RawMessage(`{"status":"ok"}`)}) {
 		return
@@ -539,6 +520,14 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 		}
 		s.sendRaw(WSMessage{Type: "voice_state", Payload: mustMarshal(snap)})
 	}
+}
+
+func skipReplayEvent(pe types.ProjectedEvent, lastResetSeq, lastMatchBoundarySeq int64) bool {
+	if lastResetSeq > 0 && pe.Seq <= lastResetSeq && (isMatchScopedEvent(pe.EventType) || pe.EventType == "room.reset") {
+		return true
+	}
+	return lastMatchBoundarySeq > 0 && pe.Seq < lastMatchBoundarySeq &&
+		(pe.EventType == "public.chat" || pe.EventType == "whisper.sent" || pe.EventType == "evil_team.chat")
 }
 
 func (s *Session) handleVoiceJoin(reqID string, payload VoiceJoinPayload) {
@@ -720,12 +709,15 @@ func mustMarshal(v any) json.RawMessage {
 }
 
 func (s *Session) rebuildRoomState(ctx context.Context, roomID string, toSeq int64) (engine.State, error) {
+	state := engine.NewState(roomID)
+	if toSeq <= 0 {
+		return state, nil
+	}
 	events, err := s.store.LoadEventsUpTo(ctx, roomID, toSeq)
 	if err != nil {
 		return engine.State{}, err
 	}
 
-	state := engine.NewState(roomID)
 	for _, e := range events {
 		var payload map[string]string
 		_ = json.Unmarshal([]byte(e.PayloadJSON), &payload)

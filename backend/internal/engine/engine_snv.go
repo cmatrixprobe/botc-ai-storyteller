@@ -1,6 +1,7 @@
 // engine_snv.go — 《梦殒春宵》（Sects & Violets）全 25 角色自动规则引擎与 AI 创意裁决集成
 //
 // 完整实现：
+//
 //   镇民(13)：钟表匠、筑梦师、舞蛇人、数学家、卖花女孩、城镇公告员、神谕者、博学者、女裁缝、哲学家、艺术家、杂耍艺人、贤者
 //   外来者(4)：畸形秀演员、心上人、理发师、呆瓜
 //   爪牙(4)：镜像双子、女巫、洗脑师、麻脸巫婆
@@ -148,14 +149,17 @@ func handleSavantVisit(state State, cmd types.CommandEnvelope, judge game.Storyt
 	if !isSavant {
 		return nil, nil, fmt.Errorf("only Savant can visit the Storyteller")
 	}
-	if snv.SavantUsedDay == state.DayCount {
+	if snv.hasUsedSavant(actor, cmd.ActorUserID, state.DayCount) {
 		return nil, nil, fmt.Errorf("savant already visited today")
 	}
 
 	vortox := isVortoxActive(state)
 	mal := isSnVMalfunctioning(state, cmd.ActorUserID)
 	stmts, reasoning := generateSavantStatements(state, cmd.ActorUserID, vortox, mal, judge)
-	snv.SavantUsedDay = state.DayCount
+	if snv.SavantUsedDayBy == nil {
+		snv.SavantUsedDayBy = make(map[string]int)
+	}
+	snv.SavantUsedDayBy[cmd.ActorUserID] = state.DayCount
 	if vortox || mal {
 		snv.AbnormalCount++
 	}
@@ -209,7 +213,7 @@ func handleArtistAsk(state State, cmd types.CommandEnvelope, judge game.Storytel
 	if !isArtist {
 		return nil, nil, fmt.Errorf("only Artist can ask the Storyteller")
 	}
-	if snv.ArtistUsed {
+	if snv.ArtistUsedBy[cmd.ActorUserID] || (snv.ArtistUsed && actor.TrueRole == "artist") {
 		return nil, nil, fmt.Errorf("artist has already used ability")
 	}
 
@@ -224,7 +228,7 @@ func handleArtistAsk(state State, cmd types.CommandEnvelope, judge game.Storytel
 	mal := isSnVMalfunctioning(state, cmd.ActorUserID)
 	answerBool, reasoning, answerable := answerArtistQuestion(state, cmd.ActorUserID, question, vortox, mal, judge)
 	if !answerable {
-		msg := fmt.Sprintf("艺术家提问「%s」未能判定：当前 AI 只能依据场上当前魔典回答是非题（角色、阵营、座位、存活状态、人数等），历史投票/夜晚行动类问题请改由真人说书人裁定。本次不消耗能力，可重新提问。", question)
+		msg := fmt.Sprintf("艺术家提问「%s」未获得有效回答。本次不消耗能力。可稍后重试，或改问能用当前魔典判定的是非题；历史问题请交由真人说书人裁定。", question)
 		return []types.Event{newEvent(cmd, "night.info", map[string]string{
 			"user_id":   cmd.ActorUserID,
 			"role_id":   "artist",
@@ -233,7 +237,10 @@ func handleArtistAsk(state State, cmd types.CommandEnvelope, judge game.Storytel
 			"message":   msg,
 		})}, acceptedResult(cmd.CommandID), nil
 	}
-	snv.ArtistUsed = true
+	if snv.ArtistUsedBy == nil {
+		snv.ArtistUsedBy = make(map[string]bool)
+	}
+	snv.ArtistUsedBy[cmd.ActorUserID] = true
 	if vortox || mal {
 		snv.AbnormalCount++
 	}
@@ -1409,79 +1416,6 @@ func pickRandomRoleByEditionAndTeam(edition string, team game.Team, exclude stri
 	}
 	idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(pool))))
 	return pool[idx.Int64()]
-}
-
-func generateSavantStatements(state State, actorID string, vortox, mal bool, judge game.StorytellerJudge) ([]string, string) {
-	if snvJudge, ok := judge.(game.SnVStorytellerJudge); ok && snvJudge != nil {
-		gctx := buildGameContextWithJudge(state, judge)
-		if dec, err := snvJudge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
-			Kind:          "savant_statements",
-			Board:         game.BuildBoardSnapshot(gctx),
-			ActorUserID:   actorID,
-			VortoxActive:  vortox,
-			IsMalfunction: mal,
-		}); err == nil && dec != nil && len(dec.Statements) == 2 {
-			return dec.Statements, dec.Reasoning
-		}
-	}
-
-	// Rule-based fallback: 1 true + 1 false normally; strictly BOTH false under Vortox;
-	// BOTH false or BOTH true (never 1T1F) when drunk/poisoned!
-	outsiders := 0
-	deadEvil := 0
-	for _, p := range state.Players {
-		if p.IsDM {
-			continue
-		}
-		if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleOutsider {
-			outsiders++
-		}
-		if !p.Alive && p.Team == "evil" {
-			deadEvil++
-		}
-	}
-	trueStmt1 := fmt.Sprintf("本局初始配置中在场的外来者数量为 %d 名", outsiders)
-	trueStmt2 := fmt.Sprintf("目前已经死亡的玩家中恰好有 %d 名邪恶玩家", deadEvil)
-	falseStmt1 := fmt.Sprintf("本局初始配置中在场的外来者数量为 %d 名", outsiders+1)
-	falseStmt2 := fmt.Sprintf("目前已经死亡的玩家中恰好有 %d 名邪恶玩家", deadEvil+1)
-
-	if vortox {
-		return []string{falseStmt1, falseStmt2}, "规则兜底（涡流全假）"
-	}
-	if mal {
-		if n, _ := rand.Int(rand.Reader, big.NewInt(2)); n.Int64() == 1 {
-			return []string{trueStmt1, trueStmt2}, "规则兜底（中毒/醉酒双真）"
-		}
-		return []string{falseStmt1, falseStmt2}, "规则兜底（中毒/醉酒双假）"
-	}
-	if n, _ := rand.Int(rand.Reader, big.NewInt(2)); n.Int64() == 1 {
-		return []string{falseStmt2, trueStmt1}, "规则兜底（一真一假）"
-	}
-	return []string{trueStmt1, falseStmt2}, "规则兜底（一真一假）"
-}
-
-func answerArtistQuestion(state State, actorID, question string, vortox, mal bool, judge game.StorytellerJudge) (bool, string, bool) {
-	if snvJudge, ok := judge.(game.SnVStorytellerJudge); ok && snvJudge != nil {
-		gctx := buildGameContextWithJudge(state, judge)
-		if dec, err := snvJudge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
-			Kind:          "artist_question",
-			Board:         game.BuildBoardSnapshot(gctx),
-			ActorUserID:   actorID,
-			Question:      question,
-			VortoxActive:  vortox,
-			IsMalfunction: mal,
-		}); err == nil && dec != nil {
-			if dec.CannotAnswer {
-				return false, dec.Reasoning, false
-			}
-			return dec.BoolResult, dec.Reasoning, true
-		}
-		return false, "AI 说书人暂未返回有效回答", false
-	}
-	// Rule fallback if no LLM configured: deterministic hash-free random with Vortox note
-	n, _ := rand.Int(rand.Reader, big.NewInt(2))
-	ans := n.Int64() == 1
-	return ans, "未配置大模型，返回兜底回答", true
 }
 
 // checkSnVMadnessPublicChat evaluates public chat messages from the active Cerenovus target or a

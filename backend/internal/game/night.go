@@ -78,6 +78,7 @@ type PlayerState struct {
 	TrueRole        string
 	Team            Team
 	IsAlive         bool
+	IsDM            bool
 	IsPoisoned      bool
 	IsDrunk         bool
 	IsProtected     bool

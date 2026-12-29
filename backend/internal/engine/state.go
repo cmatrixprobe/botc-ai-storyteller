@@ -9,6 +9,9 @@ package engine
 
 import (
 	"encoding/json"
+	"maps"
+
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 )
 
 type Phase string
@@ -104,37 +107,39 @@ type NightAction struct {
 
 // BMRState holds Bad Moon Rising edition-specific state (persisted via bmr.state.patch events).
 type BMRState struct {
-	GrandchildID           string          `json:"grandchild_id,omitempty"`
-	DrunkTurns             map[string]int  `json:"drunk_turns,omitempty"` // userID -> remaining dusk cycles (1 = tonight+tomorrow, 3 = courtier)
-	CourtierUsed           bool            `json:"courtier_used,omitempty"`
-	ProfessorUsed          bool            `json:"professor_used,omitempty"`
-	AssassinUsed           bool            `json:"assassin_used,omitempty"`
-	FoolUsed               bool            `json:"fool_used,omitempty"`
-	MoonchildUsed          bool            `json:"moonchild_used,omitempty"`
-	ExorcistLastTarget     string          `json:"exorcist_last_target,omitempty"`
-	ExorcisedDemonTonight  bool            `json:"exorcised_demon_tonight,omitempty"`
-	ExorcistUserID         string          `json:"exorcist_user_id,omitempty"`
-	DALastTarget           string          `json:"da_last_target,omitempty"`
-	DAProtectedID          string          `json:"da_protected_id,omitempty"`
-	MinstrelDrunkActive    bool            `json:"minstrel_drunk_active,omitempty"`
-	MinstrelTriggeredDay   int             `json:"minstrel_triggered_day,omitempty"`
-	PukkaPoisonedID        string          `json:"pukka_poisoned_id,omitempty"`
-	PukkaPrevPoisonedID    string          `json:"pukka_prev_poisoned_id,omitempty"`
-	PoCharged              bool            `json:"po_charged,omitempty"`
-	ZombuulFakeDead        bool            `json:"zombuul_fake_dead,omitempty"`
-	ShabalothLastKills     []string        `json:"shabaloth_last_kills,omitempty"`
-	DiedToday              bool            `json:"died_today,omitempty"`
-	OutsiderExecutedToday  bool            `json:"outsider_executed_today,omitempty"`
-	GossipStatement        string          `json:"gossip_statement,omitempty"`
-	GossipUserID           string          `json:"gossip_user_id,omitempty"`
-	PendingMoonchildTarget string          `json:"pending_moonchild_target,omitempty"`
-	MastermindDayActive    bool            `json:"mastermind_day_active,omitempty"`
-	MastermindTriggered    bool            `json:"mastermind_triggered,omitempty"`
-	MastermindExtraDay     int             `json:"mastermind_extra_day,omitempty"`
-	MastermindResolving    bool            `json:"mastermind_resolving,omitempty"`
-	WokeTonight            map[string]bool `json:"woke_tonight,omitempty"`
-	LunaticID              string          `json:"lunatic_id,omitempty"`
-	LunaticTargets         []string        `json:"lunatic_targets,omitempty"`
+	GrandchildID           string              `json:"grandchild_id,omitempty"`
+	DrunkTurns             map[string]int      `json:"drunk_turns,omitempty"` // userID -> remaining dusk cycles (1 = tonight+tomorrow, 3 = courtier)
+	CourtierUsed           bool                `json:"courtier_used,omitempty"`
+	ProfessorUsed          bool                `json:"professor_used,omitempty"`
+	AssassinUsed           bool                `json:"assassin_used,omitempty"`
+	FoolUsed               bool                `json:"fool_used,omitempty"`
+	MoonchildUsed          bool                `json:"moonchild_used,omitempty"`
+	ExorcistLastTarget     string              `json:"exorcist_last_target,omitempty"`
+	ExorcisedDemonTonight  bool                `json:"exorcised_demon_tonight,omitempty"`
+	ExorcistUserID         string              `json:"exorcist_user_id,omitempty"`
+	DALastTarget           string              `json:"da_last_target,omitempty"`
+	DAProtectedID          string              `json:"da_protected_id,omitempty"`
+	MinstrelDrunkActive    bool                `json:"minstrel_drunk_active,omitempty"`
+	MinstrelTriggeredDay   int                 `json:"minstrel_triggered_day,omitempty"`
+	PukkaPoisonedID        string              `json:"pukka_poisoned_id,omitempty"`
+	PukkaPrevPoisonedID    string              `json:"pukka_prev_poisoned_id,omitempty"`
+	PoCharged              bool                `json:"po_charged,omitempty"`
+	ZombuulFakeDead        bool                `json:"zombuul_fake_dead,omitempty"`
+	ShabalothLastKills     []string            `json:"shabaloth_last_kills,omitempty"`
+	DiedToday              bool                `json:"died_today,omitempty"`
+	OutsiderExecutedToday  bool                `json:"outsider_executed_today,omitempty"`
+	GossipStatement        string              `json:"gossip_statement,omitempty"`
+	GossipUserID           string              `json:"gossip_user_id,omitempty"`
+	GossipBoard            *game.BoardSnapshot `json:"gossip_board,omitempty"`
+	GossipSpeakerID        string              `json:"gossip_speaker_id,omitempty"` // Guest ID at declaration time, even after seat rebind.
+	PendingMoonchildTarget string              `json:"pending_moonchild_target,omitempty"`
+	MastermindDayActive    bool                `json:"mastermind_day_active,omitempty"`
+	MastermindTriggered    bool                `json:"mastermind_triggered,omitempty"`
+	MastermindExtraDay     int                 `json:"mastermind_extra_day,omitempty"`
+	MastermindResolving    bool                `json:"mastermind_resolving,omitempty"`
+	WokeTonight            map[string]bool     `json:"woke_tonight,omitempty"`
+	LunaticID              string              `json:"lunatic_id,omitempty"`
+	LunaticTargets         []string            `json:"lunatic_targets,omitempty"`
 }
 
 func (b *BMRState) Copy() *BMRState {
@@ -142,6 +147,11 @@ func (b *BMRState) Copy() *BMRState {
 		return nil
 	}
 	cp := *b
+	if b.GossipBoard != nil {
+		board := *b.GossipBoard
+		board.Players = append([]game.BoardPlayer(nil), board.Players...)
+		cp.GossipBoard = &board
+	}
 	if b.DrunkTurns != nil {
 		cp.DrunkTurns = make(map[string]int, len(b.DrunkTurns))
 		for k, v := range b.DrunkTurns {
@@ -280,37 +290,39 @@ type JugglerGuess struct {
 
 // SnVState holds Sects & Violets edition-specific state (persisted via snv.state.patch events).
 type SnVState struct {
-	GoodTwinID             string            `json:"good_twin_id,omitempty"`
-	EvilTwinID             string            `json:"evil_twin_id,omitempty"`
-	WitchCursedID          string            `json:"witch_cursed_id,omitempty"`
-	CerenovusTargetID         string            `json:"cerenovus_target_id,omitempty"`
-	CerenovusMadRole          string            `json:"cerenovus_mad_role,omitempty"`
-	CerenovusActorID          string            `json:"cerenovus_actor_id,omitempty"`
-	CerenovusChosenTargetID   string            `json:"cerenovus_chosen_target_id,omitempty"`
-	CerenovusChallengePending bool              `json:"cerenovus_challenge_pending,omitempty"`
-	CerenovusChallengeDay     int               `json:"cerenovus_challenge_day,omitempty"`
-	SeamstressUsed         bool              `json:"seamstress_used,omitempty"`
-	PhilosopherUsed        bool              `json:"philosopher_used,omitempty"`
-	PhilosopherID          string            `json:"philosopher_id,omitempty"`
-	PhilosopherAbilityRole string            `json:"philosopher_ability_role,omitempty"`
-	PhilosopherDrunkID     string            `json:"philosopher_drunk_id,omitempty"`
-	ArtistUsed             bool              `json:"artist_used,omitempty"`
-	SavantUsedDay          int               `json:"savant_used_day,omitempty"`
-	KlutzUsed              bool              `json:"klutz_used,omitempty"`
-	SweetheartDrunkID      string            `json:"sweetheart_drunk_id,omitempty"`
-	FangGuJumped           bool              `json:"fang_gu_jumped,omitempty"`
-	VigormortisKeptMinions map[string]bool   `json:"vigormortis_kept_minions,omitempty"`
-	VigormortisPoisonedIDs map[string]bool   `json:"vigormortis_poisoned_ids,omitempty"`
-	DemonVotedToday        bool              `json:"demon_voted_today,omitempty"`
-	MinionNominatedToday   bool              `json:"minion_nominated_today,omitempty"`
-	JugglerUserID          string            `json:"juggler_user_id,omitempty"`
-	JugglerGuesses         []JugglerGuess    `json:"juggler_guesses,omitempty"`
-	JugglerScored          bool              `json:"juggler_scored,omitempty"`
-	BarberDied             bool              `json:"barber_died,omitempty"`
-	SageKilledTonight      bool              `json:"sage_killed_tonight,omitempty"`
-	AbnormalCount          int                  `json:"abnormal_count,omitempty"`
-	SnakeCharmedOldDemonID string               `json:"snake_charmed_old_demon_id,omitempty"`
-	DreamerHistory         map[string][2]string `json:"dreamer_history,omitempty"` // key "targetID:trueRole" or "targetID:false" -> [goodRole, evilRole]
+	GoodTwinID                string               `json:"good_twin_id,omitempty"`
+	EvilTwinID                string               `json:"evil_twin_id,omitempty"`
+	WitchCursedID             string               `json:"witch_cursed_id,omitempty"`
+	CerenovusTargetID         string               `json:"cerenovus_target_id,omitempty"`
+	CerenovusMadRole          string               `json:"cerenovus_mad_role,omitempty"`
+	CerenovusActorID          string               `json:"cerenovus_actor_id,omitempty"`
+	CerenovusChosenTargetID   string               `json:"cerenovus_chosen_target_id,omitempty"`
+	CerenovusChallengePending bool                 `json:"cerenovus_challenge_pending,omitempty"`
+	CerenovusChallengeDay     int                  `json:"cerenovus_challenge_day,omitempty"`
+	SeamstressUsed            bool                 `json:"seamstress_used,omitempty"`
+	PhilosopherUsed           bool                 `json:"philosopher_used,omitempty"`
+	PhilosopherID             string               `json:"philosopher_id,omitempty"`
+	PhilosopherAbilityRole    string               `json:"philosopher_ability_role,omitempty"`
+	PhilosopherDrunkID        string               `json:"philosopher_drunk_id,omitempty"`
+	ArtistUsed                bool                 `json:"artist_used,omitempty"`     // Legacy snapshots only
+	SavantUsedDay             int                  `json:"savant_used_day,omitempty"` // Legacy snapshots only
+	ArtistUsedBy              map[string]bool      `json:"artist_used_by,omitempty"`
+	SavantUsedDayBy           map[string]int       `json:"savant_used_day_by,omitempty"`
+	KlutzUsed                 bool                 `json:"klutz_used,omitempty"`
+	SweetheartDrunkID         string               `json:"sweetheart_drunk_id,omitempty"`
+	FangGuJumped              bool                 `json:"fang_gu_jumped,omitempty"`
+	VigormortisKeptMinions    map[string]bool      `json:"vigormortis_kept_minions,omitempty"`
+	VigormortisPoisonedIDs    map[string]bool      `json:"vigormortis_poisoned_ids,omitempty"`
+	DemonVotedToday           bool                 `json:"demon_voted_today,omitempty"`
+	MinionNominatedToday      bool                 `json:"minion_nominated_today,omitempty"`
+	JugglerUserID             string               `json:"juggler_user_id,omitempty"`
+	JugglerGuesses            []JugglerGuess       `json:"juggler_guesses,omitempty"`
+	JugglerScored             bool                 `json:"juggler_scored,omitempty"`
+	BarberDied                bool                 `json:"barber_died,omitempty"`
+	SageKilledTonight         bool                 `json:"sage_killed_tonight,omitempty"`
+	AbnormalCount             int                  `json:"abnormal_count,omitempty"`
+	SnakeCharmedOldDemonID    string               `json:"snake_charmed_old_demon_id,omitempty"`
+	DreamerHistory            map[string][2]string `json:"dreamer_history,omitempty"` // key "targetID:trueRole" or "targetID:false" -> [goodRole, evilRole]
 }
 
 func (sn *SnVState) Copy() *SnVState {
@@ -318,6 +330,8 @@ func (sn *SnVState) Copy() *SnVState {
 		return nil
 	}
 	cp := *sn
+	cp.ArtistUsedBy = maps.Clone(sn.ArtistUsedBy)
+	cp.SavantUsedDayBy = maps.Clone(sn.SavantUsedDayBy)
 	if sn.VigormortisKeptMinions != nil {
 		cp.VigormortisKeptMinions = make(map[string]bool, len(sn.VigormortisKeptMinions))
 		for k, v := range sn.VigormortisKeptMinions {

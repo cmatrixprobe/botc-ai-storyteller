@@ -179,10 +179,11 @@ type SnVDecisionRequest struct {
 
 // SnVDecisionResult holds the AI Storyteller's Sects & Violets output.
 type SnVDecisionResult struct {
-	BoolResult   bool     `json:"bool_result"`          // Yes/No for artist_question, or brokeMadness for madness_check
-	CannotAnswer bool     `json:"cannot_answer,omitempty"` // True when Artist asks a question outside BoardSnapshot facts
-	Statements   []string `json:"statements,omitempty"` // 2 Chinese statements for savant_statements
-	Reasoning    string   `json:"reasoning"`
+	BoolResult   bool   `json:"bool_result"` // brokeMadness for madness_check
+	ArtistTruth  *bool  `json:"-"`           // Explicit objective yes/no; nil means no answer
+	CannotAnswer bool   `json:"cannot_answer,omitempty"`
+	StatementIDs []int  `json:"statement_ids,omitempty"`
+	Reasoning    string `json:"reasoning"`
 }
 
 // SnVStorytellerJudge is an optional extension implemented by LLM judges for Sects & Violets.
@@ -205,7 +206,7 @@ func BuildBoardSnapshot(ctx *GameContext) BoardSnapshot {
 	seen := make(map[string]bool, len(ctx.SeatOrder))
 	addPlayer := func(uid string) {
 		p := ctx.Players[uid]
-		if p == nil || seen[uid] {
+		if p == nil || p.IsDM || seen[uid] {
 			return
 		}
 		seen[uid] = true
@@ -232,8 +233,8 @@ func BuildBoardSnapshot(ctx *GameContext) BoardSnapshot {
 			PerceivedRole: perceived,
 			Team:          team,
 			Alive:         p.IsAlive,
-			IsPoisoned:    ctx.PoisonedIDs[uid],
-			IsDrunk:       uid == ctx.DrunkID,
+			IsPoisoned:    p.IsPoisoned,
+			IsDrunk:       p.IsDrunk || uid == ctx.DrunkID,
 			IsProtected:   ctx.ProtectedIDs[uid],
 		})
 	}

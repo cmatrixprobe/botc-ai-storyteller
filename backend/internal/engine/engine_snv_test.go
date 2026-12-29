@@ -11,9 +11,9 @@ import (
 )
 
 type stubSnVJudge struct {
-	artistAnswer        bool
-	artistCannotAnswer  bool
-	savantStmts         []string
+	artistAnswer       bool
+	artistCannotAnswer bool
+	savantStatementIDs []int
 }
 
 func (s *stubSnVJudge) JudgeSetup(_ context.Context, _ game.SetupJudgeRequest) (*game.SetupJudgeDecision, error) {
@@ -30,9 +30,9 @@ func (s *stubSnVJudge) JudgeMayorBounce(_ context.Context, _ game.MayorBounceReq
 }
 func (s *stubSnVJudge) JudgeSnVDecision(_ context.Context, req game.SnVDecisionRequest) (*game.SnVDecisionResult, error) {
 	if req.Kind == "artist_question" {
-		return &game.SnVDecisionResult{BoolResult: s.artistAnswer, CannotAnswer: s.artistCannotAnswer, Reasoning: "对照魔典回答"}, nil
+		return &game.SnVDecisionResult{ArtistTruth: &s.artistAnswer, CannotAnswer: s.artistCannotAnswer, Reasoning: "对照魔典回答"}, nil
 	}
-	return &game.SnVDecisionResult{Statements: s.savantStmts, Reasoning: "一真一假"}, nil
+	return &game.SnVDecisionResult{StatementIDs: s.savantStatementIDs, Reasoning: "一真一假"}, nil
 }
 
 func TestSnVClockmakerVortoxFalseInfoAndNoExecutionEvilWin(t *testing.T) {
@@ -135,7 +135,7 @@ func TestSnVArtistSavantWitchCurseAndKlutzEvilLoss(t *testing.T) {
 	}
 
 	// Artist asks AI question
-	judge := &stubSnVJudge{artistAnswer: true, savantStmts: []string{"陈述A", "陈述B"}}
+	judge := &stubSnVJudge{artistAnswer: true, savantStatementIDs: []int{1, 3}}
 	evs, _, err := HandleCommandWithJudge(state, types.CommandEnvelope{
 		CommandID: "a1", RoomID: state.RoomID, Type: "artist_ask", ActorUserID: "artist",
 		Payload: []byte(`{"question":"1号是恶魔吗？"}`),
@@ -251,7 +251,7 @@ func TestSnVArtistUnanswerableRetryDoesNotConsumeAbility(t *testing.T) {
 		t.Fatalf("expected info_type=artist_unanswerable, got %q", retryInfoType)
 	}
 	applyEventsToState(&state, evs)
-	if state.SnV != nil && state.SnV.ArtistUsed {
+	if state.SnV != nil && state.SnV.ArtistUsedBy["artist"] {
 		t.Fatal("unanswerable Artist question must NOT consume the once-per-game ability")
 	}
 
@@ -264,8 +264,7 @@ func TestSnVArtistUnanswerableRetryDoesNotConsumeAbility(t *testing.T) {
 		t.Fatalf("answerable artist_ask failed: %v", err)
 	}
 	applyEventsToState(&state, evs2)
-	if state.SnV == nil || !state.SnV.ArtistUsed {
+	if state.SnV == nil || !state.SnV.ArtistUsedBy["artist"] {
 		t.Fatal("expected answerable Artist question to consume the ability")
 	}
 }
-

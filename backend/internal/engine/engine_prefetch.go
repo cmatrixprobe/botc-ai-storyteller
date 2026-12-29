@@ -5,6 +5,7 @@
 //   - TB & 混本：首夜/后续夜酒鬼与中毒信息位、陌客/间谍误判、投毒者选定目标后即时预热、镇长弹刀方案
 //   - BMR & 混本：修补匠夜死、沙巴洛斯反刍、造谣者真假判定、水手/旅店老板醉酒二选一、和平主义者免死
 //   - SnV & 混本：天亮瞬间预热博学者今日两条陈述
+//
 // 所有预加载均在只读 State 副本上运行，绝不修改房间状态，也不阻塞主事件循环。
 package engine
 
@@ -260,25 +261,12 @@ func collectOtherNightBMRPrefetch(state State, judge game.StorytellerJudge, addT
 		}
 	}
 
-	// 3. Gossip truth evaluation if Gossip made a public statement today
+	// 3. Use the same frozen assertion-time board as the night resolver.
 	if bmr.GossipStatement != "" && bmr.GossipUserID != "" {
 		if gp, exists := state.Players[bmr.GossipUserID]; exists && gp.Alive && !isBMRMalfunctioning(state, bmr.GossipUserID) {
-			stmt := bmr.GossipStatement
-			var aliveCands []string
-			for uid, p := range state.Players {
-				if !p.IsDM && p.Alive {
-					aliveCands = append(aliveCands, uid)
-				}
-			}
-			if len(aliveCands) > 0 {
+			if req, ok := buildGossipRequest(state, bmr); ok {
 				addTask(func(runCtx context.Context) {
-					gctx := buildGameContextWithJudge(state, judge)
-					_, _ = bmrJudge.JudgeBMRDecision(runCtx, game.BMRDecisionRequest{
-						Kind:             "gossip_truth",
-						Board:            game.BuildBoardSnapshot(gctx),
-						Statement:        stmt,
-						CandidateUserIDs: aliveCands,
-					})
+					_, _ = bmrJudge.JudgeBMRDecision(runCtx, req)
 				})
 			}
 		}

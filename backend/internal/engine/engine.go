@@ -149,31 +149,9 @@ func handleJoin(state State, cmd types.CommandEnvelope) ([]types.Event, *types.C
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
 
-	// Reclaim an offline same-nickname human seat atomically in ANY phase (lobby or in-progress game,
-	// e.g. player switched browsers/origins and got a fresh quick-login user_id). Keeps exact seat number,
-	// role, alive state, night actions and room ownership instead of stranding the player as a spectator!
-	replaceOfflineUID := strings.TrimSpace(payload["replace_offline_user_id"])
-	if replaceOfflineUID != "" && replaceOfflineUID != cmd.ActorUserID && !strings.HasPrefix(replaceOfflineUID, "bot-") && state.Phase != PhaseEnded {
-		if oldP, ok := state.Players[replaceOfflineUID]; ok && !oldP.IsDM {
-			name := strings.TrimSpace(payload["name"])
-			if name == "" || name == "Player" {
-				name = oldP.Name
-			}
-			if len([]rune(name)) > 20 {
-				name = string([]rune(name)[:20])
-			}
-			if name == "" {
-				name = fmt.Sprintf("玩家%d", oldP.SeatNumber)
-			}
-			ev := newEvent(cmd, "seat.rebound", map[string]string{
-				"old_user_id": replaceOfflineUID,
-				"new_user_id": cmd.ActorUserID,
-				"name":        name,
-				"seat_number": fmt.Sprintf("%d", oldP.SeatNumber),
-				"reason":      "reclaimed_same_nickname",
-			})
-			return []types.Event{ev}, acceptedResult(cmd.CommandID), nil
-		}
+	// The seat candidate comes only from the server's nickname lookup.
+	if cmd.ReclaimSeatFrom != "" {
+		return handleNicknameReclaim(state, cmd, strings.TrimSpace(payload["name"]))
 	}
 
 	if state.Phase != PhaseLobby {
@@ -1968,7 +1946,10 @@ func buildGameContextWithJudge(state State, judge game.StorytellerJudge) *game.G
 		Judge:               judge,
 	}
 
+	noDashiiPoison := noDashiiPoisonedSet(state)
+	vortoxActive := isVortoxActiveOnBoard(state)
 	for uid, p := range state.Players {
+		isPoisoned, isDrunk := boardMalfunctionStatus(state, uid, p, noDashiiPoison[uid])
 		team := game.TeamGood
 		if p.Team == "evil" {
 			team = game.TeamEvil
@@ -1981,7 +1962,9 @@ func buildGameContextWithJudge(state State, judge game.StorytellerJudge) *game.G
 			TrueRole:        p.TrueRole,
 			Team:            team,
 			IsAlive:         p.Alive,
-			IsPoisoned:      p.IsPoisoned,
+			IsDM:            p.IsDM,
+			IsPoisoned:      isPoisoned,
+			IsDrunk:         isDrunk,
 			IsProtected:     p.IsProtected,
 			SpyApparentRole: p.SpyApparentRole,
 		}
@@ -1992,7 +1975,7 @@ func buildGameContextWithJudge(state State, judge game.StorytellerJudge) *game.G
 			}
 		}
 		// Vortox forces all Townsfolk info abilities (including TB Townsfolk on mixed boards) to yield false info
-		if isVortoxActiveOnBoard(state) {
+		if vortoxActive {
 			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
 				ctx.PoisonedIDs[uid] = true
 			}

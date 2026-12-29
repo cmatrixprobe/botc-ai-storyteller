@@ -155,10 +155,16 @@ func TestBMRZombuulFakeDeathMastermindExtraDayAndGossipAI(t *testing.T) {
 	}
 
 	// 2. Gossip AI truth evaluation kills chosen victim + Professor resurrects dead Townsfolk + Chambermaid counts woke!
+	state.Phase = PhaseDay
+	claim, _, err := handleGossipClaim(state, types.CommandEnvelope{
+		RoomID: state.RoomID, CommandID: "claim", ActorUserID: "p2", Payload: []byte(`{"statement":"1号是僵怖"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyEventsToState(&state, claim)
 	state.Phase = PhaseNight
 	state.NightCount = 2
-	state.BMR.GossipStatement = "1号是僵怖"
-	state.BMR.GossipUserID = "p2"
 	p4 := state.Players["p4"]
 	p4.Alive = false
 	state.Players["p4"] = p4

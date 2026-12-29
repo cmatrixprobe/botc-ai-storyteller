@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -171,8 +172,8 @@ func (c *CachingJudge) JudgeSnVDecision(ctx context.Context, req game.SnVDecisio
 		return nil, nil
 	}
 	cp := *dec
-	if dec.Statements != nil {
-		cp.Statements = append([]string(nil), dec.Statements...)
+	if dec.StatementIDs != nil {
+		cp.StatementIDs = append([]int(nil), dec.StatementIDs...)
 	}
 	return &cp, nil
 }
@@ -320,6 +321,9 @@ func buildMayorBounceKey(req game.MayorBounceRequest) string {
 }
 
 func buildBMRKey(req game.BMRDecisionRequest) string {
+	if req.Kind == "gossip_truth" {
+		return fmt.Sprintf("bmr|gossip|%s|%s|%s|%s", boardDigest(req.Board), req.ActorUserID, sortedJoin(req.CandidateUserIDs), req.Statement)
+	}
 	return fmt.Sprintf("bmr|%s|%s|n%d|d%d|%s|cand=%s|stmt=%s",
 		req.Kind, rosterDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
 		req.ActorUserID, sortedJoin(req.CandidateUserIDs), req.Statement)
@@ -327,6 +331,15 @@ func buildBMRKey(req game.BMRDecisionRequest) string {
 
 func buildSavantKey(req game.SnVDecisionRequest) string {
 	return fmt.Sprintf("snv|savant|%s|n%d|d%d|%s|v=%t|m=%t",
-		rosterDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
+		boardDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
 		req.ActorUserID, req.VortoxActive, req.IsMalfunction)
+}
+
+// Snapshot-sensitive decisions must not reuse results after a fact changes within the same day.
+func boardDigest(board game.BoardSnapshot) string {
+	board.Players = append([]game.BoardPlayer(nil), board.Players...)
+	sort.Slice(board.Players, func(i, j int) bool { return board.Players[i].UserID < board.Players[j].UserID })
+	raw, _ := json.Marshal(board) // BoardSnapshot contains only JSON primitive types and slices.
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }

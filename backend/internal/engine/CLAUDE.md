@@ -5,6 +5,8 @@
 
 ## 成员文件
 - `engine.go` → 命令处理器总入口，路由所有命令到具体 handler (advance_phase 支持 DM 兜底权限，但夜晚禁止强制切到 day)；handleAbility 仅记录意图，全部完成后触发三层流水线
+- `engine_snv_day_info.go` → 艺术家无有效答复不扣次数，博学者只使用引擎验真的陈述；次数按玩家记录。
+- `board_status.go` → AI 魔典区分真实中毒、醉酒与技能失效；造谣者通过 BMR patch 保存发言时魔典。
 - `engine_day_flow.go` → 白天阶段辅助逻辑：isDaytimePhase 与 buildNightTransitionEvents（猎手命中恶魔且红衣女郎接任后直接转夜）
 - `engine_start_helpers.go` → handleStartGame 辅助函数：parseCustomRoles (payload 解析)、buildNoActionCompletions (首夜 no_action 自动完成)
 - `engine_night_resolve.go` → 夜晚统一结算层：resolveNight (投毒→僧侣→恶魔击杀→红唇继承→投毒者死亡回滚)、applyResolveEffects (效果应用到 state 副本)

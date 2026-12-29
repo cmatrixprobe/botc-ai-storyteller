@@ -280,6 +280,13 @@ func (ra *RoomActor) handleCommand(ctx context.Context, cmd types.CommandEnvelop
 	}
 
 	currentState := ra.GetState()
+	if cmd.ReclaimSeatFrom != "" {
+		for _, uid := range ra.OnlineUserIDs() {
+			if uid == cmd.ReclaimSeatFrom {
+				return nil, fmt.Errorf("原座位玩家已在线")
+			}
+		}
+	}
 
 	events, result, err := engine.HandleCommandWithJudge(currentState, cmd, ra.judge)
 	if err != nil {

@@ -188,8 +188,10 @@ func TestSnVSavantNoVortoxLeakAndFalseInfoFallbacks(t *testing.T) {
 			if pl["is_false"] != "true" {
 				t.Fatalf("expected Vortox savant is_false=true, got %+v", pl)
 			}
-			// True outsiders = 1, true dead evil = 0 -> Vortox fallback must NOT contain "为 1 名" or "有 0 名"
-			if strings.Contains(pl["message"], "为 1 名") || strings.Contains(pl["message"], "有 0 名") {
+			lines := strings.Split(pl["message"], "\n")
+			if len(lines) != 3 || savantTruthCount(t, stV, []string{
+				strings.TrimPrefix(lines[1], "① "), strings.TrimPrefix(lines[2], "② "),
+			}) != 0 {
 				t.Fatalf("Vortox savant fallback leaked a true statement: %q", pl["message"])
 			}
 		}
@@ -205,11 +207,8 @@ func TestSnVSavantNoVortoxLeakAndFalseInfoFallbacks(t *testing.T) {
 		stP.Players["klutz"] = Player{UserID: "klutz", SeatNumber: 2, Alive: true, Team: "good", TrueRole: "klutz", Role: "klutz"}
 		stP.Players["fg"] = Player{UserID: "fg", SeatNumber: 3, Alive: true, Team: "evil", TrueRole: "fanggu", Role: "fanggu"}
 		stmts, _ := generateSavantStatements(stP, "savant", false, true, nil)
-		// True: outsiders == 1, deadEvil == 0
-		s0True := strings.Contains(stmts[0], "为 1 名") || strings.Contains(stmts[0], "有 0 名")
-		s1True := strings.Contains(stmts[1], "为 1 名") || strings.Contains(stmts[1], "有 0 名")
-		if s0True != s1True {
-			t.Fatalf("poisoned savant fallback returned 1T1F (normal sober behavior!): %+v", stmts)
+		if savantTruthCount(t, stP, stmts) == 1 {
+			t.Fatalf("poisoned savant fallback returned 1T1F: %+v", stmts)
 		}
 	}
 
@@ -453,7 +452,7 @@ func TestHumanJoiningFullLobbyReplacesHighestSeatBot(t *testing.T) {
 	st.OwnerID = "h1"
 	evsReclaim, _, err := handleJoin(st, types.CommandEnvelope{
 		CommandID: "j-reclaim", RoomID: st.RoomID, Type: "join", ActorUserID: "h1-new-session",
-		Payload: []byte(`{"name":"lsh","replace_offline_user_id":"h1"}`),
+		Payload: []byte(`{"name":"lsh"}`), ReclaimSeatFrom: "h1",
 	})
 	if err != nil {
 		t.Fatalf("expected reclaim of offline seat h1 to succeed, got err: %v", err)
@@ -551,4 +550,3 @@ func TestAddBotsOneByOneNeverCollideOnSeat(t *testing.T) {
 		t.Fatalf("expected bot-2 to remain untouched at seat 3, got %+v", st2.Players["bot-2"])
 	}
 }
-

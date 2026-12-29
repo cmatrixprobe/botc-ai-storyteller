@@ -4,6 +4,7 @@
 角色定义、夜晚能力解析、游戏初始化 (分配角色/夜晚顺序)，自包含无内部依赖
 
 ## 成员文件
+- `savant.go` → 从当前魔典生成可验证的博学者陈述，校验真假组合与候选 ID，并在模型不可用时兜底。
 - `roles.go` → 定义所有暗流涌动角色 (含 ActionType: info/select_one/select_two/no_action)、玩家分配表
 - `night.go` → 夜晚能力解析引擎，处理 13 种角色能力 (含中毒/保护逻辑)；ResolveAbility 现仅由信息分发层调用（不再由 handleAbility 直接调用）
 - `spy.go` → 间谍干扰系统：GetApparentAlignment / GetApparentRole (间谍对信息角色显为善良)、BuildGrimoireSnapshot (间谍魔典快照)
