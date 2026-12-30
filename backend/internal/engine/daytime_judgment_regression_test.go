@@ -172,3 +172,22 @@ func TestGossipJudgesTheClaimSnapshotButChoosesANightVictim(t *testing.T) {
 		t.Fatal("resolved Gossip should clear its snapshot")
 	}
 }
+
+func TestArtistTruthInvertedExactlyOnceByEngine(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		vortox, malfunction, want bool
+	}{
+		{"healthy", false, false, true},
+		{"vortox", true, false, false},
+		{"malfunction", false, true, false},
+		{"vortox and malfunction", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, ok := answerArtistQuestion(NewState("artist"), "a", "1号还活着吗？", tc.vortox, tc.malfunction, &stubSnVJudge{artistAnswer: true})
+			if !ok || got != tc.want {
+				t.Fatalf("objective true -> %t (valid=%t), want %t", got, ok, tc.want)
+			}
+		})
+	}
+}

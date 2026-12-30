@@ -344,6 +344,7 @@ export function processGameEvent(pe, store, { isReplay = false } = {}) {
       handleNominationResolved(eventData, store, isReplay);
       break;
     case 'execution.resolved':
+      store.commit('vote/setOnTheBlock', null);
       break;
     case 'time.extended':
       handleTimeExtended(eventData, store);
@@ -634,6 +635,11 @@ function handleVoteCast(pe, d, store) {
 }
 
 function handleNominationResolved(d, store, isReplay = false) {
+  if (d.result === 'cancelled') {
+    clearTimeout(_voteCloseTimer);
+    store.commit('vote/endVote');
+    return;
+  }
   let result;
   switch (d.result) {
     case 'on_the_block': result = 'on_the_block'; break;
@@ -897,6 +903,12 @@ function handleEvilChat(pe, d, store) {
 
 function handleNightInfo(d, store, isReplay = false) {
   if (d.user_id !== apiService.userId) return;
+  if (d.info_type === 'mezepheles_registration_expired') {
+    if (store.state.players.myRole) {
+      store.commit('players/updateMyRole', { mezephelesUsed: false });
+    }
+    return;
+  }
   const message = d.message || '';
   // 存储详细信息供 UI 展示
   let content = d.content;

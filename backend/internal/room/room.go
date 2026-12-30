@@ -420,7 +420,7 @@ func (ra *RoomActor) scheduleTimeouts(events []store.StoredEvent, cfg engine.Gam
 	for _, e := range events {
 		switch e.EventType {
 		case "phase.first_night", "phase.night":
-			continue
+			ra.phaseTimer.Cancel()
 
 		case "phase.day":
 			durSec := ra.GetState().EffectiveDiscussionDurationSec()

@@ -336,7 +336,16 @@ func (j *AIStorytellerJudge) JudgeBMRDecision(ctx context.Context, req game.BMRD
 
 // JudgeSnVDecision handles creative/subjective Sects & Violets rulings (Artist yes/no, Savant 2 statements, Madness).
 func (j *AIStorytellerJudge) JudgeSnVDecision(ctx context.Context, req game.SnVDecisionRequest) (*game.SnVDecisionResult, error) {
-	reqJSON, _ := json.Marshal(req)
+	// Artist answers are objective. Only the game engine applies false-information rules.
+	promptReq := req
+	if promptReq.Kind == "artist_question" {
+		promptReq.VortoxActive = false
+		promptReq.IsMalfunction = false
+	}
+	reqJSON, err := json.Marshal(promptReq)
+	if err != nil {
+		return nil, fmt.Errorf("marshal SnV decision request: %w", err)
+	}
 	var taskDesc string
 	switch req.Kind {
 	case "artist_question":

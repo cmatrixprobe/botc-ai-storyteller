@@ -111,7 +111,8 @@ func nextNightWake(state *State, cmd types.CommandEnvelope, judge game.Storytell
 }
 
 func exorcistWakeGate(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge, action NightAction) ([]types.Event, bool) {
-	if state.Phase != PhaseNight || state.DemonID != action.UserID || !game.IsDemonRole(action.RoleID) {
+	// A human Storyteller may change pre-kill rulings after actions are collected.
+	if state.Phase != PhaseNight || hasHumanDM(state) || !game.IsDemonRole(action.RoleID) {
 		return nil, false
 	}
 	exorcist, ok := findFirstCompletedActionForRole(state, "exorcist")
@@ -134,6 +135,8 @@ func exorcistWakeGate(state State, cmd types.CommandEnvelope, judge game.Storyte
 			events = append(events, newEvent(cmd, "night.pre_kill_choices", map[string]string{"choices": string(raw)}))
 		}
 	}
-	blocked := working.BMR != nil && working.BMR.ExorcisedDemonTonight && working.DemonID == action.UserID
+	// The queued Demon can have changed character or seat during the pre-kill preview.
+	blocked := working.DemonID == action.UserID && working.Players[action.UserID].TrueRole == action.RoleID &&
+		working.BMR != nil && working.BMR.ExorcisedDemonTonight
 	return events, blocked
 }

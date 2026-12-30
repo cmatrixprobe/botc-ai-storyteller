@@ -23,14 +23,15 @@ import (
 )
 
 var (
-	ErrPhaseEnded       = errors.New("game already ended")
-	ErrInvalidPhase     = errors.New("invalid phase for this action")
-	ErrPlayerNotFound   = errors.New("player not found")
-	ErrInvalidTarget    = errors.New("invalid target")
-	ErrAlreadyNominated = errors.New("already nominated today")
-	ErrAlreadyVoted     = errors.New("already voted")
-	ErrNoGhostVote      = errors.New("no ghost vote remaining")
-	ErrNominationActive = errors.New("nomination already in progress")
+	ErrPhaseEnded               = errors.New("game already ended")
+	ErrInvalidPhase             = errors.New("invalid phase for this action")
+	ErrPlayerNotFound           = errors.New("player not found")
+	ErrInvalidTarget            = errors.New("invalid target")
+	ErrAlreadyNominated         = errors.New("already nominated today")
+	ErrAlreadyVoted             = errors.New("already voted")
+	ErrNoGhostVote              = errors.New("no ghost vote remaining")
+	ErrNominationActive         = errors.New("nomination already in progress")
+	ErrExecutionAlreadyOccurred = errors.New("an execution already occurred today")
 )
 
 func HandleCommand(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
@@ -116,7 +117,7 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 	case "klutz_choose":
 		return handleKlutzChoose(state, cmd)
 	case "break_madness":
-		return handleBreakMadness(state, cmd)
+		return handleBreakMadness(state, cmd, judge)
 	case "cerenovus_challenge":
 		return handleCerenovusChallenge(state, cmd)
 	case "dismiss_madness_challenge":
@@ -755,7 +756,12 @@ func handlePublicChatWithJudge(state State, cmd types.CommandEnvelope, judge gam
 
 	events := []types.Event{newEvent(cmd, "public.chat", payload)}
 	// Mezepheles secret-word listener: silently arms evil conversion when first good player says the secret word
-	events = append(events, checkMezephelesPublicChat(state, cmd, payload["message"])...)
+	if mezEvents := checkMezephelesPublicChat(state, cmd, payload["message"]); len(mezEvents) > 0 {
+		events = append(events, mezEvents...)
+		// A madness execution in the same command may immediately settle the night.
+		state = state.Copy()
+		applyEventsToState(&state, mezEvents)
+	}
 	// SnV Cerenovus / Mutant madness listener: only invokes LLM for the active mad target / sober alive Mutant!
 	events = append(events, checkSnVMadnessPublicChat(state, cmd, payload["message"], judge)...)
 	return events, acceptedResult(cmd.CommandID), nil
@@ -802,6 +808,9 @@ func handleWhisper(state State, cmd types.CommandEnvelope) ([]types.Event, *type
 func handleNominationWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
 	if state.Phase != PhaseDay && state.Phase != PhaseNomination {
 		return nil, nil, ErrInvalidPhase
+	}
+	if hasExecutionToday(state) {
+		return nil, nil, ErrExecutionAlreadyOccurred
 	}
 	if state.Nomination != nil && !state.Nomination.Resolved {
 		return nil, nil, ErrNominationActive

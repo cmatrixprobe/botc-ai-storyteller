@@ -276,6 +276,9 @@ func TestCrossEditionComplexCouplings(t *testing.T) {
 		t.Fatalf("ordinary player chat must NOT invoke madness_check LLM, calls=%d err=%v", mj.calls, err)
 	}
 
+	// Each violation is evaluated on its own daytime board: the first execution ends its day.
+	mutantDay := stMad.Copy()
+
 	// Cerenovus target breaking madness -> executed immediately & CerenovusTargetID cleared!
 	evsC, _, err := HandleCommandWithJudge(stMad, types.CommandEnvelope{
 		CommandID: "c-cere", RoomID: stMad.RoomID, Type: "public_chat", ActorUserID: "vic", Payload: []byte(`{"message":"我被洗脑师洗脑了，我真身份不是厨师！"}`),
@@ -295,17 +298,17 @@ func TestCrossEditionComplexCouplings(t *testing.T) {
 	}
 
 	// Mutant claiming Outsider -> checked with expected="outsider" & executed!
-	evsM, _, err := HandleCommandWithJudge(stMad, types.CommandEnvelope{
+	evsM, _, err := HandleCommandWithJudge(mutantDay, types.CommandEnvelope{
 		CommandID: "c-mut", RoomID: stMad.RoomID, Type: "public_chat", ActorUserID: "mut", Payload: []byte(`{"message":"我就是外来者畸形秀演员！"}`),
 	}, mj)
 	if err != nil {
 		t.Fatalf("mutant public_chat failed: %v", err)
 	}
-	applyEventsToState(&stMad, evsM)
+	applyEventsToState(&mutantDay, evsM)
 	if mj.calls != 2 || mj.lastExpected != "outsider" {
 		t.Fatalf("expected 2nd madness_check with expected=outsider, got calls=%d expected=%q", mj.calls, mj.lastExpected)
 	}
-	if stMad.Players["mut"].Alive {
+	if mutantDay.Players["mut"].Alive {
 		t.Fatal("expected Mutant breaking outsider madness to be executed!")
 	}
 

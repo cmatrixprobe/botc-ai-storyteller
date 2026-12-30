@@ -252,6 +252,7 @@ type ExpState struct {
 	WidowNoticeSent       bool            `json:"widow_notice_sent,omitempty"`
 	MezephelesWord              string          `json:"mezepheles_word,omitempty"`
 	MezephelesPendingID         string          `json:"mezepheles_pending_id,omitempty"`
+	MezephelesRegistered        bool            `json:"mezepheles_registered,omitempty"` // private acknowledgement until this night resolves
 	MezephelesConvertedID       string          `json:"mezepheles_converted_id,omitempty"`
 	MezephelesWordSent          bool            `json:"mezepheles_word_sent,omitempty"`
 	MezephelesConvertedNotified bool            `json:"mezepheles_converted_notified,omitempty"`

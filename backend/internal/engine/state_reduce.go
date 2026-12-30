@@ -753,6 +753,9 @@ func (s *State) reduceReminderAdded(event EventPayload) {
 }
 
 func (s *State) reduceNightInfo(event EventPayload) {
+	if event.Payload["info_type"] == "mezepheles_registration_expired" {
+		return // UI-only update; do not overwrite the last private skill result.
+	}
 	uid, ok := event.Payload["user_id"]
 	if !ok {
 		return

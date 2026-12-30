@@ -277,7 +277,7 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		if hasViewer && viewerPlayer.TrueRole == "mezepheles" && state.Exp != nil {
 			mezWordForViewer = state.Exp.MezephelesWord
 			mezConvertedForViewer = state.Exp.MezephelesConvertedID != ""
-			mezUsedForViewer = mezConvertedForViewer || state.Exp.MezephelesPendingID != ""
+			mezUsedForViewer = mezConvertedForViewer || state.Exp.MezephelesRegistered || state.Exp.MezephelesPendingID != ""
 		}
 
 		for id, p := range cp.Players {

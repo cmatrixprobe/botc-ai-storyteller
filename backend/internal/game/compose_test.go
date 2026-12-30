@@ -2,6 +2,7 @@ package game
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
@@ -80,11 +81,13 @@ func TestSmartRandomComposerValidAcrossAllEditionsAndCounts(t *testing.T) {
 				if hasVig {
 					baseO--
 				}
-				validO := false
+				bases := []int{clampO(baseO)}
 				if hasGF {
-					validO = counts[RoleOutsider] == clampO(baseO-1) || counts[RoleOutsider] == clampO(baseO+1)
-				} else {
-					validO = counts[RoleOutsider] == clampO(baseO)
+					bases = []int{clampO(baseO - 1), clampO(baseO + 1)}
+				}
+				validO := slices.Contains(bases, counts[RoleOutsider])
+				if seen["balloonist"] {
+					validO = validO || slices.Contains(bases, counts[RoleOutsider]-1)
 				}
 				if !validO {
 					t.Fatalf("edition=%s n=%d invalid outsider count=%d for roles=%v", ed, n, counts[RoleOutsider], res.Roles)
@@ -148,4 +151,50 @@ func TestSmartRandomComposerBalancedVarietyNoModeCollapse(t *testing.T) {
 	if backToBackMinion > 30 {
 		t.Fatalf("expected recency weighting to reduce back-to-back minion repeats, got %d/%d", backToBackMinion, runs)
 	}
+}
+
+func TestSmartRandomComposerBalloonistSetup(t *testing.T) {
+	for _, edition := range SupportedEditions() {
+		if !slices.ContainsFunc(GetRolesByEdition(edition), func(r Role) bool { return r.ID == "balloonist" }) {
+			continue
+		}
+		minDelta, maxDelta := GetEditionSpec(edition).OutsiderDeltaRange("balloonist")
+		if minDelta != 0 || maxDelta != 1 {
+			t.Fatalf("%s: Balloonist setup range is [%d,%d], want [0,1]", edition, minDelta, maxDelta)
+		}
+	}
+
+	// At 7 players the board has zero base Outsiders. Exclude other setup modifiers
+	// so that any +1 in the sampled boards must be from Balloonist.
+	composer := NewSmartRandomComposer()
+	seen := [2]bool{}
+	for i := 0; i < 512; i++ {
+		res, err := composer.ComposeRoles(context.Background(), ComposeRequest{PlayerCount: 7, Edition: string(EditionCatfishing)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(res.Roles, "balloonist") || slices.ContainsFunc(res.Roles, func(id string) bool {
+			return id == "fanggu" || id == "vigormortis" || id == "godfather"
+		}) {
+			continue
+		}
+		roles, err := resolveCustomRoles(res.Roles, 7)
+		if err != nil {
+			t.Fatalf("composer returned an invalid setup: %v", err)
+		}
+		outsiders := 0
+		for _, role := range roles {
+			if role.Type == RoleOutsider {
+				outsiders++
+			}
+		}
+		if outsiders > 1 {
+			t.Fatalf("Balloonist added %d Outsiders: %v", outsiders, res.Roles)
+		}
+		seen[outsiders] = true
+		if seen[0] && seen[1] {
+			return
+		}
+	}
+	t.Fatalf("did not see both Balloonist setup branches: %v", seen)
 }

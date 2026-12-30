@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/llm"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 )
 
-func newMockOpenAIRouter(t *testing.T, replyContent string) (*llm.Router, func()) {
+func newMockOpenAIRouter(t *testing.T, replyContent string, inspect ...func(*http.Request)) (*llm.Router, func()) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -21,6 +22,9 @@ func newMockOpenAIRouter(t *testing.T, replyContent string) (*llm.Router, func()
 		}
 		if r.Header.Get("Authorization") != "Bearer test-key" {
 			t.Errorf("unexpected auth header: %s", r.Header.Get("Authorization"))
+		}
+		for _, check := range inspect {
+			check(r)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -176,5 +180,42 @@ func TestSavantRejectsUnverifiedOrWrongTruthRatio(t *testing.T) {
 				t.Fatalf("isValid=%t, got %v", tt.isValid, err)
 			}
 		})
+	}
+}
+
+func TestArtistPromptContainsObjectiveFactsOnly(t *testing.T) {
+	const question = "1号还活着吗？"
+	router, cleanup := newMockOpenAIRouter(t, `{"bool_result":true}`, func(r *http.Request) {
+		var request struct {
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) == 0 {
+			t.Errorf("missing model messages: %v", err)
+			return
+		}
+		prompt := request.Messages[len(request.Messages)-1].Content
+		_, raw, ok := strings.Cut(prompt, "完整魔典数据（JSON）：\n")
+		if !ok {
+			t.Errorf("missing board JSON in prompt: %s", prompt)
+			return
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			t.Errorf("invalid board payload: %v", err)
+			return
+		}
+		if payload["vortox_active"] != nil || payload["is_malfunction"] != nil {
+			t.Errorf("Artist model saw answer reversal flags: %s", raw)
+		}
+		if string(payload["question"]) != `"`+question+`"` || payload["board"] == nil {
+			t.Errorf("Artist lost the question or board: %s", raw)
+		}
+	})
+	defer cleanup()
+	result, err := NewAIStorytellerJudge(router).JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
+		Kind: "artist_question", Question: question, VortoxActive: true, IsMalfunction: true,
+	})
+	if err != nil || result == nil || result.ArtistTruth == nil || !*result.ArtistTruth {
+		t.Fatalf("expected unchanged objective true answer: %+v, %v", result, err)
 	}
 }

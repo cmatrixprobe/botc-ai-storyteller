@@ -242,30 +242,7 @@ func resolveNightExpPost(state State, cmd types.CommandEnvelope, preNightAlive m
 	ex := ensureExpState(&state).Copy()
 	var events []types.Event
 
-	// 3. Mezepheles: convert first good player who spoke the secret word in daytime public chat
-	if ex.MezephelesPendingID != "" && ex.MezephelesConvertedID == "" {
-		mezAlive := false
-		for uid, p := range state.Players {
-			if p.TrueRole == "mezepheles" && p.Alive && !isExpPlayerMalfunctioning(state, uid) {
-				mezAlive = true
-				break
-			}
-		}
-		if mezAlive {
-			if target, exists := state.Players[ex.MezephelesPendingID]; exists && target.Team == "good" {
-				ex.MezephelesConvertedID = ex.MezephelesPendingID
-				ex.MezephelesPendingID = ""
-				// Immediately update local state snapshot so Farmer below will NEVER pick this newly evil player! (E04)
-				target.Team = "evil"
-				state.Players[ex.MezephelesConvertedID] = target
-				events = append(events, newEvent(cmd, "player.alignment.changed", map[string]string{
-					"user_id": ex.MezephelesConvertedID,
-					"team":    "evil",
-					"reason":  "mezepheles_word",
-				}))
-			}
-		}
-	}
+	events = append(events, resolveMezephelesRegistration(state, cmd, ex)...)
 
 	// 4. Farmer: if a sober Farmer died tonight, convert 1 living Good non-Farmer player into a Farmer
 	if state.Phase != PhaseFirstNight && preNightAlive != nil {
@@ -532,75 +509,6 @@ func applyExpDuskTracking(state State, cmd types.CommandEnvelope) []types.Event 
 	ex.CannibalLastExecRole = execP.TrueRole
 	ex.CannibalPoisoned = execP.Team == "evil"
 	return []types.Event{emitExpPatchEvent(cmd, ex)}
-}
-
-// checkMezephelesPublicChat privately records the first living Good player who says Mezepheles' secret word in public chat.
-func checkMezephelesPublicChat(state State, cmd types.CommandEnvelope, message string) []types.Event {
-	if state.Exp == nil || state.Exp.MezephelesWord == "" || state.Exp.MezephelesConvertedID != "" || state.Exp.MezephelesPendingID != "" {
-		return nil
-	}
-	p, ok := state.Players[cmd.ActorUserID]
-	if !ok || p.IsDM || !p.Alive || p.Team != "good" {
-		return nil
-	}
-	if !strings.Contains(message, state.Exp.MezephelesWord) {
-		return nil
-	}
-	ex := state.Exp.Copy()
-	ex.MezephelesPendingID = cmd.ActorUserID
-	events := []types.Event{emitExpPatchEvent(cmd, ex)}
-	for uid, actor := range state.Players {
-		if !actor.IsDM && actor.TrueRole == "mezepheles" {
-			events = append(events, newEvent(cmd, "night.info", map[string]string{
-				"user_id": uid, "role_id": "mezepheles", "info_type": "mezepheles_confirm",
-				"message": "已登记密语触发。",
-			}))
-		}
-	}
-	return events
-}
-
-// handleMezephelesConfirm lets Mezepheles confirm during an in-person / voice game which living player
-// verbally spoke the secret word, arming night-time conversion cleanly without needing ASR.
-func handleMezephelesConfirm(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
-	if !isDaytimePhase(state.Phase) {
-		return nil, nil, fmt.Errorf("灵言师只能在白天确认密语触发")
-	}
-	actor, ok := state.Players[cmd.ActorUserID]
-	if !ok || !actor.Alive || actor.IsDM || actor.TrueRole != "mezepheles" {
-		return nil, nil, fmt.Errorf("只有存活的灵言师可以使用此功能")
-	}
-	if state.Exp == nil || state.Exp.MezephelesWord == "" {
-		return nil, nil, fmt.Errorf("当前局未配置灵言密语")
-	}
-	if state.Exp.MezephelesConvertedID != "" || state.Exp.MezephelesPendingID != "" {
-		return nil, nil, fmt.Errorf("灵言密语转化已经登记或生效")
-	}
-
-	var payload map[string]string
-	_ = json.Unmarshal(cmd.Payload, &payload)
-	targetID := strings.TrimSpace(payload["target"])
-	if targetID == "" || targetID == cmd.ActorUserID {
-		return nil, nil, fmt.Errorf("请选择另一名说出密语的存活玩家")
-	}
-	target, exists := state.Players[targetID]
-	if !exists || target.IsDM || !target.Alive {
-		return nil, nil, fmt.Errorf("目标玩家必须存活")
-	}
-
-	var events []types.Event
-	if !isExpPlayerMalfunctioning(state, cmd.ActorUserID) && target.Team == "good" {
-		ex := state.Exp.Copy()
-		ex.MezephelesPendingID = targetID
-		events = append(events, emitExpPatchEvent(cmd, ex))
-	}
-	events = append(events, newEvent(cmd, "night.info", map[string]string{
-		"user_id":   cmd.ActorUserID,
-		"role_id":   "mezepheles",
-		"info_type": "mezepheles_confirm",
-		"message":   fmt.Sprintf("已登记 %d号玩家 说出密语【%s】（若对方为善良玩家且能力生效，将于今晚转为邪恶阵营）。", target.SeatNumber, state.Exp.MezephelesWord),
-	}))
-	return events, acceptedResult(cmd.CommandID), nil
 }
 
 // handleAmnesiacGuess allows the Amnesiac to privately guess their hidden ability once per day.

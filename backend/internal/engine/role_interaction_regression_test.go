@@ -120,10 +120,8 @@ func TestDualMadnessExecutionReplaysIntoGodfatherDayDeath(t *testing.T) {
 	if s.Players["m"].Alive || !s.ExecutionOccurredToday || !s.DaytimeOutsiderDeath || s.SnV.CerenovusChallengePending {
 		t.Fatal("madness execution state not persisted")
 	}
-	dusk, _ := resolveBMRExecutionAndDusk(s, regCmd(s.RoomID, "c", "advance_phase", nil), nil)
-	applyEventsToState(&s, dusk)
-	if !s.BMR.OutsiderExecutedToday {
-		t.Fatal("Godfather did not track madness execution")
+	if s.Phase != PhaseNight || s.BMR == nil || !s.BMR.OutsiderExecutedToday {
+		t.Fatal("Godfather did not track madness execution on immediate dusk")
 	}
 }
 

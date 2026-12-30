@@ -1421,7 +1421,7 @@ func pickRandomRoleByEditionAndTeam(edition string, team game.Team, exclude stri
 // living sober Mutant via SnVStorytellerJudge("madness_check"). Only runs for those exact players
 // (zero LLM calls for ordinary players) and executes the player if they blatantly broke madness.
 func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message string, judge game.StorytellerJudge) []types.Event {
-	if !isDaytimePhase(state.Phase) || judge == nil {
+	if !isDaytimePhase(state.Phase) || hasExecutionToday(state) || judge == nil {
 		return nil
 	}
 	snvJudge, ok := judge.(game.SnVStorytellerJudge)
@@ -1454,18 +1454,7 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 		return nil
 	}
 
-	events := []types.Event{
-		madnessExecutionEvent(cmd),
-		newEvent(cmd, "player.died", map[string]string{
-			"user_id": cmd.ActorUserID,
-			"cause":   "madness",
-		}),
-		newEvent(cmd, "public.chat", map[string]string{
-			"sender_name": "说书人",
-			"sender_seat": "0",
-			"message":     fmt.Sprintf("⚡ %d号玩家因打破疯狂规则被说书人当场处决！", actor.SeatNumber),
-		}),
-	}
+	var events []types.Event
 	if reasoning != "" {
 		events = append(events, newEvent(cmd, "ai.decision", map[string]string{
 			"night":        fmt.Sprintf("%d", state.NightCount),
@@ -1473,35 +1462,23 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 			"player_name":  actor.Name,
 			"role":         "madness_check",
 			"true_result":  expectedRole,
-			"given_result": fmt.Sprintf("打破疯狂处决（%s）", reasoning),
+			"given_result": fmt.Sprintf("打破疯狂，触发处决（%s）", reasoning),
 			"timestamp":    fmt.Sprintf("%d", time.Now().UnixMilli()),
 		}))
 	}
 
-	stateCopy := state.Copy()
-	applyEventsToState(&stateCopy, events)
-	if isCerenovus && stateCopy.SnV != nil {
-		snvCopy := stateCopy.SnV.Copy()
-		snvCopy.CerenovusTargetID = ""
-		snvCopy.CerenovusMadRole = ""
-		snvCopy.CerenovusChallengePending = false
-		patchEv := emitSnVPatchEvent(cmd, snvCopy)
-		events = append(events, patchEv)
-		applyEventsToState(&stateCopy, []types.Event{patchEv})
-	}
-	hookEvs := applyCrossEditionDeathHooksDusk(stateCopy, cmd)
-	events = append(events, hookEvs...)
-	applyEventsToState(&stateCopy, hookEvs)
-	events = append(events, checkWinCondition(stateCopy, cmd)...)
-	return events
+	return append(events, resolveMadnessExecution(state, cmd, judge)...)
 }
 
 // handleBreakMadness lets a player who intentionally broke Cerenovus or Mutant madness during
 // an in-person / voice game voluntarily request Storyteller madness execution (preserving advanced
 // self-confirmation plays without requiring full-time ASR).
-func handleBreakMadness(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+func handleBreakMadness(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
 	if !isDaytimePhase(state.Phase) {
 		return nil, nil, fmt.Errorf("只能在白天触发打破疯狂处决")
+	}
+	if hasExecutionToday(state) {
+		return nil, nil, ErrExecutionAlreadyOccurred
 	}
 	actor, ok := state.Players[cmd.ActorUserID]
 	if !ok || !actor.Alive || actor.IsDM {
@@ -1527,34 +1504,7 @@ func handleBreakMadness(state State, cmd types.CommandEnvelope) ([]types.Event, 
 		}, acceptedResult(cmd.CommandID), nil
 	}
 
-	events := []types.Event{
-		madnessExecutionEvent(cmd),
-		newEvent(cmd, "player.died", map[string]string{
-			"user_id": cmd.ActorUserID,
-			"cause":   "madness",
-		}),
-		newEvent(cmd, "public.chat", map[string]string{
-			"sender_name": "说书人",
-			"sender_seat": "0",
-			"message":     fmt.Sprintf("⚡ %d号玩家打破了疯狂规则，被说书人当场处决！", actor.SeatNumber),
-		}),
-	}
-	stateCopy := state.Copy()
-	applyEventsToState(&stateCopy, events)
-	if isCerenovusTarget && stateCopy.SnV != nil {
-		snvCopy := stateCopy.SnV.Copy()
-		snvCopy.CerenovusTargetID = ""
-		snvCopy.CerenovusMadRole = ""
-		snvCopy.CerenovusChallengePending = false
-		patchEv := emitSnVPatchEvent(cmd, snvCopy)
-		events = append(events, patchEv)
-		applyEventsToState(&stateCopy, []types.Event{patchEv})
-	}
-	hookEvs := applyCrossEditionDeathHooksDusk(stateCopy, cmd)
-	events = append(events, hookEvs...)
-	applyEventsToState(&stateCopy, hookEvs)
-	events = append(events, checkWinCondition(stateCopy, cmd)...)
-	return events, acceptedResult(cmd.CommandID), nil
+	return resolveMadnessExecution(state, cmd, judge), acceptedResult(cmd.CommandID), nil
 }
 
 // handleCerenovusChallenge lets Cerenovus anonymously nudge their chosen madness target during

@@ -206,6 +206,11 @@ func (sc *SmartRandomComposer) ComposeRoles(_ context.Context, req ComposeReques
 	}
 	selected = append(selected, townsfolk...)
 
+	// Balloonist is itself an info role, so the swap preserves the info guardrail.
+	if _, err := maybeAddBalloonistOutsider(selected, availableOutsiders); err != nil {
+		return nil, fmt.Errorf("compose.SmartRandomComposer: balloonist setup: %w", err)
+	}
+
 	ids := make([]string, len(selected))
 	for i, r := range selected {
 		ids[i] = r.ID
