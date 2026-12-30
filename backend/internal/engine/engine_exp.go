@@ -417,6 +417,14 @@ func distributeNightInfoExp(state State, cmd types.CommandEnvelope) []types.Even
 					"info_type": "mezepheles_converted",
 					"message":   fmt.Sprintf("你在白天说出了灵言师的密语【%s】，现已转为邪恶阵营！请协助恶魔获胜。", ex.MezephelesWord),
 				}))
+				for uid, mez := range state.Players {
+					if mez.TrueRole == "mezepheles" && !mez.IsDM {
+						events = append(events, newEvent(cmd, "night.info", map[string]string{
+							"user_id": uid, "role_id": "mezepheles", "info_type": "mezepheles_completed",
+							"message": "灵言密语已生效。",
+						}))
+					}
+				}
 				ex.MezephelesConvertedNotified = true
 				stateDirty = true
 			}
@@ -526,7 +534,7 @@ func applyExpDuskTracking(state State, cmd types.CommandEnvelope) []types.Event 
 	return []types.Event{emitExpPatchEvent(cmd, ex)}
 }
 
-// checkMezephelesPublicChat silently records the first living Good player who says Mezepheles' secret word in public chat.
+// checkMezephelesPublicChat privately records the first living Good player who says Mezepheles' secret word in public chat.
 func checkMezephelesPublicChat(state State, cmd types.CommandEnvelope, message string) []types.Event {
 	if state.Exp == nil || state.Exp.MezephelesWord == "" || state.Exp.MezephelesConvertedID != "" || state.Exp.MezephelesPendingID != "" {
 		return nil
@@ -540,7 +548,16 @@ func checkMezephelesPublicChat(state State, cmd types.CommandEnvelope, message s
 	}
 	ex := state.Exp.Copy()
 	ex.MezephelesPendingID = cmd.ActorUserID
-	return []types.Event{emitExpPatchEvent(cmd, ex)}
+	events := []types.Event{emitExpPatchEvent(cmd, ex)}
+	for uid, actor := range state.Players {
+		if !actor.IsDM && actor.TrueRole == "mezepheles" {
+			events = append(events, newEvent(cmd, "night.info", map[string]string{
+				"user_id": uid, "role_id": "mezepheles", "info_type": "mezepheles_confirm",
+				"message": "已登记密语触发。",
+			}))
+		}
+	}
+	return events
 }
 
 // handleMezephelesConfirm lets Mezepheles confirm during an in-person / voice game which living player

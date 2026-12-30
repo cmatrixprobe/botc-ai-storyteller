@@ -11,6 +11,7 @@ package engine
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
@@ -73,6 +74,7 @@ func buildPhaseDayPayload(state State, events []types.Event) map[string]string {
 	seatNumbers := collectNightDeathSeatNumbers(state, events)
 	payload := map[string]string{
 		"night_deaths": "[]",
+		"day_count":    strconv.Itoa(state.DayCount + 1),
 	}
 
 	encoded, err := json.Marshal(seatNumbers)

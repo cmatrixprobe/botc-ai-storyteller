@@ -2,10 +2,10 @@
 //
 // 完整实现：
 //
-//   镇民(13)：祖母、水手、侍女、驱魔人、旅店老板、赌徒、造谣者、侍臣、教授、吟游诗人、茶艺师、和平主义者、弄臣
-//   外来者(4)：莽夫、疯子、修补匠、月之子
-//   爪牙(4)：教父、魔鬼代言人、刺客、主谋
-//   恶魔(4)：僵怖、普卡、沙巴洛斯、珀
+//	镇民(13)：祖母、水手、侍女、驱魔人、旅店老板、赌徒、造谣者、侍臣、教授、吟游诗人、茶艺师、和平主义者、弄臣
+//	外来者(4)：莽夫、疯子、修补匠、月之子
+//	爪牙(4)：教父、魔鬼代言人、刺客、主谋
+//	恶魔(4)：僵怖、普卡、沙巴洛斯、珀
 package engine
 
 import (
@@ -180,8 +180,9 @@ func handleMoonchildChoose(state State, cmd types.CommandEnvelope) ([]types.Even
 func resolveBMRExecutionAndDusk(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, bool) {
 	events := []types.Event{}
 	bmr := ensureBMRState(&state).Copy()
-	bmr.DiedToday = false
-	bmr.OutsiderExecutedToday = false
+	bmr.DiedToday = state.DaytimeDeath || state.ExecutedToday != ""
+	// Includes curse and madness deaths, not just nominations resolved at dusk.
+	bmr.OutsiderExecutedToday = state.DaytimeOutsiderDeath || (state.ExecutedToday != "" && isOutsiderOnBoard(state, state.ExecutedToday))
 
 	// Is today the actual Mastermind extra day dusk (i.e. DayCount >= MastermindExtraDay)?
 	isMastermindExtraDayDusk := bmr.MastermindDayActive && (bmr.MastermindExtraDay == 0 || state.DayCount >= bmr.MastermindExtraDay)
@@ -455,6 +456,7 @@ func buildBMRNightOrder(state State, firstNight bool) []NightAction {
 
 type bmrNightRunCtx struct {
 	goonUsedTonight bool
+	preChoices      map[string]string
 }
 
 func bmrCheckGoon(state *State, bmr *BMRState, ctx *bmrNightRunCtx, cmd types.CommandEnvelope, events *[]types.Event, actorID string, targets []string) bool {
@@ -569,7 +571,7 @@ func resolveNightBMRPre(state State, cmd types.CommandEnvelope, judge game.Story
 
 	actionByTrueRole := make(map[string]NightAction)
 	for _, a := range state.NightActions {
-		if !a.Completed {
+		if !a.Completed || a.Result == NightActionDidNotWake {
 			continue
 		}
 		bmr.WokeTonight[a.UserID] = true
@@ -587,7 +589,7 @@ func resolveNightBMRPre(state State, cmd types.CommandEnvelope, judge game.Story
 			if exists && target.Alive {
 				drunkVictim := act.UserID
 				if target.Team == "good" {
-					drunkVictim = askBMRTargetChoice(state, judge, "sailor_drunk", act.UserID, []string{act.UserID, targetID})
+					drunkVictim = ctx.choosePreTarget(state, judge, "sailor_drunk", act.UserID, []string{act.UserID, targetID})
 				}
 				bmr.DrunkTurns[drunkVictim] = 1
 				slog.Info("bmr.night: sailor drank", "sailor", act.UserID, "target", targetID, "drunk", drunkVictim)
@@ -627,7 +629,7 @@ func resolveNightBMRPre(state State, cmd types.CommandEnvelope, judge game.Story
 					}
 				}
 				if len(valid) > 0 {
-					drunkVictim := askBMRTargetChoice(state, judge, "innkeeper_drunk", act.UserID, valid)
+					drunkVictim := ctx.choosePreTarget(state, judge, "innkeeper_drunk", act.UserID, valid)
 					bmr.DrunkTurns[drunkVictim] = 1
 					slog.Info("bmr.night: innkeeper protected & drunked", "targets", valid, "drunk", drunkVictim)
 				}
@@ -802,7 +804,7 @@ func resolveNightBMRPost(state State, cmd types.CommandEnvelope, judge game.Stor
 		}
 	}
 
-	// 10. Godfather (nights 2+, only if Outsider executed today): kill 1 target
+	// 10. Godfather (nights 2+, only if an Outsider died today): kill 1 target
 	if !isFirstNight && bmr.OutsiderExecutedToday {
 		if act, ok := findFirstCompletedActionForRole(state, "godfather"); ok && len(act.TargetIDs) > 0 {
 			state.BMR = bmr
@@ -886,17 +888,7 @@ func resolveNightBMRPost(state State, cmd types.CommandEnvelope, judge game.Stor
 }
 
 func resolveNightBMR(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) []types.Event {
-	ctx := &bmrNightRunCtx{}
-	working := state.Copy()
-	var all []types.Event
-
-	preEvs := resolveNightBMRPre(working, cmd, judge, ctx)
-	all = append(all, preEvs...)
-	applyEventsToState(&working, preEvs)
-
-	exEvs := resolveNightBMRExorcist(working, cmd, ctx)
-	all = append(all, exEvs...)
-	applyEventsToState(&working, exEvs)
+	working, all, ctx := prepareBMRBeforeDemon(state, cmd, judge)
 
 	demEvs := resolveNightBMRDemon(working, cmd, judge, ctx)
 	all = append(all, demEvs...)

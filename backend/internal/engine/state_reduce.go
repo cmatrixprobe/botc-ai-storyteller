@@ -174,6 +174,11 @@ func (s *State) Reduce(event EventPayload) {
 		}
 	case "night.action.queued":
 		s.reduceNightActionQueued(event)
+	case "night.pre_kill_choices":
+		var choices map[string]string
+		if err := json.Unmarshal([]byte(event.Payload["choices"]), &choices); err == nil {
+			s.NightPreKillChoices = choices
+		}
 	case "night.action.completed":
 		s.reduceNightActionCompleted(event)
 	case "night.action.prompt":
@@ -349,6 +354,7 @@ func (s *State) reducePhaseNight() {
 	s.NightCount++
 	s.SubPhase = SubPhaseNone
 	s.PhaseStartedAt = time.Now().UnixMilli()
+	s.NightPreKillChoices = nil
 	s.NightActions = []NightAction{}
 	s.CurrentAction = 0
 	s.PendingDeaths = []PendingDeath{}
@@ -394,6 +400,9 @@ func (s State) EffectiveDiscussionDurationSec() int {
 
 func (s *State) reducePhaseDay() {
 	s.Phase = PhaseDay
+	s.NightPreKillChoices = nil
+	s.DaytimeDeath = false
+	s.DaytimeOutsiderDeath = false
 	s.DayCount++
 	s.SubPhase = SubPhaseDiscussion
 	s.PendingRuling = nil
@@ -598,6 +607,10 @@ func (s *State) reduceExecutionResolved(event EventPayload) {
 
 func (s *State) reducePlayerDied(userID string) {
 	if p, ok := s.Players[userID]; ok {
+		if p.Alive && !p.IsDM && isDaytimePhase(s.Phase) {
+			s.DaytimeDeath = true
+			s.DaytimeOutsiderDeath = s.DaytimeOutsiderDeath || isOutsiderOnBoard(*s, userID)
+		}
 		p.Alive = false
 		s.Players[userID] = p
 	}
@@ -885,6 +898,9 @@ func (s *State) reduceRoomReset() {
 	s.SubPhase = SubPhaseNone
 	s.DayCount = 0
 	s.NightCount = 0
+	s.NightPreKillChoices = nil
+	s.DaytimeDeath = false
+	s.DaytimeOutsiderDeath = false
 	s.Nomination = nil
 	s.NominationQueue = []Nomination{}
 	s.OnTheBlock = nil

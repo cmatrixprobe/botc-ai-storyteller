@@ -625,7 +625,7 @@ func selectRolesRandomly(dist *PlayerDistribution, playerCount int) ([]Role, boo
 }
 
 // selectRolesRandomlyForEdition picks roles randomly for any registered edition,
-// honoring Baron (+2 outsiders) and Godfather (-1 or +1 outsider).
+// honoring outsider modifiers, including Balloonist (0 or +1 outsider).
 func selectRolesRandomlyForEdition(edition Edition, dist *PlayerDistribution, playerCount int) ([]Role, bool, error) {
 	availableDemons := GetRolesByEditionAndType(edition, RoleDemon)
 	availableMinions := GetRolesByEditionAndType(edition, RoleMinion)
@@ -698,7 +698,11 @@ func selectRolesRandomlyForEdition(edition Edition, dist *PlayerDistribution, pl
 	}
 	selected = append(selected, townsfolk...)
 
-	return selected, modified, nil
+	added, err := maybeAddBalloonistOutsider(selected, availableOutsiders)
+	if err != nil {
+		return nil, false, fmt.Errorf("balloonist setup: %w", err)
+	}
+	return selected, modified || added, nil
 }
 
 // assignSpyApparentRole picks a random not-in-play good role for spy.

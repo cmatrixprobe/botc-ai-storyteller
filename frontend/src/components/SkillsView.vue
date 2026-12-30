@@ -38,7 +38,7 @@
         <p class="skills-view__hint" v-if="cerenovusMadRole">
           <strong>洗脑师疯狂要求</strong>：今日请宣称自己是【{{ roleLabelCN(cerenovusMadRole) }}】（面杀局默认信任自觉遵守，局后复盘核对）。
         </p>
-        <p class="skills-view__hint" v-else>
+        <p class="skills-view__hint" v-if="myRoleId === 'mutant'">
           <strong>畸形秀演员疯狂规则</strong>：请勿宣称自己是外来者（面杀局默认信任自觉遵守，局后复盘核对）。
         </p>
         <button
@@ -54,7 +54,8 @@
       <div class="skills-view__special-card is-mez" v-if="canMezepheles">
         <p class="skills-view__hint">
           <strong>灵言师密语【{{ mezephelesWord }}】</strong>：
-          <template v-if="mezephelesUsed">已登记密语触发，目标将在当晚转为邪恶阵营。</template>
+          <template v-if="mezephelesConverted">密语已生效，转化已完成。</template>
+          <template v-else-if="mezephelesUsed">已登记密语触发，若能力生效，目标将在当晚转为邪恶阵营。</template>
           <template v-else>若线下/语音中有存活善良玩家口头说出了密语，点选其座位即可在今晚悄悄转邪：</template>
         </p>
         <div class="skills-view__target-grid" v-if="!mezephelesUsed && isDaytime && isMeAlive && targetPlayers.length > 0">
@@ -539,6 +540,9 @@ export default {
     },
     mezephelesUsed() {
       return !!(this.myRole && this.myRole.mezephelesUsed);
+    },
+    mezephelesConverted() {
+      return !!(this.myRole && this.myRole.mezephelesConverted);
     },
     canMezepheles() {
       return this.myRoleId === "mezepheles" && !!this.mezephelesWord;

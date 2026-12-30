@@ -2,14 +2,13 @@
 //
 // 完整实现：
 //
-//   镇民(13)：钟表匠、筑梦师、舞蛇人、数学家、卖花女孩、城镇公告员、神谕者、博学者、女裁缝、哲学家、艺术家、杂耍艺人、贤者
-//   外来者(4)：畸形秀演员、心上人、理发师、呆瓜
-//   爪牙(4)：镜像双子、女巫、洗脑师、麻脸巫婆
-//   恶魔(4)：方古、亡骨魔、诺-达鲺、涡流
+//	镇民(13)：钟表匠、筑梦师、舞蛇人、数学家、卖花女孩、城镇公告员、神谕者、博学者、女裁缝、哲学家、艺术家、杂耍艺人、贤者
+//	外来者(4)：畸形秀演员、心上人、理发师、呆瓜
+//	爪牙(4)：镜像双子、女巫、洗脑师、麻脸巫婆
+//	恶魔(4)：方古、亡骨魔、诺-达鲺、涡流
 package engine
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -1438,30 +1437,25 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 		return nil
 	}
 
-	expectedRole := ""
-	isCerenovus := false
-	if state.SnV != nil && state.SnV.CerenovusTargetID == cmd.ActorUserID && state.SnV.CerenovusMadRole != "" {
-		expectedRole = state.SnV.CerenovusMadRole
-		isCerenovus = true
-	} else if actor.TrueRole == "mutant" && !isPlayerMalfunctioning(state, cmd.ActorUserID) {
-		expectedRole = "outsider"
-	} else {
+	isCerenovus := state.SnV != nil && state.SnV.CerenovusTargetID == cmd.ActorUserID && state.SnV.CerenovusMadRole != ""
+	var expectedRoles []string
+	if isCerenovus {
+		expectedRoles = append(expectedRoles, state.SnV.CerenovusMadRole)
+	}
+	if actor.TrueRole == "mutant" && !isPlayerMalfunctioning(state, cmd.ActorUserID) {
+		expectedRoles = append(expectedRoles, "outsider")
+	}
+	if len(expectedRoles) == 0 {
 		return nil
 	}
-
-	gctx := buildGameContextWithJudge(state, judge)
-	dec, err := snvJudge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
-		Kind:         "madness_check",
-		Board:        game.BuildBoardSnapshot(gctx),
-		ActorUserID:  cmd.ActorUserID,
-		ChatMessage:  msg,
-		ExpectedRole: expectedRole,
-	})
-	if err != nil || dec == nil || !dec.BoolResult {
+	board := game.BuildBoardSnapshot(buildGameContextWithJudge(state, judge))
+	expectedRole, reasoning := findMadnessViolation(snvJudge, board, cmd.ActorUserID, msg, expectedRoles)
+	if expectedRole == "" {
 		return nil
 	}
 
 	events := []types.Event{
+		madnessExecutionEvent(cmd),
 		newEvent(cmd, "player.died", map[string]string{
 			"user_id": cmd.ActorUserID,
 			"cause":   "madness",
@@ -1472,14 +1466,14 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 			"message":     fmt.Sprintf("⚡ %d号玩家因打破疯狂规则被说书人当场处决！", actor.SeatNumber),
 		}),
 	}
-	if dec.Reasoning != "" {
+	if reasoning != "" {
 		events = append(events, newEvent(cmd, "ai.decision", map[string]string{
 			"night":        fmt.Sprintf("%d", state.NightCount),
 			"user_id":      cmd.ActorUserID,
 			"player_name":  actor.Name,
 			"role":         "madness_check",
 			"true_result":  expectedRole,
-			"given_result": fmt.Sprintf("打破疯狂处决（%s）", dec.Reasoning),
+			"given_result": fmt.Sprintf("打破疯狂处决（%s）", reasoning),
 			"timestamp":    fmt.Sprintf("%d", time.Now().UnixMilli()),
 		}))
 	}
@@ -1490,11 +1484,11 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 		snvCopy := stateCopy.SnV.Copy()
 		snvCopy.CerenovusTargetID = ""
 		snvCopy.CerenovusMadRole = ""
+		snvCopy.CerenovusChallengePending = false
 		patchEv := emitSnVPatchEvent(cmd, snvCopy)
 		events = append(events, patchEv)
 		applyEventsToState(&stateCopy, []types.Event{patchEv})
 	}
-	stateCopy.ExecutedToday = cmd.ActorUserID
 	hookEvs := applyCrossEditionDeathHooksDusk(stateCopy, cmd)
 	events = append(events, hookEvs...)
 	applyEventsToState(&stateCopy, hookEvs)
@@ -1534,6 +1528,7 @@ func handleBreakMadness(state State, cmd types.CommandEnvelope) ([]types.Event, 
 	}
 
 	events := []types.Event{
+		madnessExecutionEvent(cmd),
 		newEvent(cmd, "player.died", map[string]string{
 			"user_id": cmd.ActorUserID,
 			"cause":   "madness",
@@ -1555,7 +1550,6 @@ func handleBreakMadness(state State, cmd types.CommandEnvelope) ([]types.Event, 
 		events = append(events, patchEv)
 		applyEventsToState(&stateCopy, []types.Event{patchEv})
 	}
-	stateCopy.ExecutedToday = cmd.ActorUserID
 	hookEvs := applyCrossEditionDeathHooksDusk(stateCopy, cmd)
 	events = append(events, hookEvs...)
 	applyEventsToState(&stateCopy, hookEvs)

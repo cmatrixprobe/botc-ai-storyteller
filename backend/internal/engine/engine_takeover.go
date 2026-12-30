@@ -209,6 +209,9 @@ func (s *State) rebindPlayerID(oldID, newID, newName string) {
 		s.NightActions[i].UserID = swapID(s.NightActions[i].UserID, oldID, newID)
 		s.NightActions[i].TargetIDs = swapIDSlice(s.NightActions[i].TargetIDs, oldID, newID)
 	}
+	for kind, uid := range s.NightPreKillChoices {
+		s.NightPreKillChoices[kind] = swapID(uid, oldID, newID)
+	}
 	for i := range s.PendingDeaths {
 		s.PendingDeaths[i].UserID = swapID(s.PendingDeaths[i].UserID, oldID, newID)
 	}

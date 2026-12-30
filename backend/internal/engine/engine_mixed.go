@@ -80,8 +80,8 @@ func isMixedEditionBoard(state State) bool {
 }
 
 // resolveNightAuto routes night resolution cleanly:
-// - Single-edition TB/BMR/SnV games run their exact native resolver (zero behavioral drift).
-// - Mixed-edition / curated scripts (bc/ud/cf) run in official 3-phase ability order (M-01):
+//   - Single-edition TB/BMR/SnV games run their exact native resolver (zero behavioral drift).
+//   - Mixed-edition / curated scripts (bc/ud/cf) run in official 3-phase ability order (M-01):
 //     Phase 1: Pre-kill suppression, poison, drunk, protection, role swaps & Exorcist
 //     Phase 2: Single real Demon attack (TB Imp / BMR / SnV)
 //     Phase 3: Post-kill abilities, Poisoner rollback, cross-edition death hooks (M-02) & ExpPost
@@ -105,41 +105,8 @@ func resolveNightAuto(state State, cmd types.CommandEnvelope, judge game.Storyte
 	}
 
 	hasTB, hasBMR, hasSnV := detectPresentEditions(state)
-	working := state.Copy()
-	var all []types.Event
-	var tbPre tbNightPreContext
-	bmrCtx := &bmrNightRunCtx{}
-	pithagCreatedDemon := false
-
-	// === PHASE 1: Pre-kill (Preacher/Widow -> TB Poisoner/Monk/Butler -> BMR Pre -> SnV Philosopher/SnakeCharmer/Witch/Cerenovus/PitHag -> BMR Exorcist) ===
-	if hasExperimentalRoles(working) {
-		evs := resolveNightExpPre(working, cmd)
-		all = append(all, evs...)
-		applyEventsToState(&working, evs)
-	}
-	if hasTB {
-		var evs []types.Event
-		evs, tbPre = resolveNightTBPre(working, cmd)
-		all = append(all, evs...)
-		applyEventsToState(&working, evs)
-	}
-	if hasBMR {
-		evs := resolveNightBMRPre(working, cmd, judge, bmrCtx)
-		all = append(all, evs...)
-		applyEventsToState(&working, evs)
-	}
-	if hasSnV {
-		var evs []types.Event
-		evs, pithagCreatedDemon = resolveNightSnVPre(working, cmd)
-		all = append(all, evs...)
-		applyEventsToState(&working, evs)
-	}
-	// Official night order: Exorcist (22) runs AFTER Snake Charmer (12) & Pit-Hag (16), BEFORE all Demons (24-33)!
-	if hasBMR {
-		evs := resolveNightBMRExorcist(working, cmd, bmrCtx)
-		all = append(all, evs...)
-		applyEventsToState(&working, evs)
-	}
+	working, all, pre := prepareMixedBeforeDemon(state, cmd, judge, [3]bool{hasTB, hasBMR, hasSnV})
+	tbPre, bmrCtx, pithagCreatedDemon := pre.tb, pre.bmr, pre.pithagCreatedDemon
 
 	// Capture pre-kill state snapshot for death-hook checks (malfunctioning at moment of death, effective abilities)
 	preKillState := working.Copy()

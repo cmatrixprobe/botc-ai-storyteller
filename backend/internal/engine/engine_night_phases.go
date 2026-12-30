@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
@@ -71,11 +72,11 @@ func buildPhaseDayPayloadFromRecordedDeaths(state State) map[string]string {
 	if seats == nil {
 		seats = []int{}
 	}
-	raw, err := json.Marshal(seats)
-	if err != nil {
-		return map[string]string{"night_deaths": "[]"}
+	payload := map[string]string{"night_deaths": "[]", "day_count": strconv.Itoa(state.DayCount + 1)}
+	if raw, err := json.Marshal(seats); err == nil {
+		payload["night_deaths"] = string(raw)
 	}
-	return map[string]string{"night_deaths": string(raw)}
+	return payload
 }
 
 func buildBarberSwapPauseEvents(state State, demonID string, cmd types.CommandEnvelope) []types.Event {

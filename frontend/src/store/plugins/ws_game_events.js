@@ -510,7 +510,12 @@ function handleBluffsAssigned(d, store) {
 }
 
 function handlePhaseDay(d, store, isReplay = false) {
-  const newDayCount = store.state.game.dayCount + 1;
+  // A REST snapshot may already include this dawn before its WebSocket event arrives.
+  const serverDayCount = Number(d.day_count);
+  const currentDayCount = store.state.game.dayCount;
+  const newDayCount = Number.isInteger(serverDayCount) && serverDayCount > 0
+    ? serverDayCount
+    : currentDayCount + (store.state.game.phase === 'day' ? 0 : 1);
   store.commit('game/setPhase', 'day');
   store.commit('game/setDayCount', newDayCount);
   store.commit('players/resetNominationFlags');
@@ -939,7 +944,9 @@ function handleNightInfo(d, store, isReplay = false) {
   } else if (detail.infoType === 'cerenovus_challenge_reply' && !isReplay) {
     store.commit('ui/showToast', { message: '洗脑目标已确认未打破疯狂，游戏继续', type: 'info' });
   } else if (detail.infoType === 'mezepheles_word' && content && content.word && store.state.players.myRole) {
-    store.commit('players/updateMyRole', { mezephelesWord: content.word, mezephelesUsed: false });
+    store.commit('players/updateMyRole', { mezephelesWord: content.word });
+  } else if (detail.infoType === 'mezepheles_completed' && store.state.players.myRole) {
+    store.commit('players/updateMyRole', { mezephelesUsed: true, mezephelesConverted: true });
   } else if (detail.infoType === 'mezepheles_confirm' && store.state.players.myRole) {
     store.commit('players/updateMyRole', { mezephelesUsed: true });
   }

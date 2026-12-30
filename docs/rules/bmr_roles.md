@@ -25,8 +25,8 @@ Bad Moon Rising (`bmr`) features 25 base characters (13 Townsfolk, 4 Outsiders, 
 - **Moonchild (`moonchild` · 月之子)**: When you learn that you died, publicly choose 1 alive player. Tonight, if they were good, they die.
 
 ## Minions (爪牙 — 4)
-- **Godfather (`godfather` · 教父)**: You start knowing which Outsiders are in play. If 1 died today, choose a player tonight: they die. [-1 or +1 Outsider]
-- **Devil's Advocate (`devilsadvocate` · 魔鬼代言人)**: Each night, choose a living player (different to last night); if executed tomorrow, they don't die.
+- **Godfather (`godfather` · 教父)**: You start knowing which Outsiders are in play. If an Outsider died today, choose a player tonight: they die. [-1 or +1 Outsider]
+- **Devil's Advocate (`devilsadvocate` · 魔鬼代言人)**: Each night, choose a living player, including yourself (different to last night); if executed tomorrow, they don't die.
 - **Assassin (`assassin` · 刺客)**: Once per game at night*, choose a player: they die, even if for some reason they could not.
 - **Mastermind (`mastermind` · 主谋)**: If the Demon dies by execution (ending the game), play for 1 more day. If a player is then executed, their team loses.
 

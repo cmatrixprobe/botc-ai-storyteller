@@ -59,6 +59,7 @@ type Player struct {
 	CerenovusCanChallenge     bool              `json:"cerenovus_can_challenge,omitempty"`     // 仅投影给洗脑师本人：今日可向目标发起一次匿名破疯确认
 	CerenovusTargetSeat       int               `json:"cerenovus_target_seat,omitempty"`       // 仅投影给洗脑师本人：昨晚选中的洗脑目标座位
 	MezephelesWord            string            `json:"mezepheles_word,omitempty"`             // 仅投影给灵言师本人，用于展示密语与面杀听词确认按钮
+	MezephelesConverted       bool              `json:"mezepheles_converted,omitempty"`        // 仅投影给灵言师本人，不含目标
 	MezephelesUsed            bool              `json:"mezepheles_used,omitempty"`             // 仅投影给灵言师本人，标识密语转化是否已登记/生效
 	Reminders              []string          `json:"reminders"`
 	NightInfo       map[string]string `json:"night_info,omitempty"`
@@ -225,6 +226,10 @@ type State struct {
 	BMR                   *BMRState          `json:"bmr,omitempty"`
 	SnV                   *SnVState          `json:"snv,omitempty"`
 	Exp                   *ExpState          `json:"exp,omitempty"`
+
+	NightPreKillChoices  map[string]string `json:"night_pre_kill_choices,omitempty"`
+	DaytimeDeath         bool `json:"daytime_death,omitempty"`
+	DaytimeOutsiderDeath bool `json:"daytime_outsider_death,omitempty"`
 }
 
 // NightPromptInfo carries the viewer's own currently-active night prompt so page refreshes
@@ -459,6 +464,7 @@ func NewState(roomID string) State {
 
 func (s State) Copy() State {
 	cp := s
+	cp.NightPreKillChoices = maps.Clone(s.NightPreKillChoices)
 	cp.Players = make(map[string]Player, len(s.Players))
 	for k, v := range s.Players {
 		reminders := make([]string, len(v.Reminders))

@@ -84,7 +84,7 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 	case "evil_team_chat":
 		return handleEvilTeamChat(state, cmd)
 	case "nominate":
-		return handleNomination(state, cmd)
+		return handleNominationWithJudge(state, cmd, judge)
 	case "end_defense":
 		return handleEndDefense(state, cmd)
 	case "vote":
@@ -799,7 +799,7 @@ func handleWhisper(state State, cmd types.CommandEnvelope) ([]types.Event, *type
 	return []types.Event{newEvent(cmd, "whisper.sent", payload)}, acceptedResult(cmd.CommandID), nil
 }
 
-func handleNomination(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
+func handleNominationWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
 	if state.Phase != PhaseDay && state.Phase != PhaseNomination {
 		return nil, nil, ErrInvalidPhase
 	}
@@ -888,9 +888,7 @@ func handleNomination(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 				"user_id":  nomineeID,
 				"reminder": "no_ability",
 			}))
-			nomRole := game.GetRoleByID(nominator.TrueRole)
-			isTownsfolkNominator := nominator.Team == "good" && nomRole != nil && nomRole.Type == game.RoleTownsfolk
-			if !isPlayerMalfunctioning(state, nomineeID) && isTownsfolkNominator {
+			if !isPlayerMalfunctioning(state, nomineeID) && registersAsVirginTownsfolk(state, nominator, nomineeID, judge) {
 				virginTriggered = true
 				events = append(events,
 					newEvent(cmd, "execution.resolved", map[string]string{
@@ -954,7 +952,7 @@ func handleNomination(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 				return events, acceptedResult(cmd.CommandID), nil
 			}
 		}
-		events = append(events, buildNightTransitionEvents(resolvedState, cmd)...)
+		events = append(events, buildNightTransitionEventsWithJudge(resolvedState, cmd, judge)...)
 	}
 
 	return events, acceptedResult(cmd.CommandID), nil
@@ -1243,11 +1241,9 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 	}
 
 	var blocking *NightAction
-	blockingIdx := -1
 	for i := range state.NightActions {
 		if !state.NightActions[i].Completed {
 			blocking = &state.NightActions[i]
-			blockingIdx = i
 			break
 		}
 	}
@@ -1263,21 +1259,12 @@ func handleForceSkipNightAction(state State, cmd types.CommandEnvelope, judge ga
 		})
 		events = append(events, completionEvent)
 
-		allDone := true
-		for i, a := range state.NightActions {
-			if i == blockingIdx {
-				continue
-			}
-			if !a.Completed {
-				allDone = false
-				break
-			}
-		}
-		if !allDone {
-			events = append(events, buildNextPromptAfterIdx(cmd, state.NightActions, blockingIdx)...)
+		applyEventsToState(&workingState, []types.Event{completionEvent})
+		wakeEvents, prompted := nextNightWake(&workingState, cmd, judge)
+		events = append(events, wakeEvents...)
+		if prompted {
 			return events, acceptedResult(cmd.CommandID), nil
 		}
-		applyEventsToState(&workingState, []types.Event{completionEvent})
 	} else if hasHumanDM(workingState) && workingState.PendingRuling != nil {
 		return nil, nil, fmt.Errorf("夜晚行动已收集完毕，等待说书人确认裁决后天亮")
 	}
@@ -1391,25 +1378,14 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 	// 收集层：仅记录意图，不调用 ResolveAbility，不生成效果事件
 	events = append(events, completionEvent)
 
-	// Prompt next player or trigger resolution
-	allDone := true
-	for i, a := range state.NightActions {
-		if i == curIdx {
-			continue // this one is being completed now
-		}
-		if !a.Completed {
-			allDone = false
-			break
-		}
-	}
-	if !allDone {
-		// Emit prompt for next uncompleted action in sequence
-		promptEvents := buildNextPromptAfterIdx(cmd, state.NightActions, curIdx)
-		events = append(events, promptEvents...)
-	}
-	if allDone && len(state.NightActions) > 0 {
+	if len(state.NightActions) > 0 {
 		workingState := state.Copy()
 		applyEventsToState(&workingState, []types.Event{completionEvent})
+		wakeEvents, prompted := nextNightWake(&workingState, cmd, judge)
+		events = append(events, wakeEvents...)
+		if prompted {
+			return events, acceptedResult(cmd.CommandID), nil
+		}
 
 		// 若本局有真人说书人：暂停在夜晚裁决阶段，等待说书人确认弹刀与真假信息后天亮
 		if hasHumanDM(workingState) {

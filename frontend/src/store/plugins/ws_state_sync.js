@@ -158,7 +158,7 @@ function isNightActionTargetAllowed(roleId, player) {
       roleId === 'witch' || roleId === 'dreamer' || roleId === 'seamstress') {
     return !player.isMe;
   }
-  if (roleId === 'innkeeper') {
+  if (roleId === 'innkeeper' || roleId === 'devilsadvocate') {
     return player.isAlive;
   }
   return !player.isMe && player.isAlive;
@@ -262,6 +262,7 @@ function syncOwnRole(playersMap, store) {
       cerenovusTargetSeat: meData.cerenovus_target_seat || 0,
       mezephelesWord: meData.mezepheles_word || '',
       mezephelesUsed: !!meData.mezepheles_used,
+      mezephelesConverted: !!meData.mezepheles_converted,
       isPoisoned: false,
       reminders: Array.isArray(meData.reminders) ? meData.reminders : []
     });

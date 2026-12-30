@@ -95,7 +95,7 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		return viewer.UserID == payload["user_id"]
-	case "night.action.queued", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch", "exp.state.patch", "ravenkeeper.pending", "ravenkeeper.resolved", "barber_swap.pending", "barber_swap.resolved", "night.deaths.recorded":
+	case "night.action.queued", "night.pre_kill_choices", "night.ruling.pending", "dm.player.updated", "bmr.state.patch", "snv.state.patch", "exp.state.patch", "ravenkeeper.pending", "ravenkeeper.resolved", "barber_swap.pending", "barber_swap.resolved", "night.deaths.recorded":
 		// Internal/DM-only state events; players see projected effects only
 		return false
 	case "player.alignment.changed":
@@ -109,7 +109,7 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		// Allow players to see their own night action events
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
-		return viewer.UserID == payload["user_id"]
+		return viewer.UserID == payload["user_id"] && payload["result"] != engine.NightActionDidNotWake
 	case "bluffs.assigned":
 		// Only the demon should see bluffs
 		return viewer.UserID == state.DemonID
@@ -140,9 +140,9 @@ func sanitizePayload(event types.Event, viewer types.Viewer) json.RawMessage {
 		if viewer.UserID != payload["user_id"] {
 			return []byte(`{}`)
 		}
-		// Marionette believes they are a Good Townsfolk!
-		if payload["true_role"] == "marionette" {
-			payload["team"] = "good"
+		// Show the character and alignment the player was told.
+		if team := disguisedTeam(payload["true_role"], payload["role"]); team != "" {
+			payload["team"] = team
 		}
 		delete(payload, "true_role")
 		delete(payload, "is_demon")
@@ -191,6 +191,9 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		}
 		// FIX-5: Clear sensitive fields that leak game info to players
 		cp.NightActions = nil
+		cp.NightPreKillChoices = nil
+		cp.DaytimeDeath = false
+		cp.DaytimeOutsiderDeath = false
 		cp.AIDecisionLog = nil
 		cp.PendingRuling = nil
 		cp.PendingNightPrompt = nil
@@ -270,13 +273,15 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		// Project Mezepheles secret word & used flag strictly to Mezepheles
 		mezWordForViewer := ""
 		mezUsedForViewer := false
+		mezConvertedForViewer := false
 		if hasViewer && viewerPlayer.TrueRole == "mezepheles" && state.Exp != nil {
 			mezWordForViewer = state.Exp.MezephelesWord
-			mezUsedForViewer = state.Exp.MezephelesConvertedID != "" || state.Exp.MezephelesPendingID != ""
+			mezConvertedForViewer = state.Exp.MezephelesConvertedID != ""
+			mezUsedForViewer = mezConvertedForViewer || state.Exp.MezephelesPendingID != ""
 		}
 
 		for id, p := range cp.Players {
-			isTargetMarionette := p.TrueRole == "marionette"
+			visibleTeam := disguisedTeam(p.TrueRole, p.Role)
 			p.TrueRole = ""
 			// Never leak poison/protection/spy disguise/secret reminders to non-DM players (N01)
 			p.IsPoisoned = false
@@ -289,10 +294,11 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 			p.CerenovusTargetSeat = 0
 			p.MezephelesWord = ""
 			p.MezephelesUsed = false
+			p.MezephelesConverted = false
 			if id == viewer.UserID {
-				// Marionette believes they are Good!
-				if isTargetMarionette {
-					p.Team = "good"
+				// Present the team of the disguise without granting its permissions.
+				if visibleTeam != "" {
+					p.Team = visibleTeam
 				}
 				if philAbilityForViewer != "" {
 					p.PhilosopherAbilityRole = philAbilityForViewer
@@ -308,6 +314,7 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 				if mezWordForViewer != "" {
 					p.MezephelesWord = mezWordForViewer
 					p.MezephelesUsed = mezUsedForViewer
+					p.MezephelesConverted = mezConvertedForViewer
 				}
 				// Keep only player-known UI state reminders (e.g., slayer_claim_used)
 				var safeReminders []string
@@ -328,4 +335,16 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		}
 	}
 	return cp
+}
+
+// disguisedTeam is for the target's display only, not event authorization.
+func disguisedTeam(trueRole, shownRole string) string {
+	switch {
+	case trueRole == "marionette":
+		return "good"
+	case trueRole == "lunatic" && game.IsDemonRole(shownRole):
+		return "evil"
+	default:
+		return ""
+	}
 }
