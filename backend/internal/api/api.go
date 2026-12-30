@@ -15,6 +15,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -45,24 +46,39 @@ import (
 
 type contextKey string
 
-const userIDKey contextKey = "user_id"
+const (
+	userIDKey contextKey = "user_id"
+	claimsKey contextKey = "auth_claims"
+)
+
+const maxJSONBodyBytes = 64 << 10
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst interface{}) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)).Decode(dst)
+}
 
 type Server struct {
-	Router         *chi.Mux
-	store          *store.Store
-	jwt            *auth.JWTManager
-	roomMgr        *room.RoomManager
-	logger         *zap.Logger
-	llmInfo        *LLMInfo
-	botMgr         *bot.Manager
-	history        *stats.HistoryStore
-	feedback       *stats.FeedbackStore
-	voiceMemos     *voiceMemoStore
-	ttsCache       *ttsStore
-	turnConfig     TurnConfig
-	accessPasscode string
-	staticDir      string
-	assistant      AssistantAnswerer
+	Router          *chi.Mux
+	store           *store.Store
+	jwt             *auth.JWTManager
+	roomMgr         *room.RoomManager
+	logger          *zap.Logger
+	llmInfo         *LLMInfo
+	botMgr          *bot.Manager
+	history         *stats.HistoryStore
+	feedback        *stats.FeedbackStore
+	voiceMemos      *voiceMemoStore
+	ttsCache        *ttsStore
+	turnConfig      TurnConfig
+	accessPasscode  string
+	allowedOrigins  []string
+	swaggerEnabled  bool
+	staticDir       string
+	assistant       AssistantAnswerer
+	authLimiter     *ipRateLimiter
+	assistantLimiter *ipRateLimiter
+	ttsLimiter      *ipRateLimiter
+	createRoomLimiter *ipRateLimiter
 }
 
 // LLMInfo holds LLM provider information for the health endpoint.
@@ -74,33 +90,37 @@ type LLMInfo struct {
 }
 
 func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager, wsServer *realtime.WSServer, logger *zap.Logger, opts ...ServerOption) *Server {
-	r := chi.NewRouter()
-	r.Use(middleware.Recoverer)
-	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
-	r.Use(corsMiddleware)
-
 	s := &Server{
-		Router:     r,
-		store:      st,
-		jwt:        jwt,
-		roomMgr:    roomMgr,
-		logger:     logger,
-		voiceMemos: newVoiceMemoStore(),
-		ttsCache:   newTTSStore(),
+		store:             st,
+		jwt:               jwt,
+		roomMgr:           roomMgr,
+		logger:            logger,
+		voiceMemos:        newVoiceMemoStore(),
+		ttsCache:          newTTSStore(),
+		authLimiter:       newRateLimiter(20, 30),
+		assistantLimiter:  newRateLimiter(6, 6),
+		ttsLimiter:        newRateLimiter(30, 40),
+		createRoomLimiter: newRateLimiter(15, 20),
 	}
 
 	for _, opt := range opts {
 		opt(s)
 	}
 
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	r.Use(middleware.RequestID)
+	r.Use(middleware.RealIP)
+	r.Use(s.corsMiddleware)
+	s.Router = r
+
 	// Health & Metrics
 	r.Get("/health", s.health)
-	r.Handle("/metrics", promhttp.Handler())
+	r.Handle("/metrics", s.loopbackOnly(promhttp.Handler()))
 	r.Get("/v1/llm/health", s.llmHealth)
-	r.Get("/v1/lan-info", s.lanInfo)
+	r.With(s.authMiddleware).Get("/v1/lan-info", s.lanInfo)
 	r.Get("/v1/access/status", s.accessStatus)
-	r.Get("/v1/voice/ice", s.voiceIceConfig)
+	r.With(s.authMiddleware).Get("/v1/voice/ice", s.voiceIceConfig)
 	r.Get("/v1/stats/history", s.fetchStatsHistory)
 	r.Post("/v1/stats/aliases", s.addStatsAlias)
 	r.Delete("/v1/stats/aliases", s.deleteStatsAlias)
@@ -111,17 +131,19 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	r.Delete("/v1/feedback/{id}", s.deleteFeedback)
 	r.Get("/v1/rooms/active", s.listActiveRooms)
 	r.Get("/v1/rooms/{room_id}/voice-memo/{memo_id}", s.serveVoiceMemo)
-	r.Get("/v1/tts", s.serveTTS)
+	r.Get("/v1/tts", s.limitByIP(s.ttsLimiter, s.serveTTS))
 
-	// Swagger documentation
-	r.Get("/swagger/*", httpSwagger.Handler(
-		httpSwagger.URL("/swagger/doc.json"),
-	))
+	// Swagger documentation (opt-in only)
+	if s.swaggerEnabled {
+		r.Get("/swagger/*", httpSwagger.Handler(
+			httpSwagger.URL("/swagger/doc.json"),
+		))
+	}
 
 	// Auth endpoints
-	r.Post("/v1/auth/register", s.register)
-	r.Post("/v1/auth/login", s.login)
-	r.Post("/v1/auth/quick", s.quickLogin)
+	r.Post("/v1/auth/register", s.limitByIP(s.authLimiter, s.register))
+	r.Post("/v1/auth/login", s.limitByIP(s.authLimiter, s.login))
+	r.Post("/v1/auth/quick", s.limitByIP(s.authLimiter, s.quickLogin))
 
 	// Room endpoints (protected)
 	r.Route("/v1/rooms", func(r chi.Router) {
@@ -154,10 +176,33 @@ func NewServer(st *store.Store, jwt *auth.JWTManager, roomMgr *room.RoomManager,
 	return s
 }
 
-// corsMiddleware handles CORS for all requests.
-func corsMiddleware(next http.Handler) http.Handler {
+// corsMiddleware handles CORS using ALLOWED_ORIGINS or same-origin when serving static SPA.
+func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			allowed := ""
+			if len(s.allowedOrigins) > 0 {
+				for _, cand := range s.allowedOrigins {
+					if cand == "*" || strings.EqualFold(cand, origin) {
+						allowed = origin
+						break
+					}
+				}
+			} else if s.staticDir != "" {
+				if strings.EqualFold(originHost(origin), r.Host) {
+					allowed = origin
+				}
+			} else {
+				allowed = "*"
+			}
+			if allowed != "" {
+				w.Header().Set("Access-Control-Allow-Origin", allowed)
+				w.Header().Add("Vary", "Origin")
+			}
+		} else if len(s.allowedOrigins) == 0 && s.staticDir == "" {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-Request-ID, X-Access-Passcode, X-Invite-Room, X-Invite-Token")
 		if r.Method == "OPTIONS" {
@@ -166,6 +211,24 @@ func corsMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) loopbackOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackRequest(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func originHost(origin string) string {
+	o := strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
+	if idx := strings.IndexByte(o, '/'); idx >= 0 {
+		o = o[:idx]
+	}
+	return o
 }
 
 // health godoc
@@ -252,7 +315,7 @@ type AuthResponse struct {
 // @Router /v1/auth/register [post]
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	var req RegisterRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
@@ -295,7 +358,7 @@ type LoginRequest struct {
 // @Router /v1/auth/login [post]
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req LoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
@@ -344,13 +407,19 @@ type QuickLoginResponse struct {
 // @Router /v1/auth/quick [post]
 func (s *Server) quickLogin(w http.ResponseWriter, r *http.Request) {
 	var req QuickLoginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	if !s.verifyPasscode(r, req.Passcode) && !s.verifyRoomInvite(r.Context(), r, req.InviteRoom, req.InviteToken) {
-		http.Error(w, "访问口令错误，请向房主获取正确口令", http.StatusForbidden)
-		return
+	passcodeOK := s.verifyPasscode(r, req.Passcode)
+	inviteRoomID := ""
+	if !passcodeOK {
+		var inviteOK bool
+		inviteRoomID, inviteOK = s.resolveVerifiedRoomInvite(r.Context(), r, req.InviteRoom, req.InviteToken)
+		if !inviteOK {
+			http.Error(w, "访问口令错误，请向房主获取正确口令", http.StatusForbidden)
+			return
+		}
 	}
 	if req.Name == "" {
 		http.Error(w, "name is required", http.StatusBadRequest)
@@ -363,16 +432,22 @@ func (s *Server) quickLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to create user", http.StatusInternalServerError)
 		return
 	}
-	token, _ := s.jwt.Generate(userID)
+	var token string
+	if !passcodeOK && inviteRoomID != "" {
+		token, _ = s.jwt.GenerateScoped(userID, "invite", inviteRoomID, 12*time.Hour)
+	} else {
+		token, _ = s.jwt.Generate(userID)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(QuickLoginResponse{Token: token, UserID: userID, Name: req.Name})
 }
 
 // CreateRoomResponse represents the room creation response.
 type CreateRoomResponse struct {
-	RoomID      string `json:"room_id" example:"550e8400-e29b-41d4-a716-446655440000"`
-	InviteToken string `json:"invite_token,omitempty"`
-	SeatNumber  int    `json:"seat_number,omitempty"`
+	RoomID            string `json:"room_id" example:"550e8400-e29b-41d4-a716-446655440000"`
+	InviteToken       string `json:"invite_token,omitempty"`
+	SeatNumber        int    `json:"seat_number,omitempty"`
+	SeatRecoveryToken string `json:"seat_recovery_token,omitempty"`
 }
 
 // createRoom godoc
@@ -399,45 +474,75 @@ func (s *Server) generateShortRoomCode(ctx context.Context) string {
 	return uuid.NewString()[:8]
 }
 
-func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayName string) (int, string) {
+func (s *Server) seatRecoveryToken(roomID, userID string) string {
+	if s.jwt == nil || roomID == "" || userID == "" {
+		return ""
+	}
+	return userID + "." + s.jwt.SignHMAC128("seat_recovery:"+roomID, userID)
+}
+
+func (s *Server) verifySeatRecoveryToken(roomID, token string) (string, bool) {
+	if s.jwt == nil || roomID == "" {
+		return "", false
+	}
+	tok := strings.TrimSpace(token)
+	dot := strings.LastIndexByte(tok, '.')
+	if dot <= 0 || dot >= len(tok)-1 {
+		return "", false
+	}
+	oldUID := tok[:dot]
+	mac := tok[dot+1:]
+	if auth.IsReservedUserID(oldUID) {
+		return "", false
+	}
+	expected := s.jwt.SignHMAC128("seat_recovery:"+roomID, oldUID)
+	if len(mac) != len(expected) {
+		return "", false
+	}
+	if subtle.ConstantTimeCompare([]byte(mac), []byte(expected)) != 1 {
+		return "", false
+	}
+	return oldUID, true
+}
+
+func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayName, recoveryToken string) (int, string, string) {
 	ra, err := s.roomMgr.GetOrCreate(ctx, roomID)
 	if err != nil || ra == nil {
-		return 0, ""
+		return 0, "", ""
 	}
 	st := ra.GetState()
 	if existing, ok := st.Players[userID]; ok {
-		return existing.SeatNumber, ""
+		return existing.SeatNumber, s.seatRecoveryToken(roomID, userID), ""
 	}
 	if st.Phase == engine.PhaseEnded {
-		return 0, ""
+		return 0, "", ""
 	}
 	name := strings.TrimSpace(displayName)
 	joinPayload := map[string]string{"name": name}
 	var reclaimFrom string
 
-	// If a human rejoins with a new session/browser/origin using the same real nickname as an
-	// OFFLINE seated human (e.g. Seat 1 "Cmatrix" after switching devices or origins), reclaim that
-	// exact seat — in lobby OR mid-game — preserving role/seat/alive/night actions without creating
-	// a duplicate spectator identity that leaves the game stuck waiting for the original seat.
-	if name != "" && !strings.EqualFold(name, "Player") && !strings.HasPrefix(name, "玩家") && !strings.HasPrefix(userID, "bot-") {
-		onlineSet := make(map[string]bool)
-		for _, uid := range ra.OnlineUserIDs() {
-			onlineSet[uid] = true
-		}
-		for uid, p := range st.Players {
-			if uid == userID || p.IsDM || strings.HasPrefix(uid, "bot-") {
-				continue
-			}
-			if !onlineSet[uid] && strings.EqualFold(strings.TrimSpace(p.Name), name) {
-				reclaimFrom = uid
-				break
+	// Mid-game or cross-device seat recovery requires a valid unforgeable per-seat recovery token
+	// issued on initial join — never match solely on display nickname (prevents seat/owner hijacking).
+	if recoveryToken != "" && !auth.IsReservedUserID(userID) {
+		if oldUID, ok := s.verifySeatRecoveryToken(roomID, recoveryToken); ok && oldUID != userID {
+			if p, exists := st.Players[oldUID]; exists && !p.IsDM && !strings.HasPrefix(oldUID, "bot-") {
+				online := false
+				for _, uid := range ra.OnlineUserIDs() {
+					if uid == oldUID {
+						online = true
+						break
+					}
+				}
+				if !online {
+					reclaimFrom = oldUID
+				}
 			}
 		}
 	}
 
 	if st.Phase != engine.PhaseLobby && reclaimFrom == "" {
-		// In-progress game with no matching offline seat: join as spectator only.
-		return 0, ""
+		// In-progress game with no valid recovery token: join as spectator only.
+		return 0, "", ""
 	}
 
 	payload, _ := json.Marshal(joinPayload)
@@ -452,7 +557,7 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 		ReclaimSeatFrom: reclaimFrom,
 	})
 	if resp.Err != nil {
-		return 0, resp.Err.Error()
+		return 0, "", resp.Err.Error()
 	}
 	updated := ra.GetState()
 	if p, ok := updated.Players[userID]; ok {
@@ -461,22 +566,32 @@ func (s *Server) seatPlayerInLobby(ctx context.Context, roomID, userID, displayN
 		if oldUID := reclaimFrom; oldUID != "" && s.botMgr != nil {
 			for _, pid := range s.botMgr.ProxyUserIDs(roomID) {
 				if pid == oldUID {
-					s.botMgr.SetProxyBot(context.Background(), roomID, oldUID, updated, ra, false)
+					s.botMgr.SetProxyBot(ra.Context(), roomID, oldUID, updated, ra, false)
 					break
 				}
 			}
 		}
-		return p.SeatNumber, ""
+		return p.SeatNumber, s.seatRecoveryToken(roomID, userID), ""
 	}
-	return 0, ""
+	return 0, "", ""
 }
 
 func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 	userID := r.Context().Value(userIDKey).(string)
+	if claims, ok := r.Context().Value(claimsKey).(*auth.Claims); ok && claims.Scope == "invite" {
+		http.Error(w, "邀请凭证仅限加入指定房间，无权创建新房间", http.StatusForbidden)
+		return
+	}
+	if s.createRoomLimiter != nil && !s.createRoomLimiter.allow(userID) {
+		http.Error(w, "创建房间过于频繁，请稍后再试", http.StatusTooManyRequests)
+		return
+	}
 	var req struct {
 		Name string `json:"name"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if r.Body != nil {
+		_ = decodeJSONBody(w, r, &req)
+	}
 
 	roomCode := s.generateShortRoomCode(r.Context())
 	rm := store.Room{ID: roomCode, CreatedBy: userID, DMUserID: userID, Status: "lobby", CreatedAt: time.Now().UTC()}
@@ -485,22 +600,24 @@ func (s *Server) createRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddRoomMember(r.Context(), store.RoomMember{RoomID: rm.ID, UserID: userID, Role: "player", Joined: time.Now().UTC()})
-	seatNum, _ := s.seatPlayerInLobby(r.Context(), rm.ID, userID, req.Name)
+	seatNum, recoveryTok, _ := s.seatPlayerInLobby(r.Context(), rm.ID, userID, req.Name, "")
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(CreateRoomResponse{
-		RoomID:      rm.ID,
-		InviteToken: s.inviteTokenForRoom(rm.ID),
-		SeatNumber:  seatNum,
+		RoomID:            rm.ID,
+		InviteToken:       s.inviteTokenForRoom(rm.ID),
+		SeatNumber:        seatNum,
+		SeatRecoveryToken: recoveryTok,
 	})
 }
 
 // JoinRoomResponse represents the join room response.
 type JoinRoomResponse struct {
-	Status      string `json:"status" example:"joined"`
-	RoomID      string `json:"room_id" example:"482915"`
-	InviteToken string `json:"invite_token,omitempty"`
-	SeatNumber  int    `json:"seat_number,omitempty"`
-	SeatError   string `json:"seat_error,omitempty"`
+	Status            string `json:"status" example:"joined"`
+	RoomID            string `json:"room_id" example:"482915"`
+	InviteToken       string `json:"invite_token,omitempty"`
+	SeatNumber        int    `json:"seat_number,omitempty"`
+	SeatRecoveryToken string `json:"seat_recovery_token,omitempty"`
+	SeatError         string `json:"seat_error,omitempty"`
 }
 
 // joinRoom godoc
@@ -517,9 +634,12 @@ type JoinRoomResponse struct {
 func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 	userID := r.Context().Value(userIDKey).(string)
 	var req struct {
-		Name string `json:"name"`
+		Name              string `json:"name"`
+		SeatRecoveryToken string `json:"seat_recovery_token,omitempty"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if r.Body != nil {
+		_ = decodeJSONBody(w, r, &req)
+	}
 
 	rawCode := strings.TrimSpace(chi.URLParam(r, "room_id"))
 	rm, err := s.store.FindRoomByCode(r.Context(), rawCode)
@@ -527,22 +647,27 @@ func (s *Server) joinRoom(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "房间不存在，请检查房间号", http.StatusNotFound)
 		return
 	}
+	if claims, ok := r.Context().Value(claimsKey).(*auth.Claims); ok && claims.Scope == "invite" && claims.RoomID != rm.ID {
+		http.Error(w, "邀请凭证仅限访问指定房间", http.StatusForbidden)
+		return
+	}
 	if err := s.store.AddRoomMember(r.Context(), store.RoomMember{RoomID: rm.ID, UserID: userID, Role: "player", Joined: time.Now().UTC()}); err != nil {
 		http.Error(w, "failed to join room", http.StatusInternalServerError)
 		return
 	}
-	seatNum, seatErr := s.seatPlayerInLobby(r.Context(), rm.ID, userID, req.Name)
+	seatNum, recoveryTok, seatErr := s.seatPlayerInLobby(r.Context(), rm.ID, userID, req.Name, req.SeatRecoveryToken)
 	if strings.Contains(seatErr, "已有玩家使用昵称") {
 		http.Error(w, seatErr, http.StatusConflict)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(JoinRoomResponse{
-		Status:      "joined",
-		RoomID:      rm.ID,
-		InviteToken: s.inviteTokenForRoom(rm.ID),
-		SeatNumber:  seatNum,
-		SeatError:   seatErr,
+		Status:            "joined",
+		RoomID:            rm.ID,
+		InviteToken:       s.inviteTokenForRoom(rm.ID),
+		SeatNumber:        seatNum,
+		SeatRecoveryToken: recoveryTok,
+		SeatError:         seatErr,
 	})
 }
 
@@ -557,7 +682,7 @@ func (s *Server) updateRoomSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload map[string]string
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := decodeJSONBody(w, r, &payload); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
@@ -774,10 +899,11 @@ func (s *Server) rebuildRoomState(ctx context.Context, roomID string, toSeq int6
 		var payload map[string]string
 		_ = json.Unmarshal([]byte(e.PayloadJSON), &payload)
 		state.Reduce(engine.EventPayload{
-			Seq:     e.Seq,
-			Type:    e.EventType,
-			Actor:   e.ActorUserID,
-			Payload: payload,
+			Seq:        e.Seq,
+			Type:       e.EventType,
+			Actor:      e.ActorUserID,
+			Payload:    payload,
+			ServerTime: e.ServerTime,
 		})
 	}
 
@@ -856,14 +982,26 @@ func (s *Server) addBots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	roomID := chi.URLParam(r, "room_id")
+	userID := r.Context().Value(userIDKey).(string)
+	roomID := strings.TrimSpace(chi.URLParam(r, "room_id"))
+	if _, err := s.store.GetRoom(r.Context(), roomID); err != nil {
+		http.Error(w, "房间不存在", http.StatusNotFound)
+		return
+	}
+	if ok, _, _ := s.store.IsMember(r.Context(), roomID, userID); !ok {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	var req AddBotsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
 	if req.Count <= 0 {
 		req.Count = 6 // Default for a 7-player game (1 human + 6 bots)
+	}
+	if req.Count > 15 {
+		req.Count = 15
 	}
 
 	ra, err := s.roomMgr.GetOrCreate(r.Context(), roomID)
@@ -874,6 +1012,10 @@ func (s *Server) addBots(w http.ResponseWriter, r *http.Request) {
 
 	// Cap bots added to the actual remaining open seats so rapid double-clicks never exceed MaxPlayers
 	st := ra.GetState()
+	if st.OwnerID != userID && !st.Players[userID].IsDM {
+		http.Error(w, "只有房主或说书人可以添加机器人", http.StatusForbidden)
+		return
+	}
 	if st.Phase != engine.PhaseLobby {
 		http.Error(w, "游戏已开始，无法添加机器人", http.StatusBadRequest)
 		return
@@ -1009,7 +1151,7 @@ func (s *Server) dispatchRoomCommand(w http.ResponseWriter, r *http.Request) {
 		Type           string          `json:"type"`
 		Data           json.RawMessage `json:"data"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Type) == "" {
+	if err := decodeJSONBody(w, r, &req); err != nil || strings.TrimSpace(req.Type) == "" {
 		http.Error(w, "invalid command payload", http.StatusBadRequest)
 		return
 	}
@@ -1060,6 +1202,10 @@ func (s *Server) dispatchRoomCommand(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) llmHealth(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeStatsRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if s.llmInfo == nil {
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1068,11 +1214,14 @@ func (s *Server) llmHealth(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	status := "disabled"
+	if s.llmInfo.Enabled {
+		status = "ok"
+	}
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":   "ok",
+		"status":   status,
 		"provider": s.llmInfo.Provider,
 		"model":    s.llmInfo.Model,
-		"base_url": s.llmInfo.BaseURL,
 		"enabled":  s.llmInfo.Enabled,
 	})
 }
@@ -1080,17 +1229,26 @@ func (s *Server) llmHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
-		if len(authHeader) < 8 {
+		if len(authHeader) < 8 || !strings.HasPrefix(authHeader, "Bearer ") {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		tokenStr := authHeader[7:]
+		tokenStr := strings.TrimSpace(authHeader[7:])
 		claims, err := s.jwt.Parse(tokenStr)
-		if err != nil {
+		if err != nil || claims == nil || auth.IsReservedUserID(claims.UserID) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
+		}
+		if claims.Scope == "invite" {
+			if roomParam := strings.TrimSpace(chi.URLParam(r, "room_id")); roomParam != "" && roomParam != claims.RoomID {
+				http.Error(w, "邀请凭证仅限访问指定房间", http.StatusForbidden)
+				return
+			}
 		}
 		ctx := context.WithValue(r.Context(), userIDKey, claims.UserID)
+		ctx = context.WithValue(ctx, claimsKey, claims)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
+
+var _ = strings.TrimSpace

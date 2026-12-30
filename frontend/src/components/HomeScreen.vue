@@ -344,7 +344,7 @@ export default {
     },
     isMyActiveRoom(rm) {
       if (!rm || !rm.room_id) return false;
-      if (rm.is_participant || rm.can_reclaim) return true;
+      if (rm.is_participant) return true;
       if (this.recoverableRoom && this.recoverableRoom.roomId === rm.room_id) return true;
       return !!apiService.getSavedRoomSession(rm.room_id);
     },

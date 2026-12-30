@@ -566,13 +566,16 @@ func GenerateNightOrder(roles []Role, assignments map[string]Assignment, firstNi
 		}
 
 		var order int
+		var actType ActionType
 		if firstNight {
 			order = role.FirstNightOrder
+			actType = role.FirstNightActionType
 		} else {
 			order = role.OtherNightOrder
+			actType = role.NightActionType
 		}
 
-		if order > 0 {
+		if order > 0 && actType != "" && actType != ActionNoAction {
 			ordered = append(ordered, orderedRole{
 				role:   *role,
 				userID: userID,

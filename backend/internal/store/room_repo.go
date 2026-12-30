@@ -61,12 +61,23 @@ func (s *Store) DeleteRoom(ctx context.Context, roomID string) error {
 	if s.mem != nil {
 		return s.mem.deleteRoom(roomID)
 	}
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM room_members WHERE room_id=?`, roomID)
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM room_snapshots WHERE room_id=?`, roomID)
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM room_events WHERE room_id=?`, roomID)
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM room_sequences WHERE room_id=?`, roomID)
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM rooms WHERE id=?`, roomID)
-	return err
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		tables := []string{
+			`DELETE FROM agent_runs WHERE room_id=?`,
+			`DELETE FROM room_members WHERE room_id=?`,
+			`DELETE FROM snapshots WHERE room_id=?`,
+			`DELETE FROM events WHERE room_id=?`,
+			`DELETE FROM commands_dedup WHERE room_id=?`,
+			`DELETE FROM room_sequences WHERE room_id=?`,
+			`DELETE FROM rooms WHERE id=?`,
+		}
+		for _, q := range tables {
+			if _, err := tx.ExecContext(ctx, q, roomID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // FindRoomByCode resolves a room by exact ID or unique prefix (>=4 chars).

@@ -45,6 +45,8 @@ type TaskHandler func(ctx context.Context, task Task) (map[string]interface{}, e
 type Queue struct {
 	conn       *amqp.Connection
 	channel    *amqp.Channel
+	chanMu     sync.Mutex
+	prefetch   int
 	handlers   map[string]TaskHandler
 	mu         sync.RWMutex
 	logger     *slog.Logger
@@ -118,6 +120,7 @@ func New(cfg Config) (*Queue, error) {
 		handlers:   make(map[string]TaskHandler),
 		logger:     logger,
 		queueName:  cfg.QueueName,
+		prefetch:   cfg.Prefetch,
 		resultCh:   make(chan TaskResult, 100),
 		ctx:        ctx,
 		cancelFunc: cancel,
@@ -145,6 +148,8 @@ func (q *Queue) Publish(ctx context.Context, task Task) error {
 		return fmt.Errorf("failed to marshal task: %w", err)
 	}
 
+	q.chanMu.Lock()
+	defer q.chanMu.Unlock()
 	return q.channel.PublishWithContext(
 		ctx,
 		"",
@@ -164,7 +169,9 @@ func (q *Queue) Publish(ctx context.Context, task Task) error {
 
 // Start starts consuming tasks.
 func (q *Queue) Start(ctx context.Context) error {
+	q.chanMu.Lock()
 	msgs, err := q.channel.Consume(q.queueName, "", false, false, false, false, nil)
+	q.chanMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("failed to start consuming: %w", err)
 	}
@@ -174,6 +181,11 @@ func (q *Queue) Start(ctx context.Context) error {
 }
 
 func (q *Queue) processMessages(ctx context.Context, msgs <-chan amqp.Delivery) {
+	workers := q.prefetch
+	if workers < 1 {
+		workers = 1
+	}
+	sem := make(chan struct{}, workers)
 	for {
 		select {
 		case <-ctx.Done():
@@ -184,7 +196,17 @@ func (q *Queue) processMessages(ctx context.Context, msgs <-chan amqp.Delivery) 
 			if !ok {
 				return
 			}
-			q.processMessage(ctx, msg)
+			select {
+			case sem <- struct{}{}:
+				go func(d amqp.Delivery) {
+					defer func() { <-sem }()
+					q.processMessage(ctx, d)
+				}(msg)
+			case <-ctx.Done():
+				return
+			case <-q.ctx.Done():
+				return
+			}
 		}
 	}
 }
@@ -235,16 +257,22 @@ func (q *Queue) processMessage(ctx context.Context, msg amqp.Delivery) {
 			}
 		} else {
 			dlqName := q.queueName + "_dlq"
-			q.channel.PublishWithContext(ctx, "", dlqName, false, false, amqp.Publishing{
+			q.chanMu.Lock()
+			_ = q.channel.PublishWithContext(ctx, "", dlqName, false, false, amqp.Publishing{
 				ContentType: "application/json",
 				Body:        msg.Body,
 			})
+			q.chanMu.Unlock()
 		}
-		msg.Nack(false, false)
+		q.chanMu.Lock()
+		_ = msg.Nack(false, false)
+		q.chanMu.Unlock()
 	} else {
 		taskResult.Success = true
 		taskResult.Result = result
-		msg.Ack(false)
+		q.chanMu.Lock()
+		_ = msg.Ack(false)
+		q.chanMu.Unlock()
 	}
 
 	select {
@@ -261,10 +289,14 @@ func (q *Queue) Results() <-chan TaskResult {
 // Close closes the queue connection.
 func (q *Queue) Close() error {
 	q.cancelFunc()
-	if err := q.channel.Close(); err != nil {
-		return err
+	q.chanMu.Lock()
+	chErr := q.channel.Close()
+	q.chanMu.Unlock()
+	connErr := q.conn.Close()
+	if chErr != nil {
+		return chErr
 	}
-	return q.conn.Close()
+	return connErr
 }
 
 // HealthCheck checks if the queue is healthy.

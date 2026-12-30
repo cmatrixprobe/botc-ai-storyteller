@@ -31,7 +31,7 @@ func NewModerator(router *llm.Router) *Moderator {
 
 // Process handles moderator requests.
 func (m *Moderator) Process(ctx context.Context, gs GameStateView, query string) (string, error) {
-	systemPrompt := fmt.Sprintf(moderatorPrompt, FormatGameState(gs))
+	systemPrompt := fmt.Sprintf(moderatorPrompt, FormatPublicGameState(gs))
 	return m.router.SimpleChat(ctx, llm.TaskReasoning, systemPrompt, query)
 }
 

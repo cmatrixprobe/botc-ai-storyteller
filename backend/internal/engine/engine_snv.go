@@ -9,6 +9,7 @@
 package engine
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -41,54 +42,59 @@ func emitSnVPatchEvent(cmd types.CommandEnvelope, snv *SnVState) types.Event {
 }
 
 func isVortoxActive(state State) bool {
-	demon, ok := state.Players[state.DemonID]
-	if !ok || !demon.Alive || demon.TrueRole != "vortox" {
-		return false
-	}
-	return !isSnVMalfunctioning(state, state.DemonID)
-}
-
-// noDashiiPoisonedSet returns the 2 nearest Townsfolk neighbors (clockwise & counterclockwise) of a healthy No Dashii.
-func noDashiiPoisonedSet(state State) map[string]bool {
-	res := map[string]bool{}
-	demon, ok := state.Players[state.DemonID]
-	if !ok || !demon.Alive || demon.TrueRole != "nodashii" {
-		return res
-	}
-	if demon.IsPoisoned ||
-		(state.SnV != nil && (state.SnV.SweetheartDrunkID == state.DemonID || state.SnV.PhilosopherDrunkID == state.DemonID)) ||
-		(state.BMR != nil && (state.BMR.DrunkTurns[state.DemonID] > 0 || state.BMR.MinstrelDrunkActive || state.BMR.PukkaPoisonedID == state.DemonID)) ||
-		(state.Exp != nil && state.Exp.WidowPoisonedID == state.DemonID && isWidowActiveRaw(state)) {
-		return res
-	}
-	idx := -1
-	for i, uid := range state.SeatOrder {
-		if uid == state.DemonID {
-			idx = i
-			break
+	for uid, p := range state.Players {
+		if p.Alive && !p.IsDM && p.TrueRole == "vortox" && !isSnVMalfunctioning(state, uid) {
+			return true
 		}
 	}
-	if idx < 0 {
+	return false
+}
+
+// noDashiiPoisonedSet returns the 2 nearest Townsfolk neighbors (clockwise & counterclockwise) of each healthy No Dashii.
+func noDashiiPoisonedSet(state State) map[string]bool {
+	res := map[string]bool{}
+	n := len(state.SeatOrder)
+	if n == 0 {
 		return res
 	}
-	n := len(state.SeatOrder)
-	// Counterclockwise nearest Townsfolk
-	for step := 1; step < n; step++ {
-		uid := state.SeatOrder[(idx-step+n)%n]
-		if p, ok := state.Players[uid]; ok {
-			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
-				res[uid] = true
+	for demonUID, demon := range state.Players {
+		if !demon.Alive || demon.IsDM || demon.TrueRole != "nodashii" {
+			continue
+		}
+		if demon.IsPoisoned ||
+			(state.SnV != nil && (state.SnV.SweetheartDrunkID == demonUID || state.SnV.PhilosopherDrunkID == demonUID)) ||
+			(state.BMR != nil && (state.BMR.DrunkTurns[demonUID] > 0 || (state.BMR.MinstrelDrunkActive && isSourceRoleActiveRaw(state, "minstrel")) || (state.BMR.PukkaPoisonedID == demonUID && isSourceRoleActiveRaw(state, "pukka")))) ||
+			(state.Exp != nil && state.Exp.WidowPoisonedID == demonUID && isWidowActiveRaw(state)) {
+			continue
+		}
+		idx := -1
+		for i, uid := range state.SeatOrder {
+			if uid == demonUID {
+				idx = i
 				break
 			}
 		}
-	}
-	// Clockwise nearest Townsfolk
-	for step := 1; step < n; step++ {
-		uid := state.SeatOrder[(idx+step)%n]
-		if p, ok := state.Players[uid]; ok {
-			if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
-				res[uid] = true
-				break
+		if idx < 0 {
+			continue
+		}
+		// Counterclockwise nearest Townsfolk
+		for step := 1; step < n; step++ {
+			uid := state.SeatOrder[(idx-step+n)%n]
+			if p, ok := state.Players[uid]; ok {
+				if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
+					res[uid] = true
+					break
+				}
+			}
+		}
+		// Clockwise nearest Townsfolk
+		for step := 1; step < n; step++ {
+			uid := state.SeatOrder[(idx+step)%n]
+			if p, ok := state.Players[uid]; ok {
+				if r := game.GetRoleByID(p.TrueRole); r != nil && r.Type == game.RoleTownsfolk {
+					res[uid] = true
+					break
+				}
 			}
 		}
 	}
@@ -282,6 +288,9 @@ func handleArtistAsk(state State, cmd types.CommandEnvelope, judge game.Storytel
 func handleJugglerGuess(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
 	if !isDaytimePhase(state.Phase) {
 		return nil, nil, fmt.Errorf("juggler can only guess during daytime")
+	}
+	if state.DayCount > 1 {
+		return nil, nil, fmt.Errorf("juggler can only guess on Day 1")
 	}
 	if !editionAllowsRole(state, "juggler") {
 		return nil, nil, fmt.Errorf("juggler is not available in this edition")
@@ -754,10 +763,12 @@ func resolveNightSnVPre(state State, cmd types.CommandEnvelope) ([]types.Event, 
 						if newRole.Type == game.RoleDemon {
 							pithagCreatedDemon = true
 							oldDemon := state.DemonID
-							state.DemonID = targetID
-							events = append(events, newEvent(cmd, "demon.changed", map[string]string{
-								"old_demon": oldDemon, "new_demon": targetID, "reason": "pithag",
-							}))
+							if tp.Alive {
+								state.DemonID = targetID
+								events = append(events, newEvent(cmd, "demon.changed", map[string]string{
+									"old_demon": oldDemon, "new_demon": targetID, "reason": "pithag",
+								}))
+							}
 						} else if wasDemon {
 							otherDemon := ""
 							for uid, pl := range state.Players {
@@ -823,15 +834,16 @@ func resolveNightSnVDemon(state State, cmd types.CommandEnvelope, judge game.Sto
 					}
 					if tid != "" && hasEffectiveAbility(state, tid, "mayor") && !isSnVMalfunctioning(state, tid) {
 						bounceTarget, bounced, _ := decideMayorBounceTarget(tid, state.DemonID, "", "", "", state, judge)
-						if bounced && bounceTarget != "" {
-							if bp, bok := state.Players[bounceTarget]; bok && bp.Alive {
-								bp.Alive = false
-								state.Players[bounceTarget] = bp
-								events = append(events, newEvent(cmd, "player.died", map[string]string{
-									"user_id": bounceTarget,
-									"cause":   "demon_mayor_bounce",
-								}))
+						if bounced && bounceTarget != "" && bounceTarget != tid {
+							// Route Mayor bounce through protections & Zombuul fake-death instead of bypassing them.
+							tid = bounceTarget
+							if bp, bok := state.Players[tid]; !bok || !bp.Alive || bp.IsProtected ||
+								(hasEffectiveAbility(state, tid, "soldier") && !isSnVMalfunctioning(state, tid)) {
 								tid = ""
+							} else if state.BMR != nil {
+								if blocked, _ := isProtectedFromDeathBMR(state, tid, state.BMR, false, true); blocked {
+									tid = ""
+								}
 							}
 						}
 					}
@@ -1192,12 +1204,10 @@ func distributeNightInfoSnV(state State, cmd types.CommandEnvelope, judge game.S
 		}
 	}
 
-	// 8. Juggler (night 2): count how many Day 1 guesses were correct
+	// 8. Juggler (night 2): official SnV rule — dead Juggler loses ability and learns nothing.
 	if !isFirstNight && snv.JugglerUserID != "" && len(snv.JugglerGuesses) > 0 && !snv.JugglerScored {
 		snv.JugglerScored = true
-		// BOTC rule: a dead Juggler still learns how many Day 1 guesses were correct,
-		// so do not gate this info on the Juggler being alive.
-		if _, exists := state.Players[snv.JugglerUserID]; exists {
+		if jp, exists := state.Players[snv.JugglerUserID]; exists && jp.Alive {
 			correct := 0
 			for _, g := range snv.JugglerGuesses {
 				if tp, ok := state.Players[g.UserID]; ok && tp.TrueRole == g.RoleID {
@@ -1421,6 +1431,10 @@ func pickRandomRoleByEditionAndTeam(edition string, team game.Team, exclude stri
 // living sober Mutant via SnVStorytellerJudge("madness_check"). Only runs for those exact players
 // (zero LLM calls for ordinary players) and executes the player if they blatantly broke madness.
 func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message string, judge game.StorytellerJudge) []types.Event {
+	return checkSnVMadnessPublicChatCtx(context.Background(), state, cmd, message, judge)
+}
+
+func checkSnVMadnessPublicChatCtx(ctx context.Context, state State, cmd types.CommandEnvelope, message string, judge game.StorytellerJudge) []types.Event {
 	if !isDaytimePhase(state.Phase) || hasExecutionToday(state) || judge == nil {
 		return nil
 	}
@@ -1449,7 +1463,7 @@ func checkSnVMadnessPublicChat(state State, cmd types.CommandEnvelope, message s
 		return nil
 	}
 	board := game.BuildBoardSnapshot(buildGameContextWithJudge(state, judge))
-	expectedRole, reasoning := findMadnessViolation(snvJudge, board, cmd.ActorUserID, msg, expectedRoles)
+	expectedRole, reasoning := findMadnessViolationCtx(ctx, snvJudge, board, cmd.ActorUserID, msg, expectedRoles)
 	if expectedRole == "" {
 		return nil
 	}

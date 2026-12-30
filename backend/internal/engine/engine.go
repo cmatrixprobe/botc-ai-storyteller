@@ -8,6 +8,7 @@
 package engine
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,13 @@ func HandleCommand(state State, cmd types.CommandEnvelope) ([]types.Event, *type
 }
 
 func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
+	return HandleCommandWithJudgeCtx(context.Background(), state, cmd, judge)
+}
+
+func HandleCommandWithJudgeCtx(ctx context.Context, state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if cmd.Type == "reset_room" {
 		return handleResetRoom(state, cmd)
 	}
@@ -79,7 +87,7 @@ func HandleCommandWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 	case "start_game":
 		return handleStartGameWithJudge(state, cmd, judge)
 	case "public_chat":
-		return handlePublicChatWithJudge(state, cmd, judge)
+		return handlePublicChatWithJudgeCtx(ctx, state, cmd, judge)
 	case "whisper":
 		return handleWhisper(state, cmd)
 	case "evil_team_chat":
@@ -436,9 +444,64 @@ func handleClaimSeat(state State, cmd types.CommandEnvelope) ([]types.Event, *ty
 	return []types.Event{newEvent(cmd, "seat.claimed", map[string]string{"seat_number": seatNum})}, acceptedResult(cmd.CommandID), nil
 }
 
+func isPrivilegedActor(state State, userID string) bool {
+	return userID == state.OwnerID || state.Players[userID].IsDM || userID == "autodm"
+}
+
+func hasAnyEffectiveAbility(state State, roleID string) bool {
+	for uid, p := range state.Players {
+		if p.Alive && !p.IsDM && hasEffectiveAbility(state, uid, roleID) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateNightActionTargets(state State, actorID, roleID string, targetIDs []string, targetRole string) error {
+	if len(targetIDs) == 0 {
+		return nil
+	}
+	switch roleID {
+	case "monk":
+		if targetIDs[0] == actorID {
+			return fmt.Errorf("僧侣不能保护自己")
+		}
+	case "butler":
+		if targetIDs[0] == actorID {
+			return fmt.Errorf("管家不能选择自己作为主人")
+		}
+	case "dreamer", "seamstress", "chambermaid":
+		for _, tid := range targetIDs {
+			if tid == actorID {
+				return fmt.Errorf("该角色不能选择自己")
+			}
+		}
+	case "sailor":
+		if tp, ok := state.Players[targetIDs[0]]; !ok || !tp.Alive {
+			return fmt.Errorf("水手只能选择存活玩家")
+		}
+	case "devilsadvocate":
+		if tp, ok := state.Players[targetIDs[0]]; !ok || !tp.Alive {
+			return fmt.Errorf("魔鬼代言人只能选择存活玩家")
+		}
+		if state.BMR != nil && state.BMR.DALastTarget != "" && targetIDs[0] == state.BMR.DALastTarget {
+			return fmt.Errorf("魔鬼代言人不能连续两晚选择同一名玩家")
+		}
+	case "exorcist":
+		if state.BMR != nil && state.BMR.ExorcistLastTarget != "" && targetIDs[0] == state.BMR.ExorcistLastTarget {
+			return fmt.Errorf("驱魔人不能连续两晚选择同一名玩家")
+		}
+	}
+	_ = targetRole
+	return nil
+}
+
 func handleRoomSettings(state State, cmd types.CommandEnvelope) ([]types.Event, *types.CommandResult, error) {
 	if state.Phase != PhaseLobby {
 		return nil, nil, fmt.Errorf("cannot change settings after game started")
+	}
+	if state.OwnerID != "" && !isPrivilegedActor(state, cmd.ActorUserID) {
+		return nil, nil, fmt.Errorf("只有房主或说书人可以修改房间设置")
 	}
 
 	var payload map[string]string
@@ -508,6 +571,9 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 	if state.Phase != PhaseLobby {
 		return nil, nil, fmt.Errorf("cannot start game outside lobby")
 	}
+	if state.OwnerID != "" && !isPrivilegedActor(state, cmd.ActorUserID) {
+		return nil, nil, fmt.Errorf("只有房主或说书人可以开始游戏")
+	}
 
 	// Count non-DM players
 	playerCount := 0
@@ -537,8 +603,10 @@ func handleStartGameWithJudge(state State, cmd types.CommandEnvelope, judge game
 		return nil, nil, err
 	}
 	var customRoles []string
-	if cr, ok := payload["custom_roles"]; ok && cr != "" {
-		_ = json.Unmarshal([]byte(cr), &customRoles)
+	if isPrivilegedActor(state, cmd.ActorUserID) || state.OwnerID == "" {
+		if cr, ok := payload["custom_roles"]; ok && cr != "" {
+			_ = json.Unmarshal([]byte(cr), &customRoles)
+		}
 	}
 
 	// Use SetupAgent to assign roles (with optional AI Storyteller opening balance)
@@ -736,6 +804,10 @@ func handlePublicChat(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 }
 
 func handlePublicChatWithJudge(state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
+	return handlePublicChatWithJudgeCtx(context.Background(), state, cmd, judge)
+}
+
+func handlePublicChatWithJudgeCtx(ctx context.Context, state State, cmd types.CommandEnvelope, judge game.StorytellerJudge) ([]types.Event, *types.CommandResult, error) {
 	var payload map[string]string
 	_ = json.Unmarshal(cmd.Payload, &payload)
 	if payload == nil {
@@ -763,7 +835,7 @@ func handlePublicChatWithJudge(state State, cmd types.CommandEnvelope, judge gam
 		applyEventsToState(&state, mezEvents)
 	}
 	// SnV Cerenovus / Mutant madness listener: only invokes LLM for the active mad target / sober alive Mutant!
-	events = append(events, checkSnVMadnessPublicChat(state, cmd, payload["message"], judge)...)
+	events = append(events, checkSnVMadnessPublicChatCtx(ctx, state, cmd, payload["message"], judge)...)
 	return events, acceptedResult(cmd.CommandID), nil
 }
 
@@ -883,7 +955,7 @@ func handleNominationWithJudge(state State, cmd types.CommandEnvelope, judge gam
 	// 2. If Virgin is sober & healthy AND nominator is a Townsfolk, the nominator is IMMEDIATELY EXECUTED,
 	//    consuming today's execution, clearing OnTheBlock, and ending the day (entering night)!
 	virginTriggered := false
-	if hasEffectiveAbility(state, nomineeID, "virgin") {
+	if nominee.Alive && hasEffectiveAbility(state, nomineeID, "virgin") {
 		virginUsed := false
 		for _, r := range nominee.Reminders {
 			if r == "no_ability" {
@@ -918,7 +990,7 @@ func handleNominationWithJudge(state State, cmd types.CommandEnvelope, judge gam
 	}
 
 	// SnV hooks on nomination (works across ALL editions containing Witch / Town Crier, not only snv — E02!)
-	if state.SnV != nil || hasEffectiveAbility(state, actorID, "towncrier") {
+	if state.SnV != nil || hasAnyEffectiveAbility(state, "towncrier") {
 		snv := ensureSnVState(&state).Copy()
 		snvDirty := false
 		if r := game.GetRoleByID(nominator.TrueRole); r != nil && r.Type == game.RoleMinion {
@@ -1307,6 +1379,15 @@ func handleResolveNomination(state State, cmd types.CommandEnvelope) ([]types.Ev
 	if state.Nomination == nil {
 		return nil, nil, fmt.Errorf("no active nomination")
 	}
+	if state.Nomination.Resolved {
+		return nil, nil, fmt.Errorf("nomination already resolved")
+	}
+	if state.SubPhase != SubPhaseVoting {
+		return nil, nil, fmt.Errorf("cannot resolve nomination outside voting phase")
+	}
+	if state.OwnerID != "" && !isPrivilegedActor(state, cmd.ActorUserID) {
+		return nil, nil, fmt.Errorf("只有房主或说书人可以结算提名投票")
+	}
 
 	_, events := resolveVoteAndCheckWin(state, cmd)
 	return events, acceptedResult(cmd.CommandID), nil
@@ -1372,6 +1453,10 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 		effectiveRoleID = player.Role
 	}
 
+	if err := validateNightActionTargets(state, cmd.ActorUserID, effectiveRoleID, targetIDs, payload["target_role"]); err != nil {
+		return nil, nil, err
+	}
+
 	events := []types.Event{}
 	targetsJSON, _ := json.Marshal(targetIDs)
 	completionPayload := map[string]string{
@@ -1390,6 +1475,55 @@ func handleAbilityWithJudge(state State, cmd types.CommandEnvelope, judge game.S
 	if len(state.NightActions) > 0 {
 		workingState := state.Copy()
 		applyEventsToState(&workingState, []types.Event{completionEvent})
+
+		// Philosopher same-night wake: apply chosen Good role immediately and enqueue its night action if applicable.
+		if effectiveRoleID == "philosopher" && payload["target_role"] != "" {
+			tr := payload["target_role"]
+			snv := ensureSnVState(&workingState).Copy()
+			if !snv.PhilosopherUsed {
+				if r := game.GetRoleByID(tr); r != nil && r.Team == game.TeamGood {
+					snv.PhilosopherUsed = true
+					snv.PhilosopherID = cmd.ActorUserID
+					snv.PhilosopherAbilityRole = tr
+					if !isPlayerMalfunctioning(workingState, cmd.ActorUserID) {
+						for uid, p := range workingState.Players {
+							if uid != cmd.ActorUserID && p.TrueRole == tr {
+								snv.PhilosopherDrunkID = uid
+								snv.AbnormalCount++
+								break
+							}
+						}
+						if tr == "fortuneteller" {
+							rhEvs := ensureRedHerringAssignedEvent(&workingState, cmd, cmd.ActorUserID)
+							events = append(events, rhEvs...)
+							applyEventsToState(&workingState, rhEvs)
+						}
+					}
+					patchEv := emitSnVPatchEvent(cmd, snv)
+					events = append(events, patchEv)
+					applyEventsToState(&workingState, []types.Event{patchEv})
+
+					isFirst := workingState.Phase == PhaseFirstNight
+					order := r.OtherNightOrder
+					actType := string(r.NightActionType)
+					if isFirst {
+						order = r.FirstNightOrder
+						actType = string(r.FirstNightActionType)
+					}
+					if order > 0 && actType != "" && actType != string(game.ActionNoAction) {
+						qEv := newEvent(cmd, "night.action.queued", map[string]string{
+							"user_id":     cmd.ActorUserID,
+							"role_id":     tr,
+							"order":       fmt.Sprintf("%d", order),
+							"action_type": actType,
+						})
+						events = append(events, qEv)
+						applyEventsToState(&workingState, []types.Event{qEv})
+					}
+				}
+			}
+		}
+
 		wakeEvents, prompted := nextNightWake(&workingState, cmd, judge)
 		events = append(events, wakeEvents...)
 		if prompted {
@@ -1546,7 +1680,7 @@ func handleAdvancePhaseWithJudge(state State, cmd types.CommandEnvelope, judge g
 			state.OnTheBlock = nil
 		}
 
-		preNightWinEvents := checkWinCondition(state, cmd)
+		preNightWinEvents := checkWinConditionAtDusk(state, cmd)
 		if len(preNightWinEvents) > 0 {
 			events = append(events, preNightWinEvents...)
 			applyEventsToState(&state, preNightWinEvents)
@@ -1739,21 +1873,40 @@ func handleSlayerShot(state State, cmd types.CommandEnvelope) ([]types.Event, *t
 		}))
 	}
 
-	if isTrueSlayer && targetID == state.DemonID && target.Alive && !isPlayerMalfunctioning(state, cmd.ActorUserID) {
-		playerDiedEvent := newEvent(cmd, "player.died", map[string]string{
-			"user_id": targetID,
-			"cause":   "slayer",
-		})
-		postShotEvents = append(postShotEvents, playerDiedEvent)
+	slayerTargetMatches := isDemonRoleType(target.TrueRole)
+	if !slayerTargetMatches && hasEffectiveAbility(state, targetID, "recluse") && !isPlayerMalfunctioning(state, targetID) {
+		// Official TB rule: a sober Recluse may register as a Demon and be killed by the Slayer.
+		slayerTargetMatches = true
+	}
+	if isTrueSlayer && slayerTargetMatches && target.Alive && !isPlayerMalfunctioning(state, cmd.ActorUserID) {
+		protected := false
+		if state.BMR != nil {
+			if blocked, _ := isProtectedFromDeathBMR(state, targetID, state.BMR, false, false); blocked {
+				protected = true
+			}
+		}
+		if !protected {
+			playerDiedEvent := newEvent(cmd, "player.died", map[string]string{
+				"user_id": targetID,
+				"cause":   "slayer",
+			})
+			postShotEvents = append(postShotEvents, playerDiedEvent)
 
-		resolvedState := state.Copy()
-		applyEventsToState(&resolvedState, []types.Event{playerDiedEvent})
-		winEvents := checkWinCondition(resolvedState, cmd)
-		postShotEvents = append(postShotEvents, winEvents...)
+			if target.TrueRole == "zombuul" && (state.BMR == nil || !state.BMR.ZombuulFakeDead) && !isPlayerMalfunctioning(state, targetID) {
+				bmrCopy := ensureBMRState(&state).Copy()
+				bmrCopy.ZombuulFakeDead = true
+				postShotEvents = append(postShotEvents, emitBMRPatchEvent(cmd, bmrCopy))
+			}
 
-		// Official BotC rule (F04): Slayer shot is NOT an execution — if Scarlet Woman inherits,
-		// the game stays in the SAME daytime phase (do NOT force phase.night!).
-		shotResult = "killed"
+			resolvedState := state.Copy()
+			applyEventsToState(&resolvedState, postShotEvents)
+			winEvents := checkWinCondition(resolvedState, cmd)
+			postShotEvents = append(postShotEvents, winEvents...)
+
+			// Official BotC rule (F04): Slayer shot is NOT an execution — if Scarlet Woman inherits,
+			// the game stays in the SAME daytime phase (do NOT force phase.night!).
+			shotResult = "killed"
+		}
 	}
 
 	events := []types.Event{newEvent(cmd, "slayer.shot", map[string]string{
@@ -1845,10 +1998,24 @@ func handleSetTimer(state State, cmd types.CommandEnvelope) ([]types.Event, *typ
 }
 
 func checkWinCondition(state State, cmd types.CommandEnvelope) []types.Event {
+	return checkWinConditionOpts(state, cmd, false)
+}
+
+func checkWinConditionAtDusk(state State, cmd types.CommandEnvelope) []types.Event {
+	return checkWinConditionOpts(state, cmd, true)
+}
+
+func checkWinConditionOpts(state State, cmd types.CommandEnvelope, atDusk bool) []types.Event {
 	// Create a copy and apply pending changes
 	stateCopy := state.Copy()
 
-	ended, winner, reason := stateCopy.CheckWinCondition()
+	var ended bool
+	var winner, reason string
+	if atDusk {
+		ended, winner, reason = stateCopy.CheckWinConditionAtDusk()
+	} else {
+		ended, winner, reason = stateCopy.CheckWinCondition()
+	}
 	if ended {
 		return []types.Event{newEvent(cmd, "game.ended", map[string]string{
 			"winner": winner,

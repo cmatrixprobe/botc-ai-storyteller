@@ -220,9 +220,11 @@ func (c *CachingJudge) do(ctx context.Context, key string, fn func(context.Conte
 
 	c.misses.Add(1)
 
-	// Run underlying LLM call using a detached deadline if caller cancels? No: respect caller ctx
-	// so room shutdown cancels cleanly; failed calls are purged from cache immediately.
-	val, err := fn(ctx)
+	// Detach singleflight execution from an individual caller's cancellation (e.g. async prefetch timeout)
+	// with its own bounded deadline so joining real commands don't spuriously receive prefetch ctx.Err().
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	val, err := fn(workCtx)
 
 	c.mu.Lock()
 	entry.val = val
@@ -309,14 +311,14 @@ func buildMalfunctionKey(req game.MalfunctionInfoRequest) string {
 
 func buildMisregistrationKey(req game.MisregistrationRequest) string {
 	return fmt.Sprintf("misreg|%s|n%d|d%d|%s|%s|%s|%s|need=%t|allow=%s",
-		rosterDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
+		boardDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
 		req.SubjectUserID, req.SubjectRole, req.ObserverUserID, req.ObserverRole,
 		req.NeedSpecificRole, sortedJoin(req.AllowedRoleIDs))
 }
 
 func buildMayorBounceKey(req game.MayorBounceRequest) string {
 	return fmt.Sprintf("mayor|%s|n%d|d%d|%s|%s|cand=%s",
-		rosterDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
+		boardDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
 		req.MayorUserID, req.DemonUserID, sortedJoin(req.CandidateTargetIDs))
 }
 
@@ -325,7 +327,7 @@ func buildBMRKey(req game.BMRDecisionRequest) string {
 		return fmt.Sprintf("bmr|gossip|%s|%s|%s|%s", boardDigest(req.Board), req.ActorUserID, sortedJoin(req.CandidateUserIDs), req.Statement)
 	}
 	return fmt.Sprintf("bmr|%s|%s|n%d|d%d|%s|cand=%s|stmt=%s",
-		req.Kind, rosterDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
+		req.Kind, boardDigest(req.Board), req.Board.NightNumber, req.Board.DayNumber,
 		req.ActorUserID, sortedJoin(req.CandidateUserIDs), req.Statement)
 }
 

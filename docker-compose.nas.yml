@@ -14,7 +14,7 @@ services:
     container_name: botc-ai-storyteller
     restart: unless-stopped
     ports:
-      - "${HOST_PORT:-18080}:8080"
+      - "${BIND_HOST:-127.0.0.1}:${HOST_PORT:-18080}:8080"
     env_file:
       - .env.nas
     environment:
@@ -39,15 +39,12 @@ services:
       retries: 3
       start_period: 10s
 
-volumes:
-  botc_data:
-
   # ---------------------------------------------------------------------------
   # 可选：如果需要 NAS 重启后依然保留历史对局与复盘，取消下方注释，
   # 并在 .env.nas 中设置 MySQL 连接串 DB_DSN（使用自定义密码）
   # ---------------------------------------------------------------------------
   # botc-mysql:
-  #   image: mysql:8.0
+  #   image: mysql:8.0.41
   #   container_name: botc-mysql
   #   restart: unless-stopped
   #   environment:
@@ -58,6 +55,7 @@ volumes:
   #   volumes:
   #     - ./backend/db/migrations:/docker-entrypoint-initdb.d:ro
   #     - botc_mysql_data:/var/lib/mysql
-  #
-  # volumes:
-  #   botc_mysql_data:
+
+volumes:
+  botc_data:
+  # botc_mysql_data:

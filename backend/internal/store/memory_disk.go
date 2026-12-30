@@ -213,11 +213,28 @@ func (m *memBackend) persistMetaLocked() {
 	if err := os.MkdirAll(m.persistDir, 0o755); err != nil {
 		return
 	}
-	tmp := filepath.Join(m.persistDir, "meta.json.tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	tmpFile, err := os.CreateTemp(m.persistDir, "meta-*.json.tmp")
+	if err != nil {
 		return
 	}
-	_ = os.Rename(tmp, filepath.Join(m.persistDir, "meta.json"))
+	tmpName := tmpFile.Name()
+	if _, err := tmpFile.Write(b); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, filepath.Join(m.persistDir, "meta.json")); err != nil {
+		_ = os.Remove(tmpName)
+	}
 }
 
 // persistEventsLocked appends the new events (and optional snapshot) to disk.

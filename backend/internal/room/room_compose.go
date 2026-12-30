@@ -35,6 +35,9 @@ func (ra *RoomActor) enrichStartGame(ctx context.Context, cmd types.CommandEnvel
 	}
 
 	state := ra.GetState()
+	if cmd.ActorUserID != state.OwnerID && !state.Players[cmd.ActorUserID].IsDM && cmd.ActorUserID != "autodm" {
+		return cmd // Engine will reject unauthorized start_game without wasting composer call
+	}
 	playerCount := 0
 	for _, p := range state.Players {
 		if !p.IsDM {

@@ -31,10 +31,12 @@ func NewSummarizer(router *llm.Router) *Summarizer {
 // SummarizeGameState creates a summary of current game state.
 func (s *Summarizer) SummarizeGameState(ctx context.Context, gs GameStateView, forDM bool) (string, error) {
 	prompt := "Create a game state summary."
+	stateText := FormatPublicGameState(gs)
 	if forDM {
 		prompt = "Create a comprehensive game state summary for the Storyteller."
+		stateText = FormatGameState(gs)
 	}
-	systemPrompt := fmt.Sprintf("%s\n\nCurrent state:\n%s", summarizerPrompt, FormatGameState(gs))
+	systemPrompt := fmt.Sprintf("%s\n\nCurrent state:\n%s", summarizerPrompt, stateText)
 	return s.router.SimpleChat(ctx, llm.TaskSummarize, systemPrompt, prompt)
 }
 

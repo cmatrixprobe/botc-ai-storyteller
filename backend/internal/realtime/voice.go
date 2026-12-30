@@ -299,6 +299,14 @@ func (h *VoiceHub) RelaySignal(roomID, fromUserID string, sig VoiceSignalPayload
 	if sig.ToUserID == "" || sig.ToUserID == fromUserID {
 		return false
 	}
+	switch sig.SignalType {
+	case "offer", "answer", "ice":
+	default:
+		return false
+	}
+	if len(sig.SDP) > 32*1024 || len(sig.Candidate) > 4*1024 {
+		return false
+	}
 	h.mu.RLock()
 	vr, ok := h.rooms[roomID]
 	if !ok {

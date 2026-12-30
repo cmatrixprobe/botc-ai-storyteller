@@ -22,6 +22,20 @@ func WithAccessPasscode(passcode string) ServerOption {
 	}
 }
 
+// WithAllowedOrigins sets an explicit CORS origin allowlist.
+func WithAllowedOrigins(origins []string) ServerOption {
+	return func(s *Server) {
+		s.allowedOrigins = origins
+	}
+}
+
+// WithSwaggerEnabled toggles mounting /swagger/*.
+func WithSwaggerEnabled(enabled bool) ServerOption {
+	return func(s *Server) {
+		s.swaggerEnabled = enabled
+	}
+}
+
 // WithStaticDir mounts a built frontend directory (e.g. frontend/dist) directly
 // on the Go HTTP server so NAS deployments only need one container and one port.
 func WithStaticDir(dir string) ServerOption {
@@ -62,6 +76,11 @@ func (s *Server) inviteTokenForRoom(roomID string) string {
 }
 
 func (s *Server) verifyRoomInvite(ctx context.Context, r *http.Request, bodyRoom, bodyToken string) bool {
+	_, ok := s.resolveVerifiedRoomInvite(ctx, r, bodyRoom, bodyToken)
+	return ok
+}
+
+func (s *Server) resolveVerifiedRoomInvite(ctx context.Context, r *http.Request, bodyRoom, bodyToken string) (string, bool) {
 	roomCode := strings.TrimSpace(bodyRoom)
 	if roomCode == "" {
 		roomCode = strings.TrimSpace(r.Header.Get("X-Invite-Room"))
@@ -71,17 +90,20 @@ func (s *Server) verifyRoomInvite(ctx context.Context, r *http.Request, bodyRoom
 		token = strings.TrimSpace(r.Header.Get("X-Invite-Token"))
 	}
 	if roomCode == "" || token == "" || s.store == nil || s.jwt == nil {
-		return false
+		return "", false
 	}
 	rm, err := s.store.FindRoomByCode(ctx, roomCode)
 	if err != nil {
-		return false
+		return "", false
 	}
 	expected := s.inviteTokenForRoom(rm.ID)
 	if expected == "" || len(token) != len(expected) {
-		return false
+		return "", false
 	}
-	return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
+	if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
+		return "", false
+	}
+	return rm.ID, true
 }
 
 func (s *Server) mountStaticSPA(r *chi.Mux) {

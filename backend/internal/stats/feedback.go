@@ -236,9 +236,29 @@ func (fs *FeedbackStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := fs.filePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	dir := filepath.Dir(fs.filePath)
+	tmpFile, err := os.CreateTemp(dir, "feedback-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, fs.filePath)
+	tmpName := tmpFile.Name()
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, fs.filePath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }

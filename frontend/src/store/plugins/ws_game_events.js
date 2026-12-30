@@ -275,7 +275,6 @@ export function processGameEvent(pe, store, { isReplay = false } = {}) {
       store.commit('timeline/clear');
       store.commit('night/clearNightInfoHistory');
       store.commit('night/clearGrimoireHistory');
-      _processedSeqs.clear();
       break;
     case 'phase.first_night':
       store.commit('game/setPhase', 'first_night');

@@ -67,7 +67,6 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 	}
 
 	viewerUserID := s.extractOptionalUserID(r)
-	viewerName := strings.TrimSpace(r.URL.Query().Get("nickname"))
 
 	rooms, err := s.store.ListRooms(r.Context())
 	if err != nil {
@@ -105,16 +104,8 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		onlineCount := 0
-		onlineSet := map[string]bool{}
 		if s.roomMgr != nil {
 			onlineCount = s.roomMgr.OnlineCount(rm.ID)
-			if viewerName != "" {
-				if ra := s.roomMgr.Get(rm.ID); ra != nil {
-					for _, uid := range ra.OnlineUserIDs() {
-						onlineSet[uid] = true
-					}
-				}
-			}
 		}
 		phase := string(st.Phase)
 		if phase == "" {
@@ -135,9 +126,7 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 		hasHumanDM := false
 		dmName := ""
 		isParticipant := false
-		canReclaim := false
 		mySeat := 0
-		viewerNameUsable := viewerName != "" && !strings.EqualFold(viewerName, "Player") && !strings.HasPrefix(viewerName, "玩家")
 		for uid, p := range st.Players {
 			if p.IsDM {
 				hasHumanDM = true
@@ -149,13 +138,6 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 				isParticipant = true
 				mySeat = p.SeatNumber
 			}
-			if viewerNameUsable && !p.IsDM && !strings.HasPrefix(uid, "bot-") && !onlineSet[uid] &&
-				strings.EqualFold(strings.TrimSpace(p.Name), viewerName) {
-				canReclaim = true
-			}
-		}
-		if isParticipant {
-			canReclaim = false
 		}
 
 		ed := st.Edition
@@ -178,11 +160,9 @@ func (s *Server) listActiveRooms(w http.ResponseWriter, r *http.Request) {
 			HasHumanDM:    hasHumanDM,
 			DMName:        dmName,
 			CanSpectate:   phase != string(engine.PhaseLobby) && !isParticipant,
-			CanReclaim:    canReclaim,
 			IsParticipant: isParticipant,
 			MySeat:        mySeat,
 			CreatedAt:     rm.CreatedAt.UnixMilli(),
-			InviteToken:   s.inviteTokenForRoom(rm.ID),
 		})
 	}
 

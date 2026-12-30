@@ -15,15 +15,15 @@ func handleNicknameReclaim(state State, cmd types.CommandEnvelope, name string) 
 	if state.Phase == PhaseEnded || !exists || old.IsDM || oldID == cmd.ActorUserID || strings.HasPrefix(oldID, "bot-") {
 		return nil, nil, fmt.Errorf("原座位当前不可回座")
 	}
-	if name == "" || !strings.EqualFold(strings.TrimSpace(old.Name), name) {
-		return nil, nil, fmt.Errorf("原座位昵称已变更")
+	if name == "" {
+		name = strings.TrimSpace(old.Name)
 	}
 	if len([]rune(name)) > 20 {
 		name = string([]rune(name)[:20])
 	}
 	ev := newEvent(cmd, "seat.rebound", map[string]string{
 		"old_user_id": oldID, "new_user_id": cmd.ActorUserID, "name": name,
-		"seat_number": fmt.Sprintf("%d", old.SeatNumber), "reason": "reclaimed_same_nickname",
+		"seat_number": fmt.Sprintf("%d", old.SeatNumber), "reason": "reclaimed_recovery_token",
 	})
 	return []types.Event{ev}, acceptedResult(cmd.CommandID), nil
 }

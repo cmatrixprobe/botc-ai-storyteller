@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -22,11 +23,13 @@ type GeminiClient struct {
 	model      string
 	httpClient *http.Client
 	baseURL    string
+	cb         *circuitBreaker
 }
 
 // GeminiConfig holds Gemini client configuration.
 type GeminiConfig struct {
 	APIKey     string
+	BaseURL    string
 	Model      string
 	Timeout    time.Duration
 	HTTPSProxy string
@@ -35,10 +38,14 @@ type GeminiConfig struct {
 // NewGeminiClient creates a new Gemini client.
 func NewGeminiClient(cfg GeminiConfig) *GeminiClient {
 	if cfg.Timeout == 0 {
-		cfg.Timeout = 60 * time.Second
+		cfg.Timeout = 30 * time.Second
 	}
 	if cfg.Model == "" {
-		cfg.Model = "gemini-3-flash-preview" // FIX-9a: default to Gemini 3 Flash
+		cfg.Model = "gemini-2.5-flash"
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = "https://generativelanguage.googleapis.com/v1beta"
 	}
 
 	httpClient := &http.Client{
@@ -57,7 +64,8 @@ func NewGeminiClient(cfg GeminiConfig) *GeminiClient {
 		apiKey:     cfg.APIKey,
 		model:      cfg.Model,
 		httpClient: httpClient,
-		baseURL:    "https://generativelanguage.googleapis.com/v1beta",
+		baseURL:    baseURL,
+		cb:         newCircuitBreaker(),
 	}
 }
 
@@ -226,17 +234,17 @@ func (c *GeminiClient) Chat(ctx context.Context, messages []Message, tools []Too
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", c.baseURL, c.model, c.apiKey)
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+	if !c.cb.allow() {
+		return nil, fmt.Errorf("gemini circuit breaker open")
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
 
-	// FIX-9c: Retry with exponential backoff for transient errors (429, 5xx)
+	// Send API key in header rather than URL query so transport errors never leak secrets into logs.
+	endpoint := fmt.Sprintf("%s/models/%s:generateContent", c.baseURL, c.model)
+
+	// Retry with exponential backoff for transient errors (429, 5xx)
 	var resp *http.Response
 	var respBody []byte
-	maxRetries := 3
+	const maxRetries = 2
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			backoff := time.Duration(1<<uint(attempt-1)) * time.Second
@@ -245,25 +253,36 @@ func (c *GeminiClient) Chat(ctx context.Context, messages []Message, tools []Too
 				return nil, ctx.Err()
 			case <-time.After(backoff):
 			}
-			// Recreate request body for retry
-			httpReq, _ = http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
-			httpReq.Header.Set("Content-Type", "application/json")
+		}
+		httpReq, reqErr := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
+		if reqErr != nil {
+			return nil, fmt.Errorf("create request: %w", reqErr)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if c.apiKey != "" {
+			httpReq.Header.Set("x-goog-api-key", c.apiKey)
 		}
 		resp, err = c.httpClient.Do(httpReq)
 		if err != nil {
-			if attempt == maxRetries {
-				return nil, fmt.Errorf("http request (after %d retries): %w", maxRetries, err)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if !isTransientTransportErr(err) || attempt == maxRetries {
+				c.cb.recordFailure()
+				return nil, fmt.Errorf("http request (attempt %d): %w", attempt+1, err)
 			}
 			continue
 		}
-		respBody, err = io.ReadAll(resp.Body)
+		respBody, err = io.ReadAll(io.LimitReader(resp.Body, maxLLMResponseBytes))
 		resp.Body.Close()
 		if err != nil {
+			c.cb.recordFailure()
 			return nil, fmt.Errorf("read response: %w", err)
 		}
 		// Retry on 429 (rate limit) or 5xx (server error)
 		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
 			if attempt == maxRetries {
+				c.cb.recordFailure()
 				return nil, fmt.Errorf("API error %d (after %d retries): %s", resp.StatusCode, maxRetries, string(respBody))
 			}
 			continue
@@ -272,6 +291,7 @@ func (c *GeminiClient) Chat(ctx context.Context, messages []Message, tools []Too
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		c.cb.recordFailure()
 		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
 	}
 
@@ -279,6 +299,7 @@ func (c *GeminiClient) Chat(ctx context.Context, messages []Message, tools []Too
 	if err := json.Unmarshal(respBody, &geminiResp); err != nil {
 		return nil, fmt.Errorf("unmarshal response: %w", err)
 	}
+	c.cb.recordSuccess()
 
 	// Convert Gemini response to standard format
 	return c.convertResponse(geminiResp)

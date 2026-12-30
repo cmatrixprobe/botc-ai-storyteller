@@ -21,14 +21,15 @@ type Config struct {
 	// persisted to history/leaderboard, e.g. QA or test accounts. Env: HISTORY_EXCLUDE_NICKNAMES (comma separated).
 	HistoryExcludeNicknames []string
 	AccessPasscode          string // Optional shared passcode to protect public-internet deployments & LLM quota
+	AllowedOrigins          []string
 	WSReadBufferSize        int
 	WSWriteBufferSize       int
 	DBDSN                   string
-	RedisAddr               string
 	JWTSecret               string
 	SnapshotInterval        int64
 	PrometheusAddr          string
 	TraceStdout             bool
+	SwaggerEnabled          bool
 
 	// RabbitMQ configuration
 	RabbitMQURL string
@@ -200,14 +201,15 @@ func Load() Config {
 		DataDir:                 getEnv("DATA_DIR", "./data"),
 		HistoryExcludeNicknames: splitCSV(getEnv("HISTORY_EXCLUDE_NICKNAMES", "")),
 		AccessPasscode:          strings.TrimSpace(getEnv("ACCESS_PASSCODE", "")),
+		AllowedOrigins:          splitCSV(getEnv("ALLOWED_ORIGINS", "")),
 		WSReadBufferSize:        getEnvInt("WS_READ_BUFFER", 4096),
 		WSWriteBufferSize:       getEnvInt("WS_WRITE_BUFFER", 4096),
 		DBDSN:                   getEnv("DB_DSN", "memory"),
-		RedisAddr:               getEnv("REDIS_ADDR", ""),
-		JWTSecret:               getEnv("JWT_SECRET", "dev-secret-change"),
+		JWTSecret:               strings.TrimSpace(getEnv("JWT_SECRET", "")),
 		SnapshotInterval:        int64(getEnvInt("SNAPSHOT_INTERVAL", 50)),
-		PrometheusAddr:          getEnv("PROM_ADDR", ":9090"),
+		PrometheusAddr:          getEnv("PROM_ADDR", ""),
 		TraceStdout:             getEnvBool("TRACE_STDOUT", false),
+		SwaggerEnabled:          getEnvBool("SWAGGER_ENABLED", false),
 
 		// RabbitMQ (empty = disabled, falls back to direct in-process async execution)
 		RabbitMQURL: getEnv("RABBITMQ_URL", ""),

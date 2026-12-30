@@ -457,15 +457,72 @@ func parseComposeResponseWithAnchors(raw string, edition game.Edition, expectedC
 	}, nil
 }
 
-// extractJSON finds the first JSON object in a string.
+// extractJSON strips reasoning <think> blocks and finds the last valid balanced JSON object.
 func extractJSON(s string) string {
-	start := strings.Index(s, "{")
+	// Strip <think>...</think> blocks emitted by reasoning models.
+	cleaned := s
+	for {
+		start := strings.Index(cleaned, "<think>")
+		if start < 0 {
+			break
+		}
+		end := strings.Index(cleaned[start:], "</think>")
+		if end < 0 {
+			cleaned = cleaned[:start]
+			break
+		}
+		cleaned = cleaned[:start] + cleaned[start+end+len("</think>"):]
+	}
+	// Prefer balanced JSON objects scanning outside quoted strings.
+	var best string
+	for i := 0; i < len(cleaned); i++ {
+		if cleaned[i] != '{' {
+			continue
+		}
+		depth := 0
+		inStr := false
+		escaped := false
+		for j := i; j < len(cleaned); j++ {
+			ch := cleaned[j]
+			if inStr {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if ch == '\\' {
+					escaped = true
+				} else if ch == '"' {
+					inStr = false
+				}
+				continue
+			}
+			if ch == '"' {
+				inStr = true
+			} else if ch == '{' {
+				depth++
+			} else if ch == '}' {
+				depth--
+				if depth == 0 {
+					cand := cleaned[i : j+1]
+					if json.Valid([]byte(cand)) {
+						best = cand
+					}
+					i = j
+					break
+				}
+			}
+		}
+	}
+	if best != "" {
+		return best
+	}
+	start := strings.Index(cleaned, "{")
 	if start < 0 {
-		return s
+		return cleaned
 	}
-	end := strings.LastIndex(s, "}")
+	end := strings.LastIndex(cleaned, "}")
 	if end < start {
-		return s
+		return cleaned
 	}
-	return s[start : end+1]
+	return cleaned[start : end+1]
 }

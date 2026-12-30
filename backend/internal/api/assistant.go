@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
@@ -39,7 +40,12 @@ type AssistantResponse struct {
 }
 
 // assistantTimeout bounds one question/answer round trip.
-const assistantTimeout = 45 * time.Second
+const (
+	assistantTimeout     = 45 * time.Second
+	maxAssistantBody     = 4 << 10
+	maxAssistantQuestion = 500
+	maxAssistantCtxLen   = 40
+)
 
 // WithAssistantRules enables the /v1/rooms/{room_id}/assistant endpoint.
 func WithAssistantRules(answerer AssistantAnswerer) ServerOption {
@@ -73,9 +79,13 @@ func (s *Server) askAssistant(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if s.assistantLimiter != nil && !s.assistantLimiter.allow(userID) {
+		http.Error(w, "提问过于频繁，请稍后再试", http.StatusTooManyRequests)
+		return
+	}
 
 	var req AssistantRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAssistantBody)).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
@@ -83,6 +93,9 @@ func (s *Server) askAssistant(w http.ResponseWriter, r *http.Request) {
 	if question == "" {
 		http.Error(w, "question is required", http.StatusBadRequest)
 		return
+	}
+	if utf8.RuneCountInString(question) > maxAssistantQuestion {
+		question = string([]rune(question)[:maxAssistantQuestion])
 	}
 
 	ra, err := s.roomMgr.GetOrCreate(r.Context(), roomID)
@@ -115,13 +128,20 @@ func (s *Server) askAssistant(w http.ResponseWriter, r *http.Request) {
 // assistantContextNote renders the optional role/team hint the frontend sends.
 func assistantContextNote(ctx map[string]string) string {
 	var parts []string
-	if v := strings.TrimSpace(ctx["roleName"]); v != "" {
+	if v := truncateRunes(strings.TrimSpace(ctx["roleName"]), maxAssistantCtxLen); v != "" {
 		parts = append(parts, "角色="+v)
 	}
-	if v := strings.TrimSpace(ctx["team"]); v != "" {
+	if v := truncateRunes(strings.TrimSpace(ctx["team"]), maxAssistantCtxLen); v != "" {
 		parts = append(parts, "阵营="+v)
 	}
 	return strings.Join(parts, "，")
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	return string([]rune(s)[:max])
 }
 
 // assistantGameStateView exposes only public room information (no true roles),

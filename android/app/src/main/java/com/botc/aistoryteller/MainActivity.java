@@ -43,6 +43,8 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.security.MessageDigest;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -105,7 +107,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setUserAgentString(settings.getUserAgentString() + " BotcAndroidApp/" + BuildConfig.VERSION_NAME);
 
         webView.addJavascriptInterface(new NativeBridge(), "BotcAndroid");
@@ -288,7 +290,7 @@ public class MainActivity extends AppCompatActivity {
         final EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setText(getServerUrl());
-        input.setHint("https://nas.liushenghan.com:8443");
+        input.setHint("https://your-server.example.com");
 
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
@@ -322,7 +324,10 @@ public class MainActivity extends AppCompatActivity {
             if (tryCheckNasUpdate(showLatestToast)) {
                 return;
             }
-            // 2. Fallback: GitHub Releases API
+            // 2. Fallback: GitHub Releases API (only if GITHUB_REPO configured)
+            if (BuildConfig.GITHUB_REPO == null || BuildConfig.GITHUB_REPO.isEmpty()) {
+                return;
+            }
             HttpURLConnection conn = null;
             try {
                 URL url = new URL("https://api.github.com/repos/" + BuildConfig.GITHUB_REPO + "/releases/latest");
@@ -359,11 +364,11 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
 
-                if (!apkUrl.isEmpty() && isNewerVersion(remoteVer, localVer)) {
+                if (!apkUrl.isEmpty() && apkUrl.startsWith("https://") && isNewerVersion(remoteVer, localVer)) {
                     final String finalApkUrl = apkUrl;
                     final String finalVer = remoteVer;
                     final String notes = rel.optString("body", "").trim();
-                    mainHandler.post(() -> showUpdateDialog(finalVer, notes, finalApkUrl));
+                    mainHandler.post(() -> showUpdateDialog(finalVer, notes, finalApkUrl, ""));
                 } else if (showLatestToast) {
                     mainHandler.post(() -> Toast.makeText(this, "当前已是最新版本 (v" + BuildConfig.VERSION_NAME + ")", Toast.LENGTH_SHORT).show());
                 }
@@ -381,6 +386,9 @@ public class MainActivity extends AppCompatActivity {
         HttpURLConnection conn = null;
         try {
             String base = trimTrailingSlash(getServerUrl());
+            if (!base.startsWith("https://")) {
+                return false;
+            }
             URL url = new URL(base + "/download/version.json");
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(5000);
@@ -397,10 +405,19 @@ public class MainActivity extends AppCompatActivity {
             JSONObject info = new JSONObject(sb.toString());
             String remoteVer = normalizeVersion(info.optString("version", ""));
             int remoteCode = info.optInt("version_code", 0);
+            String expectedSha256 = info.optString("sha256", "").trim().toLowerCase();
             String apkPath = info.optString("apk_url", "/download/botc-ai-storyteller.apk");
             String apkUrl = apkPath.startsWith("http://") || apkPath.startsWith("https://")
                     ? apkPath
                     : base + (apkPath.startsWith("/") ? apkPath : "/" + apkPath);
+            // Enforce HTTPS + same-host as configured server for self-hosted auto-updates.
+            Uri baseUri = Uri.parse(base);
+            Uri apkUri = Uri.parse(apkUrl);
+            if (!"https".equalsIgnoreCase(apkUri.getScheme())
+                    || baseUri.getHost() == null
+                    || !baseUri.getHost().equalsIgnoreCase(apkUri.getHost())) {
+                return false;
+            }
             String notes = info.optString("notes", "").trim();
 
             boolean newer = (remoteCode > BuildConfig.VERSION_CODE)
@@ -409,7 +426,8 @@ public class MainActivity extends AppCompatActivity {
                 final String finalVer = remoteVer;
                 final String finalUrl = apkUrl;
                 final String finalNotes = notes;
-                mainHandler.post(() -> showUpdateDialog(finalVer, finalNotes, finalUrl));
+                final String finalSha = expectedSha256;
+                mainHandler.post(() -> showUpdateDialog(finalVer, finalNotes, finalUrl, finalSha));
             } else if (showLatestToast) {
                 mainHandler.post(() -> Toast.makeText(this, "当前已是最新版本 (v" + BuildConfig.VERSION_NAME + ")", Toast.LENGTH_SHORT).show());
             }
@@ -421,7 +439,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void showUpdateDialog(String remoteVer, String notes, String apkUrl) {
+    private void showUpdateDialog(String remoteVer, String notes, String apkUrl, String expectedSha256) {
         if (isFinishing()) return;
         String msg = "发现新版血染钟楼 Android App：v" + remoteVer + "（当前 v" + BuildConfig.VERSION_NAME + "）";
         if (notes != null && !notes.isEmpty()) {
@@ -430,12 +448,16 @@ public class MainActivity extends AppCompatActivity {
         new AlertDialog.Builder(this)
                 .setTitle("发现 App 新版本")
                 .setMessage(msg)
-                .setPositiveButton("立即下载更新", (d, w) -> downloadAndInstallApk(apkUrl))
+                .setPositiveButton("立即下载更新", (d, w) -> downloadAndInstallApk(apkUrl, expectedSha256))
                 .setNegativeButton("稍后再说", null)
                 .show();
     }
 
-    private void downloadAndInstallApk(String apkUrl) {
+    private void downloadAndInstallApk(String apkUrl, String expectedSha256) {
+        if (apkUrl == null || !apkUrl.startsWith("https://")) {
+            Toast.makeText(this, "更新地址必须使用 HTTPS", Toast.LENGTH_SHORT).show();
+            return;
+        }
         Toast.makeText(this, "正在后台下载新版安装包...", Toast.LENGTH_SHORT).show();
         ioPool.execute(() -> {
             HttpURLConnection conn = null;
@@ -446,7 +468,7 @@ public class MainActivity extends AppCompatActivity {
 
                 URL url = new URL(apkUrl);
                 conn = (HttpURLConnection) url.openConnection();
-                conn.setInstanceFollowRedirects(true);
+                conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(30000);
                 try (InputStream in = new BufferedInputStream(conn.getInputStream());
@@ -457,18 +479,43 @@ public class MainActivity extends AppCompatActivity {
                         out.write(buf, 0, n);
                     }
                 }
+                if (expectedSha256 != null && !expectedSha256.isEmpty()) {
+                    String actual = sha256Hex(apkFile);
+                    if (!expectedSha256.equalsIgnoreCase(actual)) {
+                        apkFile.delete();
+                        mainHandler.post(() -> Toast.makeText(this, "安装包校验失败，已取消安装", Toast.LENGTH_LONG).show());
+                        return;
+                    }
+                } else {
+                    apkFile.delete();
+                    mainHandler.post(() -> Toast.makeText(this, "缺少 SHA-256 校验值，已取消自动安装", Toast.LENGTH_LONG).show());
+                    return;
+                }
                 mainHandler.post(() -> installApkFile(apkFile, apkUrl));
             } catch (Exception e) {
                 mainHandler.post(() -> {
-                    Toast.makeText(this, "应用内下载失败，改为浏览器下载", Toast.LENGTH_SHORT).show();
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)));
-                    } catch (Exception ignored) {}
+                    Toast.makeText(this, "应用内下载失败，请前往发布页手动下载", Toast.LENGTH_SHORT).show();
                 });
             } finally {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    private String sha256Hex(File file) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new BufferedInputStream(new FileInputStream(file))) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                md.update(buf, 0, n);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (byte b : md.digest()) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
     }
 
     private void installApkFile(File apkFile, String fallbackUrl) {

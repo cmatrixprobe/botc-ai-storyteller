@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +59,7 @@ const (
 	wsSendBufSize    = 512
 	wsWorkBufSize    = 64
 	wsHistoryBatch   = 200
+	wsMaxMessageSize = 64 * 1024
 )
 
 // isMatchScopedEvent returns true for gameplay/phase/chat events belonging to a single match
@@ -79,52 +81,139 @@ func isMatchScopedEvent(eventType string) bool {
 }
 
 type WSServer struct {
-	upgrader     websocket.Upgrader
-	jwt          *auth.JWTManager
-	store        *store.Store
-	roomMgr      *room.RoomManager
-	logger       *zap.Logger
-	metrics      *observability.Metrics
-	voiceHub     *VoiceHub
-	dispatchHook func(ra *room.RoomActor, cmd types.CommandEnvelope) room.CommandResponse
+	upgrader       websocket.Upgrader
+	jwt            *auth.JWTManager
+	store          *store.Store
+	roomMgr        *room.RoomManager
+	logger         *zap.Logger
+	metrics        *observability.Metrics
+	voiceHub       *VoiceHub
+	allowedOrigins []string
+	dispatchHook   func(ra *room.RoomActor, cmd types.CommandEnvelope) room.CommandResponse
+	sessionsMu     sync.Mutex
+	sessions       map[string]*Session
 }
 
 func NewWSServer(jwt *auth.JWTManager, st *store.Store, roomMgr *room.RoomManager, logger *zap.Logger, metrics *observability.Metrics) *WSServer {
-	return &WSServer{
-		upgrader: websocket.Upgrader{
-			ReadBufferSize:  4096,
-			WriteBufferSize: 4096,
-			CheckOrigin:     func(r *http.Request) bool { return true },
-		},
+	ws := &WSServer{
 		jwt:      jwt,
 		store:    st,
 		roomMgr:  roomMgr,
 		logger:   logger,
 		metrics:  metrics,
 		voiceHub: NewVoiceHub(),
+		sessions: make(map[string]*Session),
+	}
+	ws.upgrader = websocket.Upgrader{
+		ReadBufferSize:  4096,
+		WriteBufferSize: 4096,
+		CheckOrigin:     ws.checkOrigin,
+	}
+	return ws
+}
+
+// SetAllowedOrigins restricts WebSocket origin checks to the provided allowlist.
+func (ws *WSServer) SetAllowedOrigins(origins []string) {
+	ws.allowedOrigins = origins
+}
+
+func (ws *WSServer) checkOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		// Non-browser clients (Android WebView/native/tests) omit Origin.
+		return true
+	}
+	if len(ws.allowedOrigins) > 0 {
+		for _, allowed := range ws.allowedOrigins {
+			if allowed == "*" || strings.EqualFold(allowed, origin) {
+				return true
+			}
+		}
+		return false
+	}
+	host := strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
+	if idx := strings.IndexByte(host, '/'); idx >= 0 {
+		host = host[:idx]
+	}
+	if strings.EqualFold(host, r.Host) {
+		return true
+	}
+	// Allow localhost/loopback dev frontends talking to local backend ports.
+	origName := host
+	if idx := strings.LastIndexByte(origName, ':'); idx >= 0 {
+		origName = origName[:idx]
+	}
+	reqName := r.Host
+	if idx := strings.LastIndexByte(reqName, ':'); idx >= 0 {
+		reqName = reqName[:idx]
+	}
+	return strings.EqualFold(origName, reqName)
+}
+
+// Close terminates all active WebSocket sessions cleanly during server shutdown.
+func (ws *WSServer) Close() {
+	ws.sessionsMu.Lock()
+	active := make([]*Session, 0, len(ws.sessions))
+	for _, s := range ws.sessions {
+		active = append(active, s)
+	}
+	ws.sessions = make(map[string]*Session)
+	ws.sessionsMu.Unlock()
+	for _, s := range active {
+		s.closeSession()
 	}
 }
 
 func (ws *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
-	if token == "" {
-		http.Error(w, "missing token", http.StatusUnauthorized)
-		return
-	}
-	claims, err := ws.jwt.Parse(token)
-	if err != nil {
-		http.Error(w, "invalid token", http.StatusUnauthorized)
-		return
+	var claims *auth.Claims
+	if token := strings.TrimSpace(r.URL.Query().Get("token")); token != "" {
+		parsed, err := ws.jwt.Parse(token)
+		if err != nil || parsed == nil || auth.IsReservedUserID(parsed.UserID) {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+		claims = parsed
 	}
 	conn, err := ws.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		ws.logger.Warn("upgrade failed", zap.Error(err))
 		return
 	}
+	conn.SetReadLimit(wsMaxMessageSize)
+
+	// Support first-frame authentication when ?token= is omitted so JWTs stay out of proxy URL logs.
+	if claims == nil {
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, data, readErr := conn.ReadMessage()
+		if readErr != nil {
+			_ = conn.Close()
+			return
+		}
+		var authFrame struct {
+			Type  string `json:"type"`
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(data, &authFrame); err != nil || authFrame.Type != "auth" || strings.TrimSpace(authFrame.Token) == "" {
+			_ = conn.WriteJSON(WSMessage{Type: "error", Payload: json.RawMessage(`{"code":"unauthorized","message":"auth frame required"}`)})
+			_ = conn.Close()
+			return
+		}
+		parsed, err := ws.jwt.Parse(strings.TrimSpace(authFrame.Token))
+		if err != nil || parsed == nil || auth.IsReservedUserID(parsed.UserID) {
+			_ = conn.WriteJSON(WSMessage{Type: "error", Payload: json.RawMessage(`{"code":"unauthorized","message":"invalid token"}`)})
+			_ = conn.Close()
+			return
+		}
+		claims = parsed
+		_ = conn.WriteJSON(WSMessage{Type: "auth_ok", Payload: json.RawMessage(`{}`)})
+	}
+
 	sessionID := uuid.NewString()
 	session := &Session{
 		id:           sessionID,
 		userID:       claims.UserID,
+		scope:        claims.Scope,
+		scopedRoomID: claims.RoomID,
 		conn:         conn,
 		store:        ws.store,
 		roomMgr:      ws.roomMgr,
@@ -137,6 +226,15 @@ func (ws *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		done:         make(chan struct{}),
 		limiter:      NewTokenBucket(50, 20),
 	}
+	ws.sessionsMu.Lock()
+	ws.sessions[sessionID] = session
+	ws.sessionsMu.Unlock()
+	defer func() {
+		ws.sessionsMu.Lock()
+		delete(ws.sessions, sessionID)
+		ws.sessionsMu.Unlock()
+	}()
+
 	ws.metrics.ActiveConnections.Inc()
 	go session.writePump()
 	go session.workPump()
@@ -147,6 +245,8 @@ func (ws *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type Session struct {
 	id           string
 	userID       string
+	scope        string
+	scopedRoomID string
 	conn         *websocket.Conn
 	store        *store.Store
 	roomMgr      *room.RoomManager
@@ -414,6 +514,10 @@ func (s *Session) handleSubscribe(reqID string, payload SubscribePayload) {
 	if s.isClosed() {
 		return
 	}
+	if s.scope == "invite" && payload.RoomID != s.scopedRoomID {
+		s.sendError(reqID, "forbidden", "invite token scoped to another room")
+		return
+	}
 	ctx := context.Background()
 	ok, _, err := s.store.IsMember(ctx, payload.RoomID, s.userID)
 	if err != nil || !ok {
@@ -543,15 +647,26 @@ func (s *Session) handleVoiceJoin(reqID string, payload VoiceJoinPayload) {
 		s.sendError(reqID, "forbidden", "subscribe to room before joining voice")
 		return
 	}
-	// Enrich name / seat / is_dm from authoritative room state when available
+	// Enforce authoritative identity & block unseated spectators from private cabin voice channels.
+	seated := false
 	if ra := s.roomMgr.Get(roomID); ra != nil {
 		st := ra.GetState()
 		if p, ok := st.Players[s.userID]; ok {
-			if payload.Name == "" {
-				payload.Name = p.Name
-			}
+			seated = true
+			payload.Name = p.Name
 			payload.SeatNumber = p.SeatNumber
 			payload.IsDM = p.IsDM
+		}
+	}
+	if !seated {
+		if strings.HasPrefix(payload.Channel, "cabin") {
+			s.sendError(reqID, "forbidden", "only seated players or DM can join private voice cabins")
+			return
+		}
+		payload.IsDM = false
+		payload.SeatNumber = 0
+		if len([]rune(payload.Name)) > 20 {
+			payload.Name = string([]rune(payload.Name)[:20])
 		}
 	}
 	if _, ok := s.voiceHub.Join(roomID, s.id, s.userID, payload); !ok {
@@ -569,7 +684,7 @@ func (s *Session) handleVoiceLeave(payload VoiceLeavePayload) {
 	if roomID == "" {
 		roomID = subRoom
 	}
-	if roomID == "" || s.voiceHub == nil {
+	if roomID == "" || s.voiceHub == nil || roomID != subRoom {
 		return
 	}
 	s.voiceHub.Leave(roomID, s.userID)
@@ -634,12 +749,10 @@ func (s *Session) handleVoiceInvite(payload VoiceInvitePayload) {
 	if ra := s.roomMgr.Get(roomID); ra != nil {
 		st := ra.GetState()
 		if p, ok := st.Players[s.userID]; ok {
-			if payload.FromName == "" {
-				payload.FromName = p.Name
-			}
-			if payload.FromSeat == 0 {
-				payload.FromSeat = p.SeatNumber
-			}
+			payload.FromName = p.Name
+			payload.FromSeat = p.SeatNumber
+		} else {
+			payload.FromSeat = 0
 		}
 	}
 	s.voiceHub.SendInvite(roomID, s.userID, payload)

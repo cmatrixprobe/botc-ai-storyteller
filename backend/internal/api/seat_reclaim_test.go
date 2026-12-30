@@ -22,7 +22,7 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
 
-func TestMidGameSameNicknameOfflineSeatReclaim(t *testing.T) {
+func TestMidGameOfflineSeatReclaimRequiresRecoveryToken(t *testing.T) {
 	st := store.NewMemory()
 	logger := zap.NewNop()
 	jwtMgr := auth.NewJWTManager("reclaim-secret", time.Hour)
@@ -47,7 +47,7 @@ func TestMidGameSameNicknameOfflineSeatReclaim(t *testing.T) {
 		{RoomID: "444555", Seq: 3, EventID: "e3", EventType: "night.info", ActorUserID: "sys", PayloadJSON: `{"user_id":"old-seat1","info_type":"savant","message":"prior-savant-info","is_false":"true"}`, ServerTime: now},
 		{RoomID: "444555", Seq: 4, EventID: "e4", EventType: "whisper.sent", ActorUserID: "friend", PayloadJSON: `{"to_user_id":"old-seat1","message":"private-whisper"}`, ServerTime: now},
 	}
-	// Put the rebind beyond the first REST event page.
+	// Put the rebind beyond the first REST event page to also verify pagination replay.
 	for i := 5; i <= 203; i++ {
 		seed = append(seed, store.StoredEvent{RoomID: "444555", Seq: int64(i), EventID: fmt.Sprintf("e%d", i), EventType: "public.chat", ActorUserID: "friend", PayloadJSON: `{"message":"filler"}`, ServerTime: now})
 	}
@@ -56,8 +56,9 @@ func TestMidGameSameNicknameOfflineSeatReclaim(t *testing.T) {
 	}
 
 	newTok, _ := jwtMgr.Generate("new-seat1")
+	recoveryTok := srv.seatRecoveryToken("444555", "old-seat1")
 
-	// Active rooms list with nickname should mark the room as reclaimable for the new identity.
+	// 1. Active rooms list must NOT leak can_reclaim oracle or invite_token.
 	req := httptest.NewRequest(http.MethodGet, "/v1/rooms/active?nickname=Cmatrix", nil)
 	req.Header.Set("Authorization", "Bearer "+newTok)
 	rec := httptest.NewRecorder()
@@ -71,67 +72,46 @@ func TestMidGameSameNicknameOfflineSeatReclaim(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &activeResp); err != nil {
 		t.Fatal(err)
 	}
-	foundReclaim := false
 	for _, rm := range activeResp.Rooms {
-		if rm.RoomID == "444555" && rm.CanReclaim {
-			foundReclaim = true
+		if rm.RoomID == "444555" {
+			if rm.CanReclaim {
+				t.Fatalf("active rooms must not expose can_reclaim oracle: %+v", rm)
+			}
+			if rm.InviteToken != "" {
+				t.Fatalf("active rooms must not expose invite_token: %+v", rm)
+			}
 		}
 	}
-	if !foundReclaim {
-		t.Fatalf("expected room 444555 can_reclaim=true, got %+v", activeResp.Rooms)
+
+	// 2. Nickname-only hijack attempt WITHOUT recovery token stays a spectator even when original is offline.
+	hijackRec := joinWithBody(srv, newTok, `{"name":"Cmatrix"}`)
+	if hijackRec.Code != http.StatusOK || strings.Contains(hijackRec.Body.String(), `"seat_number":1`) {
+		t.Fatalf("nickname-only reclaim must be rejected: %d, %s", hijackRec.Code, hijackRec.Body.String())
 	}
 
-	// A second identity with the same nickname stays a spectator while the original is online.
+	// 3. Even with a valid recovery token, cannot reclaim while original owner is online.
 	ra, err := roomMgr.GetOrCreate(context.Background(), "444555")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ra.Subscribe("old-online", &room.Subscriber{UserID: "old-seat1", Send: func(types.ProjectedEvent) {}})
-	onlineJoin := joinAsNickname(srv, newTok)
-	if onlineJoin.Code != http.StatusOK || strings.Contains(onlineJoin.Body.String(), "seat_number") {
+	onlineJoin := joinWithBody(srv, newTok, fmt.Sprintf(`{"name":"Cmatrix","seat_recovery_token":%q}`, recoveryTok))
+	if onlineJoin.Code != http.StatusOK || strings.Contains(onlineJoin.Body.String(), `"seat_number":1`) {
 		t.Fatalf("online seat must stay with its owner: %d, %s", onlineJoin.Code, onlineJoin.Body.String())
 	}
 	ra.Unsubscribe("old-online")
 
-	// Joining mid-game with the same nickname reclaims the exact offline seat & keeps seat number 1.
-	joinRec := joinAsNickname(srv, newTok)
+	// 4. With valid recovery token and original offline, reclaim succeeds & preserves seat + private info (not whispers).
+	joinRec := joinWithBody(srv, newTok, fmt.Sprintf(`{"name":"Cmatrix","seat_recovery_token":%q}`, recoveryTok))
 	if joinRec.Code != http.StatusOK {
 		t.Fatalf("join status=%d body=%s", joinRec.Code, joinRec.Body.String())
 	}
-	var joinResp struct {
-		SeatNumber int    `json:"seat_number"`
-		SeatError  string `json:"seat_error"`
-	}
+	var joinResp JoinRoomResponse
 	if err := json.Unmarshal(joinRec.Body.Bytes(), &joinResp); err != nil {
 		t.Fatal(err)
 	}
-	if joinResp.SeatNumber != 1 || joinResp.SeatError != "" {
-		t.Fatalf("expected reclaimed seat 1, got %+v", joinResp)
-	}
-
-	// New identity must now be the seated player at seat 1 in the room state.
-	stateReq := httptest.NewRequest(http.MethodGet, "/v1/rooms/444555/state", nil)
-	stateReq.Header.Set("Authorization", "Bearer "+newTok)
-	stateRec := httptest.NewRecorder()
-	srv.Router.ServeHTTP(stateRec, stateReq)
-	if stateRec.Code != http.StatusOK {
-		t.Fatalf("state status=%d body=%s", stateRec.Code, stateRec.Body.String())
-	}
-	var stateResp struct {
-		Players map[string]struct {
-			SeatNumber int    `json:"seat_number"`
-			Name       string `json:"name"`
-		} `json:"players"`
-	}
-	if err := json.Unmarshal(stateRec.Body.Bytes(), &stateResp); err != nil {
-		t.Fatal(err)
-	}
-	me, ok := stateResp.Players["new-seat1"]
-	if !ok || me.SeatNumber != 1 || me.Name != "Cmatrix" {
-		t.Fatalf("expected new-seat1 seated at 1 as Cmatrix, got %+v", stateResp.Players)
-	}
-	if _, oldStillThere := stateResp.Players["old-seat1"]; oldStillThere {
-		t.Fatalf("expected old seat identity removed, got %+v", stateResp.Players)
+	if joinResp.SeatNumber != 1 || joinResp.SeatError != "" || joinResp.SeatRecoveryToken == "" {
+		t.Fatalf("expected reclaimed seat 1 with new recovery token, got %+v", joinResp)
 	}
 
 	historyReq := httptest.NewRequest(http.MethodGet, "/v1/rooms/444555/events", nil)
@@ -147,8 +127,8 @@ func TestMidGameSameNicknameOfflineSeatReclaim(t *testing.T) {
 	}
 }
 
-func joinAsNickname(srv *Server, token string) *httptest.ResponseRecorder {
-	joinReq := httptest.NewRequest(http.MethodPost, "/v1/rooms/444555/join", bytes.NewBufferString(`{"name":"Cmatrix"}`))
+func joinWithBody(srv *Server, token, body string) *httptest.ResponseRecorder {
+	joinReq := httptest.NewRequest(http.MethodPost, "/v1/rooms/444555/join", bytes.NewBufferString(body))
 	joinReq.Header.Set("Authorization", "Bearer "+token)
 	joinReq.Header.Set("Content-Type", "application/json")
 	joinRec := httptest.NewRecorder()

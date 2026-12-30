@@ -293,9 +293,13 @@ func TestAll80Roles_FullMultiNightMatrix(t *testing.T) {
 					}
 				}
 				pl := map[string]string{"targets": "[]"}
+				pickOne := others[0]
+				if (next.RoleID == "devilsadvocate" || next.RoleID == "exorcist") && len(others) > 1 && label != "Night1" {
+					pickOne = others[1]
+				}
 				switch next.ActionType {
 				case "select_one":
-					pl["targets"] = fmt.Sprintf(`["%s"]`, others[0])
+					pl["targets"] = fmt.Sprintf(`["%s"]`, pickOne)
 				case "select_two":
 					pl["targets"] = fmt.Sprintf(`["%s","%s"]`, others[0], others[1])
 				case "select_three":
@@ -303,7 +307,7 @@ func TestAll80Roles_FullMultiNightMatrix(t *testing.T) {
 				case "select_role":
 					pl["target_role"] = "empath"
 				case "select_one_and_role":
-					pl["targets"] = fmt.Sprintf(`["%s"]`, others[0])
+					pl["targets"] = fmt.Sprintf(`["%s"]`, pickOne)
 					pl["target_role"] = "chef"
 				}
 				evs, _, aErr := HandleCommand(st, makeCmd(st.RoomID, next.UserID, "ability.use", pl))

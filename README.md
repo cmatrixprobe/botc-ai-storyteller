@@ -66,25 +66,25 @@
 |------|------|
 | **Go 1.25+** | 服务端语言 |
 | **Chi** | HTTP 路由框架 |
-| **Gorilla WebSocket** | 实时双向通信 |
-| **MySQL 8.0** | 事件持久化存储 |
-| **Redis 7** | 状态缓存、会话管理 |
-| **RabbitMQ 3.12** | 异步任务队列（Agent 调用） |
-| **Qdrant** | 向量数据库（RAG 语义检索） |
+| **Gorilla WebSocket** | 实时双向通信与 WebRTC 语音信令 |
+| **Memory + Disk Mirror (默认)** | 零依赖单容器存储（事件日志 + 快照落盘 `DATA_DIR/store`） |
+| **MySQL 8.0 (可选)** | 关系型事件持久化存储（设置 `DB_DSN` 时启用） |
+| **RabbitMQ 3.12 (可选)** | 异步事件队列（设置 `RABBITMQ_URL` 且开启公屏旁白时启用） |
+| **Qdrant (可选)** | 向量数据库 RAG 规则检索（设置 `QDRANT_HOST` 时启用） |
 | **zap** | 结构化日志 |
 | **OpenTelemetry** | 分布式追踪 |
-| **Prometheus** | 指标监控 |
+| **Prometheus** | 指标监控（默认仅限本机回环访问 `/metrics`） |
 
-### 前端 (Vue 2)
+### 前端与客户端
 
 | 技术 | 用途 |
 |------|------|
-| **Vue 2.6** | 前端框架 |
-| **Vue CLI 5.0** | 构建工具 |
+| **Vue 2.7.16** | 前端框架（基于 `bra1n/townsquare`，GPL-3.0） |
+| **Vue CLI 5.0** | 构建工具（Node 20+ 需 `NODE_OPTIONS=--openssl-legacy-provider`） |
 | **Vuex 3.6** | 状态管理 |
-| **SCSS** | 样式预处理 |
-| **FontAwesome 5** | 图标库 |
-| **WebSocket** | 实时事件接收 |
+| **WebRTC** | 实时语音广场与私密小黑屋（可选自建 TURN 中继） |
+| **Android WebView 壳** | 可选移动端打包（见 `android/`，支持 HTTPS + SHA-256 校验更新） |
+| **NAS 单容器部署** | 见 `NAS_DEPLOY.md` 与 `docker-compose.nas.yml` / `docker-compose.ghcr.yml` |
 
 ### 视觉设计
 
@@ -364,9 +364,10 @@ docker-compose ps
 
 确认所有服务状态为 `healthy`：
 - `botc_mysql` - MySQL 8.0 (端口 3316)
-- `botc_redis` - Redis 7 (端口 6389)
 - `botc_rabbitmq` - RabbitMQ 3.12 (端口 5672, 管理界面 15672)
 - `botc_qdrant` - Qdrant 向量数据库 (端口 6333)
+
+> 如仅用于本地/局域网或 NAS 单容器部署，可直接跳过 Docker 依赖：后端默认使用 `DB_DSN=memory` 并自动将事件日志与快照镜像到 `DATA_DIR/store`（详见 [NAS_DEPLOY.md](./NAS_DEPLOY.md)）。
 
 ### 4. 启动后端服务
 
@@ -382,7 +383,7 @@ make build
 make dev
 ```
 
-后端服务启动在 `http://localhost:8080`
+后端服务默认启动在 `http://localhost:8080`（`start-lan.sh` 局域网脚本默认使用 `:18080`）。
 
 ### 5. 启动前端服务
 
@@ -390,11 +391,18 @@ make dev
 
 ```bash
 cd frontend
+cp .env.local.example .env.local   # 按需修改 VUE_APP_API_PORT（匹配后端端口）
 npm install
-npm run dev
+NODE_OPTIONS=--openssl-legacy-provider VUE_APP_API_PORT=8080 npm run dev
 ```
 
-前端服务启动在 `http://localhost:8081`
+前端服务默认启动在 `http://localhost:18081`。
+
+### 许可证说明
+
+本项目采用双协议发布：
+- `backend/`、`android/` 及根目录部署脚本使用 **MIT License**（见 [LICENSE](./LICENSE)）。
+- `frontend/` 基于 [bra1n/townsquare](https://github.com/bra1n/townsquare) 衍生修改，遵循 **GNU GPL v3.0**（见 [frontend/LICENSE](./frontend/LICENSE)）。
 
 ### 5.1 运行真实房间流程回归
 

@@ -98,6 +98,17 @@ func main() {
 	}
 
 	metrics := observability.NewMetrics(prometheus.DefaultRegisterer.(*prometheus.Registry))
+	if auth.IsInsecureJWTSecret(cfg.JWTSecret) {
+		if cfg.AccessPasscode != "" {
+			logger.Fatal("refusing to start with empty or default JWT_SECRET when ACCESS_PASSCODE is set; please configure a strong random JWT_SECRET")
+		}
+		generated, genErr := auth.GenerateRandomSecret()
+		if genErr != nil {
+			logger.Fatal("failed to generate ephemeral JWT secret", zap.Error(genErr))
+		}
+		cfg.JWTSecret = generated
+		logger.Warn("JWT_SECRET not configured; generated ephemeral random secret (sessions reset on restart)")
+	}
 	jwtMgr := auth.NewJWTManager(cfg.JWTSecret, 30*24*time.Hour)
 
 	// Initialize RAG system
@@ -107,8 +118,12 @@ func main() {
 
 		var embedder rag.EmbeddingProvider
 		if cfg.AutoDMLLMProvider == "gemini" {
+			gemKey := cfg.GeminiAPIKey
+			if gemKey == "" {
+				gemKey = cfg.AutoDMLLMAPIKey
+			}
 			embedder = rag.NewGeminiEmbedding(rag.GeminiEmbeddingConfig{
-				APIKey:     cfg.GeminiAPIKey,
+				APIKey:     gemKey,
 				BaseURL:    cfg.AutoDMLLMBaseURL,
 				Dimensions: 768,
 			})
@@ -162,11 +177,12 @@ func main() {
 	}
 
 	autoDM := agent.NewAutoDM(agent.Config{
-		RoomID:           "", // Will be set per-room
+		RoomID:           "", // Scoped dynamically per room inside AutoDM
 		Enabled:          cfg.AutoDMEnabled,
 		NarrationEnabled: cfg.AutoDMNarrationEnabled,
 		LLM: agent.LLMRoutingConfig{
 			Default: agent.LLMClientConfig{
+				Provider:   cfg.AutoDMLLMProvider,
 				BaseURL:    cfg.AutoDMLLMBaseURL,
 				APIKey:     cfg.AutoDMLLMAPIKey,
 				Model:      cfg.AutoDMLLMModel,
@@ -183,12 +199,12 @@ func main() {
 		logger.Info("AutoDM enabled",
 			zap.String("provider", cfg.AutoDMLLMProvider),
 			zap.String("model", cfg.AutoDMLLMModel),
-			zap.String("base_url", cfg.AutoDMLLMBaseURL),
 			zap.Bool("public_narration", cfg.AutoDMNarrationEnabled))
 	}
 
 	llmRoutingCfg := agent.LLMRoutingConfig{
 		Default: agent.LLMClientConfig{
+			Provider:   cfg.AutoDMLLMProvider,
 			BaseURL:    cfg.AutoDMLLMBaseURL,
 			APIKey:     cfg.AutoDMLLMAPIKey,
 			Model:      cfg.AutoDMLLMModel,
@@ -317,6 +333,7 @@ func main() {
 	}
 
 	wsServer := realtime.NewWSServer(jwtMgr, st, roomMgr, logger, metrics)
+	wsServer.SetAllowedOrigins(cfg.AllowedOrigins)
 	server := api.NewServer(st, jwtMgr, roomMgr, wsServer, logger,
 		api.WithLLMInfo(&api.LLMInfo{
 			Provider: cfg.AutoDMLLMProvider,
@@ -333,6 +350,8 @@ func main() {
 			Credential: cfg.TurnCredential,
 		}),
 		api.WithAccessPasscode(cfg.AccessPasscode),
+		api.WithAllowedOrigins(cfg.AllowedOrigins),
+		api.WithSwaggerEnabled(cfg.SwaggerEnabled),
 		api.WithStaticDir(cfg.StaticDir),
 		api.WithAssistantRules(assistantRules),
 	)
@@ -343,7 +362,12 @@ func main() {
 		logger.Info("public access passcode protection enabled")
 	}
 
-	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: server.Router}
+	srv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           server.Router,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	go func() {
 		logger.Info("starting server", zap.String("addr", cfg.HTTPAddr))
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -357,7 +381,9 @@ func main() {
 	logger.Info("shutting down")
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
-	srv.Shutdown(shutdownCtx)
+	_ = srv.Shutdown(shutdownCtx)
+	wsServer.Close()
+	roomMgr.Close()
 }
 
 // ruleRetrieverAdapter adapts rag.RuleRetriever to agent.RuleRetriever

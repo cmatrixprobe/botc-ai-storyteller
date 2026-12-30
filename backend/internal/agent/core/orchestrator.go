@@ -3,7 +3,6 @@
 // [IN]  internal/agent/llm（LLM 路由）
 // [IN]  internal/agent/memory（记忆管理）
 // [IN]  internal/agent/subagent（子代理实现）
-// [IN]  internal/agent/tools（工具注册）
 // [OUT] agent/autodm（编排器初始化与调用）
 // [POS] AI 多代理系统的中枢，协调主持/叙事/规则/摘要/建模子代理
 
@@ -19,17 +18,20 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/llm"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/memory"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/subagent"
-	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/tools"
 )
 
-// Orchestrator coordinates sub-agents and manages the agent loop.
+type roomContext struct {
+	memory    *memory.Manager
+	gameState *GameState
+}
+
+// Orchestrator coordinates sub-agents with per-room isolated state and memory.
 type Orchestrator struct {
 	mu sync.RWMutex
 
-	router *llm.Router
-	memory *memory.Manager
-	tools  *tools.Registry
-	logger *slog.Logger
+	router    *llm.Router
+	memConfig memory.Config
+	logger    *slog.Logger
 
 	moderator     *subagent.Moderator
 	narrator      *subagent.Narrator
@@ -37,9 +39,9 @@ type Orchestrator struct {
 	summarizer    *subagent.Summarizer
 	playerModeler *subagent.PlayerModeler
 
-	roomID    string
-	gameState *GameState
-	isActive  bool
+	roomID   string
+	rooms    map[string]*roomContext
+	isActive bool
 }
 
 // GameState represents the current game state.
@@ -85,7 +87,6 @@ type Config struct {
 // New creates a new Orchestrator.
 func New(cfg Config) *Orchestrator {
 	router := llm.NewRouterFromConfig(cfg.LLMConfig)
-	memMgr := memory.NewManager(cfg.MemoryConfig)
 
 	logger := cfg.Logger
 	if logger == nil {
@@ -94,11 +95,10 @@ func New(cfg Config) *Orchestrator {
 
 	return &Orchestrator{
 		router:        router,
-		memory:        memMgr,
-		tools:         tools.NewRegistry(),
+		memConfig:     cfg.MemoryConfig,
 		logger:        logger,
 		roomID:        cfg.RoomID,
-		gameState:     &GameState{RoomID: cfg.RoomID, Phase: "setup"},
+		rooms:         make(map[string]*roomContext),
 		moderator:     subagent.NewModerator(router),
 		narrator:      subagent.NewNarrator(router),
 		rules:         subagent.NewRules(router),
@@ -107,14 +107,26 @@ func New(cfg Config) *Orchestrator {
 	}
 }
 
-// SetCommander sets the game commander for tool execution.
-func (o *Orchestrator) SetCommander(commander tools.GameCommander) {
-	tools.RegisterGameTools(o.tools, commander, o.roomID)
+func (o *Orchestrator) getOrCreateRoomLocked(roomID string) *roomContext {
+	if roomID == "" {
+		roomID = o.roomID
+	}
+	rc, ok := o.rooms[roomID]
+	if !ok {
+		rc = &roomContext{
+			memory:    memory.NewManager(o.memConfig),
+			gameState: &GameState{RoomID: roomID, Phase: "setup"},
+		}
+		o.rooms[roomID] = rc
+	}
+	return rc
 }
 
-// SetRulesProvider sets the rules provider for info tools.
-func (o *Orchestrator) SetRulesProvider(rules tools.RulesProvider) {
-	tools.RegisterInfoTools(o.tools, rules)
+// CleanupRoom releases per-room memory and state when a room is destroyed or evicted.
+func (o *Orchestrator) CleanupRoom(roomID string) {
+	o.mu.Lock()
+	delete(o.rooms, roomID)
+	o.mu.Unlock()
 }
 
 // Start activates the orchestrator.
@@ -140,15 +152,20 @@ func (o *Orchestrator) IsActive() bool {
 	return o.isActive
 }
 
-// UpdateGameState updates the game state.
+// UpdateGameState updates the isolated game state for state.RoomID.
 func (o *Orchestrator) UpdateGameState(state *GameState) {
+	if state == nil {
+		return
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.gameState = state
+	rc := o.getOrCreateRoomLocked(state.RoomID)
+	rc.gameState = state
 }
 
 // Event represents a game event.
 type Event struct {
+	RoomID      string
 	Type        string
 	Description string
 	PlayerID    string
@@ -169,26 +186,31 @@ type Action struct {
 	Data   map[string]interface{}
 }
 
-// ProcessEvent handles a game event.
+// ProcessEvent handles a game event scoped to event.RoomID.
 func (o *Orchestrator) ProcessEvent(ctx context.Context, event Event) (*Response, error) {
-	o.mu.RLock()
+	o.mu.Lock()
 	if !o.isActive {
-		o.mu.RUnlock()
+		o.mu.Unlock()
 		return nil, fmt.Errorf("orchestrator not active")
 	}
-	roomID := o.roomID
-	phase := o.gameState.Phase
-	dayNumber := o.gameState.DayNumber
-	o.mu.RUnlock()
+	roomID := event.RoomID
+	if roomID == "" {
+		roomID = o.roomID
+	}
+	rc := o.getOrCreateRoomLocked(roomID)
+	mem := rc.memory
+	phase := rc.gameState.Phase
+	dayNumber := rc.gameState.DayNumber
+	o.mu.Unlock()
 
-	o.memory.AddEvent(ctx, roomID, phase, dayNumber, event.Description)
-	o.logger.Debug("Processing event", "type", event.Type, "description", event.Description)
+	mem.AddEvent(ctx, roomID, phase, dayNumber, event.Description)
+	o.logger.Debug("Processing event", "room", roomID, "type", event.Type, "description", event.Description)
 
-	return o.routeEvent(ctx, event)
+	return o.routeEvent(ctx, roomID, event)
 }
 
-func (o *Orchestrator) routeEvent(ctx context.Context, event Event) (*Response, error) {
-	gsView := o.toGameStateView()
+func (o *Orchestrator) routeEvent(ctx context.Context, roomID string, event Event) (*Response, error) {
+	gsView := o.toGameStateView(roomID)
 
 	switch event.Type {
 	case "phase_change":
@@ -273,12 +295,20 @@ func (o *Orchestrator) handleGeneral(ctx context.Context, gs subagent.GameStateV
 	return &Response{Message: content, ShouldSpeak: true}, nil
 }
 
-func (o *Orchestrator) toGameStateView() subagent.GameStateView {
+func (o *Orchestrator) toGameStateView(roomID string) subagent.GameStateView {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
+	if roomID == "" {
+		roomID = o.roomID
+	}
+	rc, ok := o.rooms[roomID]
+	if !ok || rc.gameState == nil {
+		return subagent.GameStateView{RoomID: roomID, Phase: "setup"}
+	}
+	gs := rc.gameState
 
-	players := make([]subagent.PlayerView, len(o.gameState.Players))
-	for i, p := range o.gameState.Players {
+	players := make([]subagent.PlayerView, len(gs.Players))
+	for i, p := range gs.Players {
 		players[i] = subagent.PlayerView{
 			ID:       p.ID,
 			Name:     p.Name,
@@ -288,8 +318,8 @@ func (o *Orchestrator) toGameStateView() subagent.GameStateView {
 		}
 	}
 
-	nominations := make([]subagent.NominationView, len(o.gameState.Nominations))
-	for i, n := range o.gameState.Nominations {
+	nominations := make([]subagent.NominationView, len(gs.Nominations))
+	for i, n := range gs.Nominations {
 		nominations[i] = subagent.NominationView{
 			Nominator: n.Nominator,
 			Nominee:   n.Nominee,
@@ -299,13 +329,13 @@ func (o *Orchestrator) toGameStateView() subagent.GameStateView {
 	}
 
 	return subagent.GameStateView{
-		RoomID:      o.gameState.RoomID,
-		Phase:       o.gameState.Phase,
-		DayNumber:   o.gameState.DayNumber,
+		RoomID:      gs.RoomID,
+		Phase:       gs.Phase,
+		DayNumber:   gs.DayNumber,
 		Players:     players,
 		Nominations: nominations,
-		Edition:     o.gameState.Edition,
-		Script:      o.gameState.Script,
+		Edition:     gs.Edition,
+		Script:      gs.Script,
 	}
 }
 
@@ -320,14 +350,14 @@ func isRulesQuestion(q string) bool {
 	return false
 }
 
-// GetSummary returns a summary of the current game.
-func (o *Orchestrator) GetSummary(ctx context.Context, forDM bool) (string, error) {
-	gsView := o.toGameStateView()
+// GetSummary returns a summary of the specified room's game.
+func (o *Orchestrator) GetSummary(ctx context.Context, roomID string, forDM bool) (string, error) {
+	gsView := o.toGameStateView(roomID)
 	return o.summarizer.SummarizeGameState(ctx, gsView, forDM)
 }
 
-// AnalyzePlayers returns player analysis.
-func (o *Orchestrator) AnalyzePlayers(ctx context.Context) (string, error) {
-	gsView := o.toGameStateView()
+// AnalyzePlayers returns player analysis for the specified room.
+func (o *Orchestrator) AnalyzePlayers(ctx context.Context, roomID string) (string, error) {
+	gsView := o.toGameStateView(roomID)
 	return o.playerModeler.IdentifySuspects(ctx, gsView)
 }

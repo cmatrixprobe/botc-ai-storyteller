@@ -35,9 +35,11 @@ jobs:
           node --version
           npm --version
 
-      - name: Install frontend dependencies
+      - name: Install frontend dependencies & Playwright Chromium
         working-directory: frontend
-        run: npm ci
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
 
       - name: Run backend regression tests
         working-directory: backend
@@ -51,6 +53,8 @@ jobs:
         working-directory: frontend
         env:
           CI: "1"
+          NODE_OPTIONS: "--openssl-legacy-provider"
+          VUE_APP_API_PORT: "8080"
         run: npm run e2e:room-flow
 
       - name: Upload room flow artifacts

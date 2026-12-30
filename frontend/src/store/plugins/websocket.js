@@ -109,6 +109,7 @@ export class WebSocketManager {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       this._isOffline = false;
+      if (this._roomId) this._startHealthWatchdog();
       probeOrReconnect();
     };
     const onFocus = () => {
@@ -132,7 +133,10 @@ export class WebSocketManager {
       }
     };
     const onPageHide = () => {
-      // Gracefully send WS close frame when closing tab or backgrounding PWA so server drops online_count immediately
+      // Gracefully close WS and pause health watchdog so mobile backgrounding stops reconnecting.
+      this._stopHealthWatchdog();
+      this._clearReconnectTimer();
+      this._clearConnectTimer();
       if (this._socket && this._socket.readyState === WebSocket.OPEN) {
         const sock = this._socket;
         this._socket = null;
@@ -185,7 +189,8 @@ export class WebSocketManager {
     this._roomId = roomId;
     this._reconnectAttempts++;
     this._store.commit('setReconnecting', true);
-    const wsUrl = `${WS_URL}?token=${encodeURIComponent(token)}`;
+    // Authenticate via first frame instead of URL query string so JWTs stay out of proxy logs.
+    const wsUrl = WS_URL;
     let ws;
     try {
       ws = new WebSocket(wsUrl);
@@ -218,13 +223,11 @@ export class WebSocketManager {
       this._lastCloseReason = '';
       this._reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
       this._isOffline = false;
-      this._store.commit('setConnected', true);
-      this._store.commit('setReconnecting', false);
-      // Mark full historical catch-up (last_seq === 0 on page reload / room entry) so past events
-      // reconstruct state/chat/logs silently without replaying stale TTS, chimes, or night popups.
-      this._isReplaying = this._lastSeq === 0;
-      this._send('subscribe', { room_id: roomId, last_seq: this._lastSeq });
-      this._startPing();
+      try {
+        ws.send(JSON.stringify({ type: 'auth', token }));
+      } catch (_e) {
+        this._forceReconnect();
+      }
     };
 
     ws.onmessage = (event) => {
@@ -368,7 +371,22 @@ export class WebSocketManager {
     try { parsed = JSON.parse(raw); } catch (_e) { return; }
     const type = parsed.type;
 
+    const parsePayload = (val) => {
+      if (typeof val !== 'string') return val;
+      try { return JSON.parse(val); } catch (_e) { return null; }
+    };
+
     switch (type) {
+      case 'auth_ok':
+        this._isOffline = false;
+        this._store.commit('setConnected', true);
+        this._store.commit('setReconnecting', false);
+        this._isReplaying = this._lastSeq === 0;
+        if (this._roomId) {
+          this._send('subscribe', { room_id: this._roomId, last_seq: this._lastSeq });
+        }
+        this._startPing();
+        break;
       case 'subscribed':
         if (this._isReplaying) {
           this._isReplaying = false;
@@ -411,26 +429,26 @@ export class WebSocketManager {
       case 'command_result':
         this._handleCommandResult(parsed);
         break;
-      case 'voice_state':
-        voiceService.handleVoiceState(
-          typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
-        );
+      case 'voice_state': {
+        const p = parsePayload(parsed.payload);
+        if (p) voiceService.handleVoiceState(p);
         break;
-      case 'voice_signal':
-        voiceService.handleSignal(
-          typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
-        );
+      }
+      case 'voice_signal': {
+        const p = parsePayload(parsed.payload);
+        if (p) voiceService.handleSignal(p);
         break;
-      case 'voice_mute_all':
-        voiceService.handleForceMuteAll(
-          typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
-        );
+      }
+      case 'voice_mute_all': {
+        const p = parsePayload(parsed.payload);
+        if (p) voiceService.handleForceMuteAll(p);
         break;
-      case 'voice_invite':
-        voiceService.handleVoiceInvite(
-          typeof parsed.payload === 'string' ? JSON.parse(parsed.payload) : parsed.payload
-        );
+      }
+      case 'voice_invite': {
+        const p = parsePayload(parsed.payload);
+        if (p) voiceService.handleVoiceInvite(p);
         break;
+      }
       case 'event': {
         let pe;
         if (typeof parsed.payload === 'string') {

@@ -73,6 +73,10 @@ type Bot struct {
 	voteActive   bool
 	voteRound    int
 
+	// Lifecycle cancellation for proxy removal / kick / room destroy
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	// Current nomination context (stored on nomination.created, used on defense.ended)
 	lastNominator string
 	lastNominee   string
@@ -97,12 +101,15 @@ func NewBot(cfg BotConfig) *Bot {
 	if cfg.Personality == "" {
 		cfg.Personality = PersonalityRandom
 	}
+	bCtx, bCancel := context.WithCancel(context.Background())
 	return &Bot{
 		userID:       cfg.UserID,
 		name:         cfg.Name,
 		personality:  cfg.Personality,
 		logger:       cfg.Logger,
 		alive:        true,
+		ctx:          bCtx,
+		cancel:       bCancel,
 		hasGhostVote: true,
 		knownPlayers: map[string]knownPlayer{
 			cfg.UserID: {Alive: true},
@@ -122,6 +129,29 @@ func (b *Bot) SetDispatcher(d CommandDispatcher, roomID string) {
 	defer b.mu.Unlock()
 	b.dispatcher = d
 	b.roomID = roomID
+}
+
+// Stop cancels all pending asynchronous timers and loops belonging to this bot.
+func (b *Bot) Stop() {
+	if b.cancel != nil {
+		b.cancel()
+	}
+}
+
+func (b *Bot) scopedCtx(parent context.Context) context.Context {
+	if b.ctx == nil {
+		return parent
+	}
+	if parent == nil || parent.Done() == nil {
+		return b.ctx
+	}
+	merged, cancel := context.WithCancel(b.ctx)
+	stop := context.AfterFunc(parent, cancel)
+	go func() {
+		<-merged.Done()
+		stop()
+	}()
+	return merged
 }
 
 // OnEvent processes a game event and may take action in response.
@@ -190,12 +220,12 @@ func (b *Bot) OnEvent(ctx context.Context, ev types.Event) {
 		b.lastNominator = ""
 		b.lastNominee = ""
 		// Maybe chat after a delay
-		go b.maybeChatAfterDelay(ctx)
+		go b.maybeChatAfterDelay(b.scopedCtx(ctx))
 
 	case "phase.nomination":
 		b.phase = "nomination"
 		// Maybe nominate after a delay
-		go b.maybeNominateAfterDelay(ctx)
+		go b.maybeNominateAfterDelay(b.scopedCtx(ctx))
 
 	case "team.recognition":
 		if payload["user_id"] == b.userID {
@@ -214,14 +244,14 @@ func (b *Bot) OnEvent(ctx context.Context, ev types.Event) {
 		b.lastNominator = payload["nominator_user_id"]
 		b.lastNominee = payload["nominee"]
 		if b.userID == b.lastNominator {
-			go b.maybeEndDefenseAfterDelay(ctx)
+			go b.maybeEndDefenseAfterDelay(b.scopedCtx(ctx))
 		}
 
 	case "defense.progress":
 		// After the nominator ends, the nominee should end next.
 		if b.lastNominee != "" && b.lastNominee != b.lastNominator &&
 			payload["user_id"] == b.lastNominator && b.userID == b.lastNominee {
-			go b.maybeEndDefenseAfterDelay(ctx)
+			go b.maybeEndDefenseAfterDelay(b.scopedCtx(ctx))
 		}
 
 	case "defense.ended":
@@ -230,7 +260,7 @@ func (b *Bot) OnEvent(ctx context.Context, ev types.Event) {
 		b.voteActive = true
 		b.voteRound++
 		round := b.voteRound
-		go b.maybeVoteAfterDelay(ctx, nominee, round)
+		go b.maybeVoteAfterDelay(b.scopedCtx(ctx), nominee, round)
 
 	case "nomination.resolved":
 		b.voteActive = false
@@ -253,7 +283,7 @@ func (b *Bot) OnEvent(ctx context.Context, ev types.Event) {
 
 	case "night.action.prompt":
 		if payload["user_id"] == b.userID {
-			go b.handleNightActionPrompt(ctx, payload)
+			go b.handleNightActionPrompt(b.scopedCtx(ctx), payload)
 		}
 
 	case "player.died", "player.executed":
@@ -661,6 +691,12 @@ func (b *Bot) nominationTargetsLocked() []string {
 }
 
 func (b *Bot) decideVote(personality Personality, team, nominee string) bool {
+	if b.cancel != nil {
+		// keep context valid when reusing helper
+	}
+	b.mu.RLock()
+	demonID := b.demonID
+	b.mu.RUnlock()
 	switch personality {
 	case PersonalityAggressive:
 		return randomChance(65)
@@ -669,7 +705,7 @@ func (b *Bot) decideVote(personality Personality, team, nominee string) bool {
 	case PersonalityRandom:
 		return randomChance(50)
 	case PersonalitySmart:
-		if team == "evil" && nominee == b.demonID {
+		if team == "evil" && nominee == demonID {
 			return false
 		} else if team == "evil" {
 			return randomChance(60)

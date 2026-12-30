@@ -1,4 +1,12 @@
+Licensing Notice
+================
+
+This repository uses dual licensing:
+- `backend/` and `android/` (and root deployment/config files) are licensed under the MIT License below.
+- `frontend/` is derived from `bra1n/townsquare` and is licensed under the GNU General Public License v3.0 (GPL-3.0). See `frontend/LICENSE`.
+
 MIT License
+-----------
 
 Copyright (c) 2026 Ethan Wu
 

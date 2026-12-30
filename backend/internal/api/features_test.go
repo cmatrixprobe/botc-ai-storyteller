@@ -119,9 +119,16 @@ func TestStatsReviewActiveRoomsVoiceMemoAndICE(t *testing.T) {
 		t.Fatalf("expected audio bytes back, got %d %q", rec.Code, rec.Body.String())
 	}
 
-	// 5. GET /v1/voice/ice includes configured TURN server
+	// 5. GET /v1/voice/ice requires auth and includes configured TURN server when authenticated
 	rec = httptest.NewRecorder()
 	srv.Router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/voice/ice", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected unauthenticated /v1/voice/ice to return 401, got %d", rec.Code)
+	}
+	iceReq := httptest.NewRequest(http.MethodGet, "/v1/voice/ice", nil)
+	iceReq.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.Router.ServeHTTP(rec, iceReq)
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("turn:nas.example.com:3478")) {
 		t.Fatalf("expected TURN config in /v1/voice/ice, got %d %s", rec.Code, rec.Body.String())
 	}

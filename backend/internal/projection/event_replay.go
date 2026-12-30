@@ -115,7 +115,7 @@ func seatReplayTransition(event types.Event, userID string) (previousID string, 
 			newID = event.ActorUserID
 		}
 		oldID := data["old_user_id"]
-		if newID == userID && data["reason"] == "reclaimed_same_nickname" && oldID != userID {
+		if newID == userID && (data["reason"] == "reclaimed_recovery_token" || data["reason"] == "reclaimed_same_nickname") && oldID != userID {
 			return oldID, true
 		}
 		return "", newID == userID || oldID == userID

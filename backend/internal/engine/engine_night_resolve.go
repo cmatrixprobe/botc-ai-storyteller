@@ -63,7 +63,9 @@ func resolveNightTBPre(state State, cmd types.CommandEnvelope) ([]types.Event, t
 	// === 第二步：僧侣保护结算（非首夜，排除酒鬼/提线木偶假僧侣及中毒/醉酒）===
 	if !isFirstNight {
 		if intent, ok := findFirstCompletedActionForRole(state, "monk"); ok && len(intent.TargetIDs) > 0 {
-			if p, okP := state.Players[intent.UserID]; okP && p.Alive {
+			if intent.TargetIDs[0] == intent.UserID {
+				slog.Info("night.resolve: monk self-protection ignored", "actor", intent.UserID)
+			} else if p, okP := state.Players[intent.UserID]; okP && p.Alive {
 				monkPoisoned := intent.UserID == ctx.poisonTargetID || isPlayerMalfunctioning(state, intent.UserID)
 				if !monkPoisoned {
 					ctx.protectTargetID = intent.TargetIDs[0]
@@ -82,7 +84,9 @@ func resolveNightTBPre(state State, cmd types.CommandEnvelope) ([]types.Event, t
 
 	// === 第三步：管家选主人（排除中毒/酒鬼/提线木偶）===
 	if intent, ok := findFirstCompletedActionForRole(state, "butler"); ok && len(intent.TargetIDs) > 0 {
-		if p, okP := state.Players[intent.UserID]; okP && p.Alive {
+		if intent.TargetIDs[0] == intent.UserID {
+			slog.Info("night.resolve: butler self-master ignored", "actor", intent.UserID)
+		} else if p, okP := state.Players[intent.UserID]; okP && p.Alive {
 			butlerPoisoned := intent.UserID == ctx.poisonTargetID || isPlayerMalfunctioning(state, intent.UserID)
 			if !butlerPoisoned {
 				events = append(events, newEvent(cmd, "reminder.added", map[string]string{

@@ -1159,7 +1159,7 @@ func (na *NightAgent) resolveSpyRoleForObserver(spyUserID, observerUserID, obser
 	if p == nil || na.ctx.PoisonedIDs[spyUserID] {
 		return ""
 	}
-	allowed := roleIDsByType(desiredType, observerRole)
+	allowed := na.editionRoleIDsByType(desiredType, observerRole)
 	if na.ctx.Judge != nil && len(allowed) > 0 {
 		dec, err := na.ctx.Judge.JudgeMisregistration(na.judgeContext(), MisregistrationRequest{
 			Board:            BuildBoardSnapshot(na.ctx),
@@ -1200,7 +1200,7 @@ func (na *NightAgent) recluseMinionRole(recluseID, observerUserID, observerRole 
 	if p == nil || na.ctx.PoisonedIDs[recluseID] {
 		return ""
 	}
-	allowed := roleIDsByType(RoleMinion)
+	allowed := na.editionRoleIDsByType(RoleMinion)
 	if na.ctx.Judge != nil && len(allowed) > 0 {
 		dec, err := na.ctx.Judge.JudgeMisregistration(na.judgeContext(), MisregistrationRequest{
 			Board:            BuildBoardSnapshot(na.ctx),
@@ -1280,7 +1280,7 @@ func (na *NightAgent) resolveApparentCharacterForObserver(subjectID, observerUse
 	}
 
 	if p.TrueRole == "recluse" && !na.ctx.PoisonedIDs[subjectID] {
-		evilRoles := append(roleIDsByType(RoleMinion), roleIDsByType(RoleDemon)...)
+		evilRoles := append(na.editionRoleIDsByType(RoleMinion), na.editionRoleIDsByType(RoleDemon)...)
 		if na.ctx.Judge != nil {
 			dec, err := na.ctx.Judge.JudgeMisregistration(na.judgeContext(), MisregistrationRequest{
 				Board:            BuildBoardSnapshot(na.ctx),
@@ -1315,7 +1315,7 @@ func (na *NightAgent) resolveApparentCharacterForObserver(subjectID, observerUse
 	}
 
 	if p.TrueRole == "spy" && !na.ctx.PoisonedIDs[subjectID] {
-		goodRoles := append(roleIDsByType(RoleTownsfolk), roleIDsByType(RoleOutsider)...)
+		goodRoles := append(na.editionRoleIDsByType(RoleTownsfolk), na.editionRoleIDsByType(RoleOutsider)...)
 		if na.ctx.Judge != nil {
 			dec, err := na.ctx.Judge.JudgeMisregistration(na.judgeContext(), MisregistrationRequest{
 				Board:            BuildBoardSnapshot(na.ctx),

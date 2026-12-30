@@ -2,7 +2,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -78,8 +77,12 @@ type takeoverBotRequest struct {
 func (s *Server) takeoverBot(w http.ResponseWriter, r *http.Request) {
 	userID := r.Context().Value(userIDKey).(string)
 	roomID := strings.TrimSpace(chi.URLParam(r, "room_id"))
+	if _, err := s.store.GetRoom(r.Context(), roomID); err != nil {
+		http.Error(w, "房间不存在", http.StatusNotFound)
+		return
+	}
 	var req takeoverBotRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
@@ -155,8 +158,12 @@ func (s *Server) togglePlayerProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bot manager unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if _, err := s.store.GetRoom(r.Context(), roomID); err != nil {
+		http.Error(w, "房间不存在", http.StatusNotFound)
+		return
+	}
 	var req toggleProxyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
@@ -185,7 +192,7 @@ func (s *Server) togglePlayerProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.botMgr.SetProxyBot(context.Background(), roomID, targetUID, st, ra, req.Enabled)
+	s.botMgr.SetProxyBot(ra.Context(), roomID, targetUID, st, ra, req.Enabled)
 	enabledStr := "false"
 	if req.Enabled {
 		enabledStr = "true"

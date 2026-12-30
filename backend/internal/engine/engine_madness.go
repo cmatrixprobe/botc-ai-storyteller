@@ -10,8 +10,15 @@ import (
 )
 
 func findMadnessViolation(judge game.SnVStorytellerJudge, board game.BoardSnapshot, actor, message string, roles []string) (string, string) {
+	return findMadnessViolationCtx(context.Background(), judge, board, actor, message, roles)
+}
+
+func findMadnessViolationCtx(ctx context.Context, judge game.SnVStorytellerJudge, board game.BoardSnapshot, actor, message string, roles []string) (string, string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for _, role := range roles {
-		dec, err := judge.JudgeSnVDecision(context.Background(), game.SnVDecisionRequest{
+		dec, err := judge.JudgeSnVDecision(ctx, game.SnVDecisionRequest{
 			Kind: "madness_check", Board: board, ActorUserID: actor, ChatMessage: message, ExpectedRole: role,
 		})
 		if err == nil && dec != nil && dec.BoolResult {

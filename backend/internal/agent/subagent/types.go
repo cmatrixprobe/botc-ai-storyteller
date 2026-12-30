@@ -62,6 +62,22 @@ func FormatGameState(gs GameStateView) string {
 	return result
 }
 
+// FormatPublicGameState formats only public room information (never secret roles)
+// for player-visible prompts such as public narration, rules assistant, or non-DM recaps.
+func FormatPublicGameState(gs GameStateView) string {
+	var result string
+	result += fmt.Sprintf("Room: %s | Phase: %s | Day: %d | Edition: %s\n", gs.RoomID, gs.Phase, gs.DayNumber, gs.Edition)
+	result += fmt.Sprintf("Players (%d):\n", len(gs.Players))
+	for _, p := range gs.Players {
+		status := "alive"
+		if !p.IsAlive {
+			status = "dead"
+		}
+		result += fmt.Sprintf("  - %s: %s\n", p.Name, status)
+	}
+	return result
+}
+
 // CountLiving counts living players.
 func CountLiving(players []PlayerView) int {
 	count := 0

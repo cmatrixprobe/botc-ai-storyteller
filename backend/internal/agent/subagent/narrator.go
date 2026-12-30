@@ -31,14 +31,16 @@ func NewNarrator(router *llm.Router) *Narrator {
 
 // NarratePhaseChange creates narration for phase transitions.
 func (n *Narrator) NarratePhaseChange(ctx context.Context, gs GameStateView, oldPhase, newPhase string) (string, error) {
+	sys := fmt.Sprintf(narratorPrompt, FormatPublicGameState(gs))
 	prompt := fmt.Sprintf("Create a brief atmospheric narration for phase change from %s to %s. Day %d, %d alive.",
 		oldPhase, newPhase, gs.DayNumber, CountLiving(gs.Players))
-	return n.router.SimpleChat(ctx, llm.TaskNarration, narratorPrompt, prompt)
+	return n.router.SimpleChat(ctx, llm.TaskNarration, sys, prompt)
 }
 
 // NarrateDeath creates narration for a player's death.
 func (n *Narrator) NarrateDeath(ctx context.Context, gs GameStateView, playerName, cause string) (string, error) {
+	sys := fmt.Sprintf(narratorPrompt, FormatPublicGameState(gs))
 	prompt := fmt.Sprintf("Create a brief death announcement for %s. Cause: %s. Day %d.",
 		playerName, cause, gs.DayNumber)
-	return n.router.SimpleChat(ctx, llm.TaskNarration, narratorPrompt, prompt)
+	return n.router.SimpleChat(ctx, llm.TaskNarration, sys, prompt)
 }

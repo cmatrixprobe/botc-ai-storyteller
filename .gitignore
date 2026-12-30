@@ -27,8 +27,19 @@ go.work.sum
 # env file
 .env
 .env.nas
+frontend/.env.local
 
-# Editor/IDE
+# OS / Editor
+.DS_Store
+**/.DS_Store
+
+# Dev / scratch / AI artifacts
+.playwright-mcp/
+tmp/
+.claude/plans/
+.Codex/
+.codex/hooks.json
+.codex/hooks/
 
 # Frontend
 node_modules/

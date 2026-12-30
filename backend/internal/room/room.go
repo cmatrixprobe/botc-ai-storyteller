@@ -65,7 +65,18 @@ type RoomActor struct {
 	judge       game.StorytellerJudge
 	phaseTimer  *PhaseTimer
 	botNotifier BotEventNotifier
+	botEvCh     chan types.Event
 	onGameEnded GameEndedHook
+	lastActive  time.Time
+	done        chan struct{}
+}
+
+// Context returns this room actor's lifecycle context.
+func (ra *RoomActor) Context() context.Context {
+	if ra.ctx != nil {
+		return ra.ctx
+	}
+	return context.Background()
 }
 
 func NewRoomActor(loadCtx context.Context, loopCtx context.Context, roomID string, deps RoomDeps, onCrash func(roomID string)) (*RoomActor, error) {
@@ -91,7 +102,10 @@ func NewRoomActor(loadCtx context.Context, loopCtx context.Context, roomID strin
 		composer:    deps.Composer,
 		judge:       deps.Judge,
 		botNotifier: deps.BotNotifier,
+		botEvCh:     make(chan types.Event, 256),
 		onGameEnded: deps.OnGameEnded,
+		lastActive:  time.Now().UTC(),
+		done:        make(chan struct{}),
 	}
 	// PhaseTimer dispatches timeout commands through the actor's serial loop.
 	ra.phaseTimer = NewPhaseTimer(roomID, func(cmd types.CommandEnvelope) {
@@ -100,15 +114,30 @@ func NewRoomActor(loadCtx context.Context, loopCtx context.Context, roomID strin
 
 	if err := ra.loadState(loadCtx); err != nil {
 		actorCancel()
+		close(ra.done)
 		return nil, err
 	}
 	ra.recoverTimeoutFromState()
 
+	go ra.botLoop(actorCtx)
 	go ra.loop(actorCtx)
 	if deps.OnStateLoaded != nil {
 		deps.OnStateLoaded(actorCtx, roomID, ra.GetState(), ra)
 	}
 	return ra, nil
+}
+
+func (ra *RoomActor) botLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-ra.botEvCh:
+			if ra.botNotifier != nil {
+				ra.botNotifier.OnEvent(ctx, ra.RoomID, ev)
+			}
+		}
+	}
 }
 
 // recoverTimeoutFromState re-schedules the appropriate phase timer
@@ -183,18 +212,27 @@ func (ra *RoomActor) loadState(ctx context.Context) error {
 	} else {
 		ra.state = engine.NewState(ra.RoomID)
 	}
-	// Always reset GameConfig to current defaults (old snapshots may
-	// contain non-zero timeout values from before timeouts were disabled).
+	// Preserve DiscussionDurationSec while resetting legacy auto-timeout fields.
+	discSec := ra.state.Config.DiscussionDurationSec
 	ra.state.Config = engine.DefaultGameConfig()
+	ra.state.Config.DiscussionDurationSec = discSec
 
+	// Paginate through all events after the latest snapshot so restarts never truncate >200 events.
+	const loadBatchSize = 200
 	afterSeq := ra.state.LastSeq
-	events, err := ra.store.LoadEventsAfter(ctx, ra.RoomID, afterSeq, 0)
-	if err != nil {
-		return err
-	}
-	for _, e := range events {
-		payload := toEventPayload(e)
-		ra.state.Reduce(payload)
+	for {
+		events, err := ra.store.LoadEventsAfter(ctx, ra.RoomID, afterSeq, loadBatchSize)
+		if err != nil {
+			return err
+		}
+		for _, e := range events {
+			payload := toEventPayload(e)
+			ra.state.Reduce(payload)
+			afterSeq = e.Seq
+		}
+		if len(events) < loadBatchSize {
+			break
+		}
 	}
 	return nil
 }
@@ -203,15 +241,19 @@ func toEventPayload(e store.StoredEvent) engine.EventPayload {
 	var p map[string]string
 	_ = json.Unmarshal([]byte(e.PayloadJSON), &p)
 	return engine.EventPayload{
-		Seq:     e.Seq,
-		Type:    e.EventType,
-		Actor:   e.ActorUserID,
-		Payload: p,
+		Seq:        e.Seq,
+		Type:       e.EventType,
+		Actor:      e.ActorUserID,
+		Payload:    p,
+		ServerTime: e.ServerTime,
 	}
 }
 
 func (ra *RoomActor) loop(ctx context.Context) {
 	defer func() {
+		if ra.done != nil {
+			close(ra.done)
+		}
 		if recovered := recover(); recovered != nil {
 			ra.logger.Error("room actor crashed",
 				zap.String("room_id", ra.RoomID),
@@ -288,7 +330,7 @@ func (ra *RoomActor) handleCommand(ctx context.Context, cmd types.CommandEnvelop
 		}
 	}
 
-	events, result, err := engine.HandleCommandWithJudge(currentState, cmd, ra.judge)
+	events, result, err := engine.HandleCommandWithJudgeCtx(ctx, currentState, cmd, ra.judge)
 	if err != nil {
 		ra.metrics.CommandReject.WithLabelValues("engine").Inc()
 		return nil, err
@@ -330,7 +372,8 @@ func (ra *RoomActor) handleCommand(ctx context.Context, cmd types.CommandEnvelop
 	dedupRec.ResultJSON = string(rj)
 
 	var snap *store.Snapshot
-	if len(storedEvents) > 0 && ra.snapshot > 0 && nextState.LastSeq > 0 && nextState.LastSeq%ra.snapshot == 0 {
+	if len(storedEvents) > 0 && ra.snapshot > 0 && nextState.LastSeq > 0 &&
+		(nextState.LastSeq/ra.snapshot > currentState.LastSeq/ra.snapshot) {
 		stateJSON, _ := engine.MarshalState(nextState)
 		snap = &store.Snapshot{
 			RoomID:    ra.RoomID,
@@ -347,8 +390,18 @@ func (ra *RoomActor) handleCommand(ctx context.Context, cmd types.CommandEnvelop
 		return nil, err
 	}
 
+	// Reconcile LastSeq with authoritative store-assigned sequence numbers (protects against any prior drift).
+	if len(storedEvents) > 0 {
+		result.AppliedSeqFrom = storedEvents[0].Seq
+		result.AppliedSeqTo = storedEvents[len(storedEvents)-1].Seq
+		if storeLast := storedEvents[len(storedEvents)-1].Seq; storeLast != nextState.LastSeq {
+			nextState.LastSeq = storeLast
+		}
+	}
+
 	ra.stateMu.Lock()
 	ra.state = nextState
+	ra.lastActive = time.Now().UTC()
 	stateSnapshot := ra.state.Copy()
 	ra.stateMu.Unlock()
 
@@ -405,9 +458,16 @@ func (ra *RoomActor) broadcast(ctx context.Context, events []store.StoredEvent, 
 			go ra.autoDM.OnEvent(ctx, ev, state)
 		}
 
-		// Notify bots to respond to game events
-		if ra.botNotifier != nil {
-			go ra.botNotifier.OnEvent(ctx, ra.RoomID, ev)
+		// Notify bots in strict emission order via the per-room buffered queue.
+		if ra.botNotifier != nil && ra.botEvCh != nil {
+			select {
+			case ra.botEvCh <- ev:
+			default:
+				ra.logger.Warn("bot event queue full, dropping event",
+					zap.String("room_id", ra.RoomID),
+					zap.String("event_type", ev.EventType),
+					zap.Int64("seq", ev.Seq))
+			}
 		}
 	}
 }
@@ -576,11 +636,14 @@ func (ra *RoomActor) Stop() {
 }
 
 type RoomManager struct {
-	mu     sync.Mutex
-	ctx    context.Context
-	cancel context.CancelFunc
-	actors map[string]*RoomActor
-	deps   RoomDeps
+	mu        sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	actors    map[string]*RoomActor
+	loading   map[string]chan struct{}
+	destroyed map[string]bool
+	deps      RoomDeps
+	evictStop chan struct{}
 }
 
 func NewRoomManager(ctx context.Context, deps RoomDeps) *RoomManager {
@@ -588,16 +651,92 @@ func NewRoomManager(ctx context.Context, deps RoomDeps) *RoomManager {
 		ctx = context.Background()
 	}
 	actorCtx, cancel := context.WithCancel(ctx)
-	return &RoomManager{
-		ctx:    actorCtx,
-		cancel: cancel,
-		actors: make(map[string]*RoomActor),
-		deps:   deps,
+	m := &RoomManager{
+		ctx:       actorCtx,
+		cancel:    cancel,
+		actors:    make(map[string]*RoomActor),
+		loading:   make(map[string]chan struct{}),
+		destroyed: make(map[string]bool),
+		deps:      deps,
+		evictStop: make(chan struct{}),
+	}
+	go m.evictionLoop()
+	return m
+}
+
+func (m *RoomManager) evictionLoop() {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-m.evictStop:
+			return
+		case <-ticker.C:
+			m.evictIdleRooms()
+		}
+	}
+}
+
+func (m *RoomManager) evictIdleRooms() {
+	now := time.Now().UTC()
+	var toStop []*RoomActor
+	var evictedIDs []string
+	m.mu.Lock()
+	for id, ra := range m.actors {
+		if ra.OnlineCount() > 0 {
+			continue
+		}
+		ra.stateMu.RLock()
+		phase := ra.state.Phase
+		lastActive := ra.lastActive
+		ra.stateMu.RUnlock()
+		idle := now.Sub(lastActive)
+		if (phase == engine.PhaseEnded && idle > 2*time.Hour) || idle > 6*time.Hour {
+			delete(m.actors, id)
+			toStop = append(toStop, ra)
+			evictedIDs = append(evictedIDs, id)
+		}
+	}
+	m.mu.Unlock()
+	for i, ra := range toStop {
+		ra.Stop()
+		if m.deps.AutoDM != nil {
+			m.deps.AutoDM.CleanupRoom(evictedIDs[i])
+		}
+		if m.deps.Logger != nil {
+			m.deps.Logger.Info("evicted idle room actor", zap.String("room_id", evictedIDs[i]))
+		}
 	}
 }
 
 func (m *RoomManager) Close() {
+	m.mu.Lock()
+	actors := make([]*RoomActor, 0, len(m.actors))
+	for _, ra := range m.actors {
+		actors = append(actors, ra)
+	}
+	m.mu.Unlock()
+
+	for _, ra := range actors {
+		ra.Stop()
+	}
 	m.cancel()
+
+	// Wait briefly for in-flight actor commands to persist before DB closes.
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for _, ra := range actors {
+		if ra.done == nil {
+			continue
+		}
+		select {
+		case <-ra.done:
+		case <-deadline.C:
+			return
+		}
+	}
 }
 
 // SetBotNotifier sets the bot event notifier after construction.
@@ -629,6 +768,7 @@ func (m *RoomManager) OnlineCount(roomID string) int {
 // DestroyRoom broadcasts room.destroyed to connected subscribers, stops the actor, and removes it from the manager.
 func (m *RoomManager) DestroyRoom(roomID, reason string) {
 	m.mu.Lock()
+	m.destroyed[roomID] = true
 	ra, ok := m.actors[roomID]
 	if ok {
 		delete(m.actors, roomID)
@@ -642,6 +782,9 @@ func (m *RoomManager) DestroyRoom(roomID, reason string) {
 		"reason":  reason,
 	})
 	ra.Stop()
+	if m.deps.AutoDM != nil {
+		m.deps.AutoDM.CleanupRoom(roomID)
+	}
 }
 
 // Get returns an already-loaded RoomActor for roomID, or nil if not loaded / destroyed.
@@ -652,35 +795,80 @@ func (m *RoomManager) Get(roomID string) *RoomActor {
 	return m.actors[roomID]
 }
 
+// GetOrCreate loads or returns the RoomActor for roomID without holding m.mu across DB/disk I/O.
 func (m *RoomManager) GetOrCreate(ctx context.Context, roomID string) (*RoomActor, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if ra, ok := m.actors[roomID]; ok {
-		return ra, nil
+	for {
+		m.mu.Lock()
+		if ra, ok := m.actors[roomID]; ok {
+			m.mu.Unlock()
+			return ra, nil
+		}
+		if waitCh, busy := m.loading[roomID]; busy {
+			m.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		waitCh := make(chan struct{})
+		m.loading[roomID] = waitCh
+		delete(m.destroyed, roomID)
+		deps := m.deps
+		m.mu.Unlock()
+
+		ra, err := NewRoomActor(ctx, m.ctx, roomID, deps, m.handleActorCrash)
+
+		m.mu.Lock()
+		delete(m.loading, roomID)
+		if err == nil {
+			if m.destroyed[roomID] {
+				m.mu.Unlock()
+				close(waitCh)
+				ra.Stop()
+				return nil, fmt.Errorf("room %s was destroyed", roomID)
+			}
+			m.actors[roomID] = ra
+		}
+		m.mu.Unlock()
+		close(waitCh)
+		return ra, err
 	}
-	ra, err := NewRoomActor(ctx, m.ctx, roomID, m.deps, m.handleActorCrash)
-	if err != nil {
-		return nil, err
-	}
-	m.actors[roomID] = ra
-	return ra, nil
 }
 
 func (m *RoomManager) handleActorCrash(roomID string) {
+	m.mu.Lock()
+	if m.destroyed[roomID] {
+		m.mu.Unlock()
+		return
+	}
+	old := m.actors[roomID]
+	deps := m.deps
+	m.mu.Unlock()
+	if old != nil {
+		old.Stop()
+	}
+
 	reloadCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	ra, err := NewRoomActor(reloadCtx, m.ctx, roomID, m.deps, m.handleActorCrash)
+	ra, err := NewRoomActor(reloadCtx, m.ctx, roomID, deps, m.handleActorCrash)
 	if err != nil {
-		m.deps.Logger.Error("failed to restart room actor", zap.String("room_id", roomID), zap.Error(err))
+		deps.Logger.Error("failed to restart room actor", zap.String("room_id", roomID), zap.Error(err))
 		return
 	}
 
 	m.mu.Lock()
+	if m.destroyed[roomID] {
+		m.mu.Unlock()
+		ra.Stop()
+		return
+	}
 	m.actors[roomID] = ra
 	m.mu.Unlock()
 
-	m.deps.Logger.Warn("room actor restarted", zap.String("room_id", roomID))
+	deps.Logger.Warn("room actor restarted", zap.String("room_id", roomID))
 }
 
 // DispatchAsync routes a command to the correct room actor by room ID.

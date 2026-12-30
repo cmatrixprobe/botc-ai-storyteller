@@ -10,6 +10,7 @@ package engine
 import (
 	"encoding/json"
 	"maps"
+	"time"
 
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/game"
 )
@@ -491,7 +492,13 @@ func (s State) Copy() State {
 	copy(cp.BluffRoles, s.BluffRoles)
 
 	cp.NominationQueue = make([]Nomination, len(s.NominationQueue))
-	copy(cp.NominationQueue, s.NominationQueue)
+	for i, n := range s.NominationQueue {
+		n.Votes = maps.Clone(n.Votes)
+		if n.VoteOrder != nil {
+			n.VoteOrder = append([]string(nil), n.VoteOrder...)
+		}
+		cp.NominationQueue[i] = n
+	}
 
 	if s.OnTheBlock != nil {
 		otb := *s.OnTheBlock
@@ -499,7 +506,12 @@ func (s State) Copy() State {
 	}
 
 	cp.NightActions = make([]NightAction, len(s.NightActions))
-	copy(cp.NightActions, s.NightActions)
+	for i, na := range s.NightActions {
+		if na.TargetIDs != nil {
+			na.TargetIDs = append([]string(nil), na.TargetIDs...)
+		}
+		cp.NightActions[i] = na
+	}
 
 	cp.PendingDeaths = make([]PendingDeath, len(s.PendingDeaths))
 	copy(cp.PendingDeaths, s.PendingDeaths)
@@ -513,9 +525,24 @@ func (s State) Copy() State {
 
 	if s.PendingRuling != nil {
 		pr := *s.PendingRuling
-		pr.Actions = append([]RulingActionSummary(nil), s.PendingRuling.Actions...)
+		pr.Actions = make([]RulingActionSummary, len(s.PendingRuling.Actions))
+		for i, a := range s.PendingRuling.Actions {
+			if a.TargetIDs != nil {
+				a.TargetIDs = append([]string(nil), a.TargetIDs...)
+			}
+			if a.TargetLabels != nil {
+				a.TargetLabels = append([]string(nil), a.TargetLabels...)
+			}
+			pr.Actions[i] = a
+		}
 		pr.MayorBounceCandidates = append([]RulingSeatOption(nil), s.PendingRuling.MayorBounceCandidates...)
-		pr.InfoDrafts = append([]RulingInfoDraft(nil), s.PendingRuling.InfoDrafts...)
+		pr.InfoDrafts = make([]RulingInfoDraft, len(s.PendingRuling.InfoDrafts))
+		for i, d := range s.PendingRuling.InfoDrafts {
+			if d.Warnings != nil {
+				d.Warnings = append([]string(nil), d.Warnings...)
+			}
+			pr.InfoDrafts[i] = d
+		}
 		if s.PendingRuling.PreviewDreamerHistory != nil {
 			pr.PreviewDreamerHistory = make(map[string][2]string, len(s.PendingRuling.PreviewDreamerHistory))
 			for k, v := range s.PendingRuling.PreviewDreamerHistory {
@@ -565,10 +592,11 @@ func (s State) Copy() State {
 // Reduce is defined in state_reduce.go
 
 type EventPayload struct {
-	Seq     int64
-	Type    string
-	Actor   string
-	Payload map[string]string
+	Seq        int64
+	Type       string
+	Actor      string
+	Payload    map[string]string
+	ServerTime time.Time
 }
 
 func MarshalState(s State) (string, error) {
@@ -636,6 +664,15 @@ func (s *State) GetAliveNeighbors(userID string) (left, right string) {
 
 // CheckWinCondition checks if the game has ended.
 func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
+	return s.checkWinConditionOpts(false)
+}
+
+// CheckWinConditionAtDusk evaluates end-of-day win conditions including Mayor's 3-alive no-execution victory.
+func (s *State) CheckWinConditionAtDusk() (ended bool, winner, reason string) {
+	return s.checkWinConditionOpts(true)
+}
+
+func (s *State) checkWinConditionOpts(atDusk bool) (ended bool, winner, reason string) {
 	// Mastermind extra day (BMR):
 	// When Demon dies by execution and Mastermind triggers, play 1 extra day (MastermindExtraDay).
 	// Do NOT resolve on the triggering dusk or at dawn; resolve ONLY at dusk of the extra day (MastermindResolving).
@@ -723,8 +760,9 @@ func (s *State) CheckWinCondition() (ended bool, winner, reason string) {
 		}
 	}
 
-	// Mayor win: exactly 3 alive, no execution occurred today at end of day (dusk only), mayor alive and healthy
-	if aliveCount == 3 && !s.ExecutionOccurredToday && s.ExecutedToday == "" && (s.Phase == PhaseDay || s.Phase == PhaseNomination) {
+	// Mayor win: evaluated ONLY at dusk (closing day into night), exactly 3 alive, no execution today,
+	// Mayor alive and healthy, and Evil Twin pair not blocking Good victory.
+	if atDusk && !bothTwinsActive && aliveCount == 3 && !s.ExecutionOccurredToday && s.ExecutedToday == "" {
 		for uid, p := range s.Players {
 			if p.TrueRole == "mayor" && p.Alive && !isPlayerMalfunctioning(*s, uid) {
 				return true, "good", "镇长在最后三人时达成胜利条件"

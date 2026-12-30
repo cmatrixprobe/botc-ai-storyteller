@@ -203,16 +203,22 @@ func (m *Manager) OnEvent(ctx context.Context, roomID string, ev types.Event) {
 			}
 		}
 		if removeUID != "" {
+			var removed []*Bot
 			m.mu.Lock()
 			list := m.bots[roomID]
 			kept := list[:0]
 			for _, b := range list {
 				if b.UserID() != removeUID {
 					kept = append(kept, b)
+				} else {
+					removed = append(removed, b)
 				}
 			}
 			m.bots[roomID] = kept
 			m.mu.Unlock()
+			for _, b := range removed {
+				b.Stop()
+			}
 		}
 	}
 
@@ -225,18 +231,26 @@ func (m *Manager) OnEvent(ctx context.Context, roomID string, ev types.Event) {
 	}
 }
 
-// GetBots returns all bots in a room.
+// GetBots returns a snapshot copy of all bots in a room.
 func (m *Manager) GetBots(roomID string) []*Bot {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.bots[roomID]
+	src := m.bots[roomID]
+	if len(src) == 0 {
+		return nil
+	}
+	return append([]*Bot(nil), src...)
 }
 
-// RemoveBots removes all bots from a room.
+// RemoveBots stops and removes all bots from a room.
 func (m *Manager) RemoveBots(roomID string) {
 	m.mu.Lock()
+	removed := m.bots[roomID]
 	delete(m.bots, roomID)
 	m.mu.Unlock()
+	for _, b := range removed {
+		b.Stop()
+	}
 }
 
 // BotCount returns the number of bots in a room.
@@ -394,20 +408,23 @@ func (m *Manager) SetProxyBot(ctx context.Context, roomID, userID string, state 
 		return false
 	}
 	if !enabled {
+		var removed []*Bot
 		m.mu.Lock()
 		list := m.bots[roomID]
 		kept := list[:0]
-		removed := false
 		for _, b := range list {
 			if b.UserID() == userID {
-				removed = true
+				removed = append(removed, b)
 				continue
 			}
 			kept = append(kept, b)
 		}
 		m.bots[roomID] = kept
 		m.mu.Unlock()
-		return removed
+		for _, b := range removed {
+			b.Stop()
+		}
+		return len(removed) > 0
 	}
 
 	p, ok := state.Players[userID]

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/auth"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/stats"
 )
 
@@ -18,18 +19,27 @@ func WithHistoryStore(hs *stats.HistoryStore) ServerOption {
 }
 
 func (s *Server) authorizeStatsRequest(r *http.Request) bool {
+	return s.authorizeStatsRequestOpts(r, false)
+}
+
+func (s *Server) authorizeAdminMutation(r *http.Request) bool {
+	return s.authorizeStatsRequestOpts(r, true)
+}
+
+func (s *Server) authorizeStatsRequestOpts(r *http.Request, _ bool) bool {
 	if s.accessPasscode == "" {
 		return true
 	}
-	if s.verifyPasscode(r, r.URL.Query().Get("passcode")) {
+	if s.verifyPasscode(r, "") {
 		return true
 	}
-	// Also allow an authenticated session carrying a valid Bearer JWT
+	// Allow a full (non-invite-scoped), non-reserved Bearer JWT.
 	authHeader := r.Header.Get("Authorization")
 	if strings.HasPrefix(authHeader, "Bearer ") && s.jwt != nil {
 		tokenStr := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 		if tokenStr != "" {
-			if _, err := s.jwt.Parse(tokenStr); err == nil {
+			if claims, err := s.jwt.Parse(tokenStr); err == nil && claims != nil &&
+				!auth.IsReservedUserID(claims.UserID) && claims.Scope != "invite" {
 				return true
 			}
 		}
@@ -80,7 +90,7 @@ func (s *Server) fetchStatsHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) addStatsAlias(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeStatsRequest(r) {
+	if !s.authorizeAdminMutation(r) {
 		http.Error(w, "访问口令错误或未填写，请先在首页输入访问口令", http.StatusForbidden)
 		return
 	}
@@ -92,7 +102,7 @@ func (s *Server) addStatsAlias(w http.ResponseWriter, r *http.Request) {
 		Alias  string `json:"alias"`
 		Target string `json:"target"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		http.Error(w, "无效的 JSON 请求", http.StatusBadRequest)
 		return
 	}
@@ -109,7 +119,7 @@ func (s *Server) addStatsAlias(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteStatsAlias(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeStatsRequest(r) {
+	if !s.authorizeAdminMutation(r) {
 		http.Error(w, "访问口令错误或未填写，请先在首页输入访问口令", http.StatusForbidden)
 		return
 	}

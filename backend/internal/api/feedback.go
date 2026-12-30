@@ -115,7 +115,7 @@ func (s *Server) listFeedback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updateFeedback(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeStatsRequest(r) {
+	if !s.authorizeAdminMutation(r) {
 		http.Error(w, "访问口令错误或未填写", http.StatusForbidden)
 		return
 	}
@@ -145,7 +145,7 @@ func (s *Server) updateFeedback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteFeedback(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeStatsRequest(r) {
+	if !s.authorizeAdminMutation(r) {
 		http.Error(w, "访问口令错误或未填写", http.StatusForbidden)
 		return
 	}

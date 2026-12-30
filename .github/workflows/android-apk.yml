@@ -8,9 +8,9 @@ on:
         required: false
         default: ''
       server_url:
-        description: 'Default NAS Server URL embedded in APK'
+        description: 'Optional default HTTPS server URL embedded in APK'
         required: false
-        default: 'https://nas.liushenghan.com:8443'
+        default: ''
 
 permissions:
   contents: write
@@ -48,35 +48,39 @@ jobs:
           K_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           K_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/botc-release.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/botc-release.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=${K_ALIAS:-botc}" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=${K_PASS:-$KS_PASS}" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -v \
-              -keystore "$RUNNER_TEMP/botc-release.jks" \
-              -alias botc \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass botc-release -keypass botc-release \
-              -dname "CN=BOTC AI Storyteller, O=BOTC, C=CN"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/botc-release.jks" >> "$GITHUB_ENV"
-            echo "KEYSTORE_PASSWORD=botc-release" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=botc" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=botc-release" >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KS_PASS" ] || [ -z "$K_ALIAS" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASS / ANDROID_KEY_ALIAS secrets."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/botc-release.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/botc-release.jks" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASSWORD=${KS_PASS}" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=${K_ALIAS}" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${K_PASS:-$KS_PASS}" >> "$GITHUB_ENV"
 
       - name: Build Signed Release APK
         working-directory: android
+        env:
+          INPUT_VER_NAME: ${{ inputs.version_name }}
+          INPUT_SERVER_URL: ${{ inputs.server_url }}
+          RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
-          VER_NAME="${{ inputs.version_name }}"
-          [ -z "$VER_NAME" ] && VER_NAME="1.0.${{ github.run_number }}"
-          SERVER_URL="${{ inputs.server_url }}"
-          [ -z "$SERVER_URL" ] && SERVER_URL="https://nas.liushenghan.com:8443"
-          APP_VERSION_CODE="${{ github.run_number }}" \
+          VER_NAME="$INPUT_VER_NAME"
+          [ -z "$VER_NAME" ] && VER_NAME="1.0.${RUN_NUMBER}"
+          if ! printf '%s' "$VER_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid version_name format: $VER_NAME"
+            exit 1
+          fi
+          SERVER_URL="$INPUT_SERVER_URL"
+          if [ -n "$SERVER_URL" ] && ! printf '%s' "$SERVER_URL" | grep -Eq '^https://[A-Za-z0-9.:-]+(/.*)?$'; then
+            echo "::error::server_url must be a valid https:// URL"
+            exit 1
+          fi
+          APP_VERSION_CODE="${RUN_NUMBER}" \
           APP_VERSION_NAME="${VER_NAME}" \
           DEFAULT_SERVER_URL="${SERVER_URL}" \
+          GITHUB_REPO="${GITHUB_REPO}" \
           gradle assembleRelease --no-daemon --stacktrace
           mkdir -p ../dist-apk
           cp app/build/outputs/apk/release/app-release.apk ../dist-apk/botc-ai-storyteller.apk

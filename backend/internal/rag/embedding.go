@@ -174,7 +174,7 @@ func NewGeminiEmbedding(cfg GeminiEmbeddingConfig) *GeminiEmbedding {
 
 // Embed generates an embedding for a single text using Gemini API.
 func (g *GeminiEmbedding) Embed(ctx context.Context, text string) ([]float64, error) {
-	url := fmt.Sprintf("%s/models/%s:embedContent?key=%s", g.baseURL, g.model, g.apiKey)
+	endpoint := fmt.Sprintf("%s/models/%s:embedContent", g.baseURL, g.model)
 
 	reqBody := map[string]interface{}{
 		"model": fmt.Sprintf("models/%s", g.model),
@@ -190,11 +190,14 @@ func (g *GeminiEmbedding) Embed(ctx context.Context, text string) ([]float64, er
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if g.apiKey != "" {
+		req.Header.Set("x-goog-api-key", g.apiKey)
+	}
 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
@@ -203,7 +206,7 @@ func (g *GeminiEmbedding) Embed(ctx context.Context, text string) ([]float64, er
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return nil, fmt.Errorf("gemini embedding request failed (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
@@ -221,7 +224,7 @@ func (g *GeminiEmbedding) Embed(ctx context.Context, text string) ([]float64, er
 
 // EmbedBatch generates embeddings for multiple texts using Gemini batch API.
 func (g *GeminiEmbedding) EmbedBatch(ctx context.Context, texts []string) ([][]float64, error) {
-	url := fmt.Sprintf("%s/models/%s:batchEmbedContents?key=%s", g.baseURL, g.model, g.apiKey)
+	endpoint := fmt.Sprintf("%s/models/%s:batchEmbedContents", g.baseURL, g.model)
 
 	requests := make([]map[string]interface{}, len(texts))
 	for i, text := range texts {
@@ -244,11 +247,14 @@ func (g *GeminiEmbedding) EmbedBatch(ctx context.Context, texts []string) ([][]f
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if g.apiKey != "" {
+		req.Header.Set("x-goog-api-key", g.apiKey)
+	}
 
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
@@ -257,7 +263,7 @@ func (g *GeminiEmbedding) EmbedBatch(ctx context.Context, texts []string) ([][]f
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return nil, fmt.Errorf("gemini batch embedding request failed (status %d): %s", resp.StatusCode, string(respBody))
 	}
 

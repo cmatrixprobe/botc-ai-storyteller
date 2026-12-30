@@ -21,11 +21,10 @@
     "qrcode": "^1.5.4",
     "sass": "^1.30.0",
     "sass-loader": "^8.0.2",
-    "vue": "^2.6.12",
+    "vue": "2.7.15",
     "vue-i18n": "^8.28.2",
-    "vue-template-compiler": "^2.7.15",
-    "vuex": "^3.6.0",
-    "ws": "^7.4.6"
+    "vue-template-compiler": "2.7.15",
+    "vuex": "^3.6.0"
   },
   "devDependencies": {
     "@vue/cli-plugin-eslint": "^5.0.8",
@@ -45,6 +44,6 @@
   "license": "GPL-3.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com//bra1n/townsquare.git"
+    "url": "https://github.com/cmatrixprobe/botc-ai-storyteller.git"
   }
 }

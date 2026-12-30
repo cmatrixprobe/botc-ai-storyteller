@@ -166,7 +166,7 @@ class ApiService {
     } catch (_e) { /* ignore storage errors */ }
   }
 
-  saveRoomSession(roomId) {
+  saveRoomSession(roomId, seatRecoveryToken = '') {
     const rid = String(roomId || '').trim();
     if (!rid || !this._token || !this._userId) return;
     const map = this._readRoomSessions();
@@ -177,10 +177,12 @@ class ApiService {
         delete map[k];
       }
     });
+    const prev = map[rid] || {};
     map[rid] = {
       roomId: rid,
       token: this._token,
       userId: this._userId,
+      seatRecoveryToken: seatRecoveryToken || prev.seatRecoveryToken || '',
       savedAt: now
     };
     this._writeRoomSessions(map);
@@ -403,22 +405,35 @@ class ApiService {
    * Returns: { room_id }
    */
   async createRoom() {
-    return this._fetch('/v1/rooms', {
+    const res = await this._fetch('/v1/rooms', {
       method: 'POST',
       body: JSON.stringify({ name: this._displayName || 'Player' })
     });
+    if (res && res.room_id && res.seat_recovery_token) {
+      this.saveRoomSession(res.room_id, res.seat_recovery_token);
+    }
+    return res;
   }
 
   /**
    * Join an existing game room.
    * Backend: POST /v1/rooms/{room_id}/join (auth required)
-   * Returns: { status: "joined", room_id, invite_token, seat_number, seat_error }
+   * Returns: { status: "joined", room_id, invite_token, seat_number, seat_recovery_token, seat_error }
    */
   async joinRoom(roomId) {
-    return this._fetch(`/v1/rooms/${roomId}/join`, {
+    const saved = this.getSavedRoomSession(roomId);
+    const body = { name: this._displayName || 'Player' };
+    if (saved && saved.seatRecoveryToken) {
+      body.seat_recovery_token = saved.seatRecoveryToken;
+    }
+    const res = await this._fetch(`/v1/rooms/${roomId}/join`, {
       method: 'POST',
-      body: JSON.stringify({ name: this._displayName || 'Player' })
+      body: JSON.stringify(body)
     });
+    if (res && res.room_id && res.seat_recovery_token) {
+      this.saveRoomSession(res.room_id, res.seat_recovery_token);
+    }
+    return res;
   }
 
   /**
@@ -545,7 +560,8 @@ class ApiService {
    * Backend: GET /v1/lan-info
    */
   async getLanInfo() {
-    const response = await fetch(`${API_BASE}/v1/lan-info`);
+    const headers = this._token ? { 'Authorization': `Bearer ${this._token}` } : {};
+    const response = await fetch(`${API_BASE}/v1/lan-info`, { headers });
     if (!response.ok) return { primary_ip: '', lan_ips: [] };
     return response.json();
   }
@@ -721,7 +737,8 @@ class ApiService {
    * Backend: GET /v1/voice/ice
    */
   async getVoiceIceConfig() {
-    const response = await fetch(`${API_BASE}/v1/voice/ice`);
+    const headers = this._token ? { 'Authorization': `Bearer ${this._token}` } : {};
+    const response = await fetch(`${API_BASE}/v1/voice/ice`, { headers });
     if (!response.ok) return { ice_servers: [] };
     return response.json();
   }
@@ -751,8 +768,20 @@ class ApiService {
     return response.json();
   }
 
+  async fetchVoiceMemoBlobUrl(roomId, memoId) {
+    const response = await fetch(
+      `${API_BASE}/v1/rooms/${encodeURIComponent(roomId)}/voice-memo/${encodeURIComponent(memoId)}`,
+      { headers: this._token ? { 'Authorization': `Bearer ${this._token}` } : {} }
+    );
+    if (!response.ok) {
+      throw new Error(`voice memo fetch failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    return URL.createObjectURL(blob);
+  }
+
   voiceMemoUrl(roomId, memoId) {
-    return `${API_BASE}/v1/rooms/${encodeURIComponent(roomId)}/voice-memo/${encodeURIComponent(memoId)}?token=${encodeURIComponent(this._token || '')}`;
+    return `${API_BASE}/v1/rooms/${encodeURIComponent(roomId)}/voice-memo/${encodeURIComponent(memoId)}`;
   }
 
   /**
@@ -779,7 +808,9 @@ class ApiService {
    * Backend: GET /v1/llm/health
    */
   async getLLMHealth() {
-    const response = await fetch(`${API_BASE}/v1/llm/health`);
+    const response = await fetch(`${API_BASE}/v1/llm/health`, {
+      headers: this._authOrPasscodeHeaders()
+    });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
       throw new Error(`LLM health failed: ${text}`);
@@ -807,8 +838,14 @@ class ApiService {
   clearAuth() {
     this._token = '';
     this._userId = '';
-    sessionStorage.removeItem(TOKEN_KEY);
-    sessionStorage.removeItem(USER_ID_KEY);
+    this._passcode = '';
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(USER_ID_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(USER_ID_KEY);
+      localStorage.removeItem(PASSCODE_KEY);
+    } catch (_e) { /* ignore storage errors */ }
   }
 }
 

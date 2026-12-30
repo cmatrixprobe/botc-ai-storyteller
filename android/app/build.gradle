@@ -4,7 +4,8 @@ plugins {
 
 def appVersionCode = (project.findProperty("versionCode") ?: System.getenv("APP_VERSION_CODE") ?: "1").toInteger()
 def appVersionName = (project.findProperty("versionName") ?: System.getenv("APP_VERSION_NAME") ?: "1.0.0").toString()
-def defaultServerUrl = (project.findProperty("serverUrl") ?: System.getenv("DEFAULT_SERVER_URL") ?: "https://nas.liushenghan.com:8443").toString()
+def defaultServerUrl = (project.findProperty("serverUrl") ?: System.getenv("DEFAULT_SERVER_URL") ?: "").toString()
+def githubRepo = (project.findProperty("githubRepo") ?: System.getenv("GITHUB_REPO") ?: "").toString()
 def ksPath = System.getenv("KEYSTORE_FILE")
 def hasReleaseKeystore = ksPath != null && !ksPath.isEmpty() && file(ksPath).exists()
 
@@ -20,7 +21,7 @@ android {
         versionName appVersionName
 
         buildConfigField "String", "DEFAULT_SERVER_URL", "\"${defaultServerUrl}\""
-        buildConfigField "String", "GITHUB_REPO", "\"cmatrixprobe/botc-ai-storyteller\""
+        buildConfigField "String", "GITHUB_REPO", "\"${githubRepo}\""
     }
 
     buildFeatures {
@@ -28,17 +29,23 @@ android {
     }
 
     lint {
-        checkReleaseBuilds false
-        abortOnError false
+        checkReleaseBuilds true
+        abortOnError true
     }
 
     if (hasReleaseKeystore) {
+        def ksPass = System.getenv("KEYSTORE_PASSWORD")
+        def kAlias = System.getenv("KEY_ALIAS")
+        def kPass = System.getenv("KEY_PASSWORD") ?: ksPass
+        if (!ksPass || !kAlias || !kPass) {
+            throw new GradleException("KEYSTORE_PASSWORD and KEY_ALIAS must be set when KEYSTORE_FILE is provided")
+        }
         signingConfigs {
             release {
                 storeFile file(ksPath)
-                storePassword System.getenv("KEYSTORE_PASSWORD") ?: "botc-release"
-                keyAlias System.getenv("KEY_ALIAS") ?: "botc"
-                keyPassword System.getenv("KEY_PASSWORD") ?: "botc-release"
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
             }
         }
     }
@@ -47,7 +54,9 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

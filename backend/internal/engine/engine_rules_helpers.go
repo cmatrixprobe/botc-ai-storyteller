@@ -43,6 +43,27 @@ func isWidowActiveRaw(state State) bool {
 	return false
 }
 
+// isSourceRoleActiveRaw checks whether a player with roleID is alive and not malfunctioning
+// from basic/external sources without recursing into persistent effect checks.
+func isSourceRoleActiveRaw(state State, roleID string) bool {
+	for uid, p := range state.Players {
+		if p.TrueRole != roleID || !p.Alive || p.IsDM {
+			continue
+		}
+		if p.IsPoisoned || isMinionPreached(state, uid) {
+			continue
+		}
+		if state.BMR != nil && state.BMR.DrunkTurns[uid] > 0 {
+			continue
+		}
+		if state.SnV != nil && (state.SnV.SweetheartDrunkID == uid || state.SnV.PhilosopherDrunkID == uid || state.SnV.SnakeCharmedOldDemonID == uid) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // isPlayerMalfunctioning is the single authoritative check for whether a player's ability
 // malfunctions due to ANY poison, drunkenness, fake-role nature, or Preacher suppression
 // across TB, BMR, SnV, and Experimental roles.
@@ -58,10 +79,10 @@ func isPlayerMalfunctioning(state State, userID string) bool {
 		if state.BMR.DrunkTurns[userID] > 0 {
 			return true
 		}
-		if state.BMR.MinstrelDrunkActive && p.TrueRole != "minstrel" {
+		if state.BMR.MinstrelDrunkActive && p.TrueRole != "minstrel" && isSourceRoleActiveRaw(state, "minstrel") {
 			return true
 		}
-		if state.BMR.PukkaPoisonedID == userID {
+		if state.BMR.PukkaPoisonedID == userID && isSourceRoleActiveRaw(state, "pukka") {
 			return true
 		}
 	}
@@ -69,7 +90,7 @@ func isPlayerMalfunctioning(state State, userID string) bool {
 		if state.SnV.SweetheartDrunkID == userID ||
 			state.SnV.PhilosopherDrunkID == userID ||
 			state.SnV.SnakeCharmedOldDemonID == userID ||
-			state.SnV.VigormortisPoisonedIDs[userID] {
+			(state.SnV.VigormortisPoisonedIDs[userID] && isSourceRoleActiveRaw(state, "vigormortis")) {
 			return true
 		}
 	}
@@ -101,7 +122,7 @@ func isEvilTwinAbilityActive(state State) bool {
 	if !ok {
 		return false
 	}
-	activeLife := et.Alive || state.SnV.VigormortisKeptMinions[etID]
+	activeLife := et.Alive || (state.SnV.VigormortisKeptMinions[etID] && isSourceRoleActiveRaw(state, "vigormortis"))
 	if !activeLife {
 		return false
 	}

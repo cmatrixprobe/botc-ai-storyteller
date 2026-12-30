@@ -3,9 +3,7 @@
 // [IN]  internal/agent/core（核心编排器）
 // [IN]  internal/agent/llm（LLM 客户端与路由）
 // [IN]  internal/agent/memory（短期记忆）
-// [IN]  internal/agent/tools（工具注册与执行）
 // [IN]  internal/engine（游戏状态类型）
-// [IN]  internal/mcp（MCP 工具注册表）
 // [IN]  internal/types（事件与命令类型）
 // [OUT] room（事件回调与命令代理）
 // [POS] AI 自动主持人对外 API，连接游戏引擎与 AI 系统
@@ -26,9 +24,7 @@ import (
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/core"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/llm"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/memory"
-	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/agent/tools"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/engine"
-	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/mcp"
 	"github.com/qingchang/Blood-on-the-Clocktower-auto-dm/internal/types"
 )
 
@@ -45,11 +41,11 @@ type AutoDM struct {
 	enabled          bool
 	narrationEnabled bool
 	dispatcher       CommandDispatcher
-	stateGetter  func() interface{}
-	retriever    RuleRetriever
-	taskQueue    TaskQueue
-	eventTimeout time.Duration
-	mcpRegistry  *mcp.Registry
+	stateGetter      func() interface{}
+	engineStates     map[string]engine.State
+	retriever        RuleRetriever
+	taskQueue        TaskQueue
+	eventTimeout     time.Duration
 }
 
 // CommandDispatcher dispatches commands to the game engine.
@@ -120,12 +116,22 @@ func NewAutoDM(cfg Config) *AutoDM {
 		logger:           cfg.Logger,
 		enabled:          cfg.Enabled,
 		narrationEnabled: cfg.NarrationEnabled,
+		engineStates:     make(map[string]engine.State),
 		retriever:        cfg.Retriever,
 		taskQueue:        cfg.TaskQueue,
 		eventTimeout:     eventTimeout,
 	}
-	a.initMCPRegistry()
 	return a
+}
+
+// CleanupRoom releases per-room cached state and memory when a room is destroyed or evicted.
+func (a *AutoDM) CleanupRoom(roomID string) {
+	a.mu.Lock()
+	delete(a.engineStates, roomID)
+	a.mu.Unlock()
+	if a.orchestrator != nil {
+		a.orchestrator.CleanupRoom(roomID)
+	}
 }
 
 // Enabled returns whether the Auto-DM is enabled.
@@ -150,16 +156,6 @@ func (a *AutoDM) SetDispatcher(dispatcher CommandDispatcher, stateGetter func() 
 	a.stateGetter = stateGetter
 }
 
-// SetCommander sets the game commander for executing game actions.
-func (a *AutoDM) SetCommander(commander tools.GameCommander) {
-	a.orchestrator.SetCommander(commander)
-}
-
-// SetRulesProvider sets the rules provider for game rules lookup.
-func (a *AutoDM) SetRulesProvider(rules tools.RulesProvider) {
-	a.orchestrator.SetRulesProvider(rules)
-}
-
 // Start activates the Auto-DM.
 func (a *AutoDM) Start() {
 	a.orchestrator.Start()
@@ -178,6 +174,7 @@ func (a *AutoDM) IsActive() bool {
 // ProcessEvent handles a game event and returns a response.
 func (a *AutoDM) ProcessEvent(ctx context.Context, event Event) (*Response, error) {
 	coreEvent := core.Event{
+		RoomID:      event.RoomID,
 		Type:        event.Type,
 		Description: event.Description,
 		PlayerID:    event.PlayerID,
@@ -231,18 +228,19 @@ func (a *AutoDM) UpdateGameState(state *GameState) {
 	a.orchestrator.UpdateGameState(coreState)
 }
 
-// GetSummary returns a summary of the current game.
-func (a *AutoDM) GetSummary(ctx context.Context, forDM bool) (string, error) {
-	return a.orchestrator.GetSummary(ctx, forDM)
+// GetSummary returns a summary of the game.
+func (a *AutoDM) GetSummary(ctx context.Context, roomID string, forDM bool) (string, error) {
+	return a.orchestrator.GetSummary(ctx, roomID, forDM)
 }
 
 // AnalyzePlayers returns player behavior analysis (DM only).
-func (a *AutoDM) AnalyzePlayers(ctx context.Context) (string, error) {
-	return a.orchestrator.AnalyzePlayers(ctx)
+func (a *AutoDM) AnalyzePlayers(ctx context.Context, roomID string) (string, error) {
+	return a.orchestrator.AnalyzePlayers(ctx, roomID)
 }
 
 // Event represents a game event.
 type Event struct {
+	RoomID      string
 	Type        string                 // Event type: phase_change, nomination, vote, death, question, night_action
 	Description string                 // Human-readable description
 	PlayerID    string                 // Related player ID (if applicable)
@@ -297,6 +295,11 @@ func (a *AutoDM) OnEvent(ctx context.Context, ev types.Event, state interface{})
 		(ev.EventType == "public.chat" || ev.EventType == "whisper.sent" || ev.EventType == "game.recap") {
 		return
 	}
+	if es, ok := state.(engine.State); ok && es.RoomID != "" {
+		a.mu.Lock()
+		a.engineStates[es.RoomID] = es.Copy()
+		a.mu.Unlock()
+	}
 	a.updateGameStateFromEngineState(state)
 
 	// Default quiet mode: AI focuses exclusively on setup composition & balance rulings (StorytellerJudge)
@@ -321,6 +324,7 @@ func (a *AutoDM) ProcessQueuedEvent(ctx context.Context, ev types.Event) error {
 	}
 
 	event := a.convertEvent(ev)
+	event.RoomID = ev.RoomID
 	a.injectRuleContext(ctx, &event)
 
 	processCtx, cancel := context.WithTimeout(ctx, a.eventTimeout)
@@ -522,29 +526,6 @@ func (a *AutoDM) sendMessage(ctx context.Context, roomID, message string) {
 		return
 	}
 
-	a.mu.RLock()
-	registry := a.mcpRegistry
-	a.mu.RUnlock()
-	if registry != nil {
-		params, _ := json.Marshal(map[string]string{
-			"room_id": roomID,
-			"message": message,
-		})
-		result := registry.Invoke(ctx, mcp.ToolCall{
-			ID:         generateCommandID(),
-			ToolName:   "send_public_message",
-			Parameters: params,
-			Timestamp:  time.Now().UnixMilli(),
-		})
-		if result.Success {
-			return
-		}
-		if result.Error != "" && strings.Contains(result.Error, "game already ended") {
-			return
-		}
-		a.logger.Error("MCP send_public_message failed", "error", result.Error)
-	}
-
 	payload, _ := json.Marshal(map[string]string{
 		"message": message,
 		"from":    "auto-dm",
@@ -592,7 +573,7 @@ func (a *AutoDM) publishGameRecap(ctx context.Context, ev types.Event) {
 	recapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.eventTimeout)
 	defer cancel()
 
-	summary, err := a.GetSummary(recapCtx, false)
+	summary, err := a.GetSummary(recapCtx, ev.RoomID, false)
 	if err != nil {
 		a.logger.Error("AutoDM failed to generate game recap", "error", err, "room_id", ev.RoomID)
 	}
@@ -629,7 +610,7 @@ func (a *AutoDM) publishGameRecap(ctx context.Context, ev types.Event) {
 
 func (a *AutoDM) buildFallbackGameRecap(ev types.Event) string {
 	winner, reason := parseWinnerAndReason(ev.Payload)
-	state := a.currentEngineState()
+	state := a.currentEngineState(ev.RoomID)
 	if state == nil {
 		return fmt.Sprintf("对局结束。获胜方：%s。结束原因：%s。", winner, reason)
 	}
@@ -668,8 +649,15 @@ func (a *AutoDM) buildFallbackGameRecap(ev types.Event) string {
 	return strings.Join(parts, " ")
 }
 
-func (a *AutoDM) currentEngineState() *engine.State {
+func (a *AutoDM) currentEngineState(roomID string) *engine.State {
 	a.mu.RLock()
+	if roomID != "" {
+		if es, ok := a.engineStates[roomID]; ok {
+			cp := es.Copy()
+			a.mu.RUnlock()
+			return &cp
+		}
+	}
 	getter := a.stateGetter
 	a.mu.RUnlock()
 	if getter == nil {
@@ -708,331 +696,6 @@ func (a *AutoDM) dispatchCommand(cmd types.CommandEnvelope) error {
 		return errors.New("AutoDM dispatcher is not configured")
 	}
 	return dispatcher.DispatchAsync(cmd)
-}
-
-func (a *AutoDM) initMCPRegistry() {
-	registry := mcp.NewRegistry()
-	minLen, maxLen := 1, 2000
-	phaseEnum := []string{"day", "night", "nomination"}
-
-	_ = registry.Register(mcp.ToolDefinition{
-		Name:        "send_public_message",
-		Description: "Send a public message into a room",
-		Category:    mcp.CategoryCommunication,
-		Parameters: map[string]mcp.ParamSchema{
-			"room_id": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"message": {
-				Type:      "string",
-				MinLength: &minLen,
-				MaxLength: &maxLen,
-			},
-		},
-		Required: []string{"room_id", "message"},
-	}, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
-		var p struct {
-			RoomID  string `json:"room_id"`
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, err
-		}
-		cmdID := generateCommandID()
-		payload, _ := json.Marshal(map[string]string{
-			"message": p.Message,
-			"from":    "auto-dm",
-		})
-		cmd := types.CommandEnvelope{
-			CommandID:      cmdID,
-			IdempotencyKey: cmdID,
-			RoomID:         p.RoomID,
-			Type:           "public_chat",
-			ActorUserID:    "autodm",
-			Payload:        payload,
-		}
-		if err := a.dispatchCommand(cmd); err != nil {
-			return nil, err
-		}
-		return map[string]string{"status": "sent"}, nil
-	})
-
-	_ = registry.Register(mcp.ToolDefinition{
-		Name:        "send_private_message",
-		Description: "Send a private whisper to one player",
-		Category:    mcp.CategoryCommunication,
-		Parameters: map[string]mcp.ParamSchema{
-			"room_id": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"to_user_id": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"message": {
-				Type:      "string",
-				MinLength: &minLen,
-				MaxLength: &maxLen,
-			},
-		},
-		Required: []string{"room_id", "to_user_id", "message"},
-	}, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
-		var p struct {
-			RoomID   string `json:"room_id"`
-			ToUserID string `json:"to_user_id"`
-			Message  string `json:"message"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, err
-		}
-
-		cmdID := generateCommandID()
-		payload, _ := json.Marshal(map[string]string{
-			"to_user_id": p.ToUserID,
-			"message":    p.Message,
-			"from":       "auto-dm",
-		})
-		cmd := types.CommandEnvelope{
-			CommandID:      cmdID,
-			IdempotencyKey: cmdID,
-			RoomID:         p.RoomID,
-			Type:           "whisper",
-			ActorUserID:    "autodm",
-			Payload:        payload,
-		}
-		if err := a.dispatchCommand(cmd); err != nil {
-			return nil, err
-		}
-		return map[string]string{"status": "sent"}, nil
-	})
-
-	_ = registry.Register(mcp.ToolDefinition{
-		Name:        "request_player_confirmation",
-		Description: "Ask a player to confirm or reject an action",
-		Category:    mcp.CategoryModeration,
-		Parameters: map[string]mcp.ParamSchema{
-			"room_id": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"to_user_id": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"prompt": {
-				Type:      "string",
-				MinLength: &minLen,
-				MaxLength: &maxLen,
-			},
-		},
-		Required: []string{"room_id", "to_user_id", "prompt"},
-	}, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
-		var p struct {
-			RoomID   string `json:"room_id"`
-			ToUserID string `json:"to_user_id"`
-			Prompt   string `json:"prompt"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, err
-		}
-
-		cmdID := generateCommandID()
-		whisperPayload, _ := json.Marshal(map[string]string{
-			"to_user_id": p.ToUserID,
-			"message":    "[确认请求] " + p.Prompt + "（回复 yes/no）",
-			"from":       "auto-dm",
-		})
-		whisperCmd := types.CommandEnvelope{
-			CommandID:      cmdID,
-			IdempotencyKey: cmdID,
-			RoomID:         p.RoomID,
-			Type:           "whisper",
-			ActorUserID:    "autodm",
-			Payload:        whisperPayload,
-		}
-		if err := a.dispatchCommand(whisperCmd); err != nil {
-			return nil, err
-		}
-
-		eventCmdID := generateCommandID()
-		eventPayload, _ := json.Marshal(map[string]interface{}{
-			"event_type": "confirmation.requested",
-			"data": map[string]string{
-				"to_user_id": p.ToUserID,
-				"prompt":     p.Prompt,
-			},
-		})
-		eventCmd := types.CommandEnvelope{
-			CommandID:      eventCmdID,
-			IdempotencyKey: eventCmdID,
-			RoomID:         p.RoomID,
-			Type:           "write_event",
-			ActorUserID:    "autodm",
-			Payload:        eventPayload,
-		}
-		if err := a.dispatchCommand(eventCmd); err != nil {
-			return nil, err
-		}
-		return map[string]string{"status": "requested"}, nil
-	})
-
-	_ = registry.Register(mcp.ToolDefinition{
-		Name:        "toggle_voting",
-		Description: "Enable or disable voting mode",
-		Category:    mcp.CategoryGameControl,
-		Parameters: map[string]mcp.ParamSchema{
-			"room_id": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"enabled": {
-				Type: "boolean",
-			},
-			"reason": {
-				Type:      "string",
-				MinLength: &minLen,
-				MaxLength: &maxLen,
-			},
-		},
-		Required: []string{"room_id", "enabled"},
-	}, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
-		var p struct {
-			RoomID  string `json:"room_id"`
-			Enabled bool   `json:"enabled"`
-			Reason  string `json:"reason"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, err
-		}
-
-		targetPhase := "day"
-		if p.Enabled {
-			targetPhase = "nomination"
-		}
-
-		cmdID := generateCommandID()
-		payload, _ := json.Marshal(map[string]string{
-			"phase":  targetPhase,
-			"reason": p.Reason,
-		})
-		cmd := types.CommandEnvelope{
-			CommandID:      cmdID,
-			IdempotencyKey: cmdID,
-			RoomID:         p.RoomID,
-			Type:           "advance_phase",
-			ActorUserID:    "autodm",
-			Payload:        payload,
-		}
-		if err := a.dispatchCommand(cmd); err != nil {
-			return nil, err
-		}
-		return map[string]interface{}{"status": "updated", "enabled": p.Enabled}, nil
-	})
-
-	_ = registry.Register(mcp.ToolDefinition{
-		Name:        "advance_phase",
-		Description: "Advance game phase deterministically",
-		Category:    mcp.CategoryGameControl,
-		Parameters: map[string]mcp.ParamSchema{
-			"room_id": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"phase": {
-				Type: "string",
-				Enum: phaseEnum,
-			},
-			"reason": {
-				Type:      "string",
-				MinLength: &minLen,
-				MaxLength: &maxLen,
-			},
-		},
-		Required: []string{"room_id", "phase"},
-	}, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
-		var p struct {
-			RoomID string `json:"room_id"`
-			Phase  string `json:"phase"`
-			Reason string `json:"reason"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, err
-		}
-
-		cmdID := generateCommandID()
-		payload, _ := json.Marshal(map[string]string{
-			"phase":  p.Phase,
-			"reason": p.Reason,
-		})
-		cmd := types.CommandEnvelope{
-			CommandID:      cmdID,
-			IdempotencyKey: cmdID,
-			RoomID:         p.RoomID,
-			Type:           "advance_phase",
-			ActorUserID:    "autodm",
-			Payload:        payload,
-		}
-		if err := a.dispatchCommand(cmd); err != nil {
-			return nil, err
-		}
-		return map[string]string{"status": "advanced", "phase": p.Phase}, nil
-	})
-
-	_ = registry.Register(mcp.ToolDefinition{
-		Name:        "write_event",
-		Description: "Write an auditable custom event into the immutable stream",
-		Category:    mcp.CategoryModeration,
-		Parameters: map[string]mcp.ParamSchema{
-			"room_id": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"event_type": {
-				Type:      "string",
-				MinLength: &minLen,
-			},
-			"data": {
-				Type: "object",
-			},
-		},
-		Required: []string{"room_id", "event_type"},
-	}, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
-		var p struct {
-			RoomID    string                 `json:"room_id"`
-			EventType string                 `json:"event_type"`
-			Data      map[string]interface{} `json:"data"`
-		}
-		if err := json.Unmarshal(params, &p); err != nil {
-			return nil, err
-		}
-		if p.Data == nil {
-			p.Data = map[string]interface{}{}
-		}
-
-		cmdID := generateCommandID()
-		payload, _ := json.Marshal(map[string]interface{}{
-			"event_type": p.EventType,
-			"data":       normalizeEventData(p.Data),
-		})
-		cmd := types.CommandEnvelope{
-			CommandID:      cmdID,
-			IdempotencyKey: cmdID,
-			RoomID:         p.RoomID,
-			Type:           "write_event",
-			ActorUserID:    "autodm",
-			Payload:        payload,
-		}
-		if err := a.dispatchCommand(cmd); err != nil {
-			return nil, err
-		}
-		return map[string]string{"status": "written", "event_type": p.EventType}, nil
-	})
-
-	a.mu.Lock()
-	a.mcpRegistry = registry
-	a.mu.Unlock()
 }
 
 func normalizeEventData(data map[string]interface{}) map[string]string {

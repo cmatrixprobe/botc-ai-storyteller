@@ -130,6 +130,9 @@ func buildEngineNightActions(gameActions []game.NightAction, isFirstNight bool) 
 				actionType = string(r.NightActionType)
 			}
 		}
+		if actionType == "" || actionType == string(game.ActionNoAction) {
+			continue
+		}
 		actions = append(actions, NightAction{
 			UserID:     ga.UserID,
 			RoleID:     ga.RoleID,

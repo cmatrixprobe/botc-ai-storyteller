@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 type dedupKey struct {
@@ -264,6 +265,13 @@ func (m *memBackend) appendEvents(roomID string, events []StoredEvent, dedup *De
 	m.sequences[roomID] = current + int64(len(events))
 	m.events[roomID] = append(m.events[roomID], events...)
 	if dedup != nil {
+		if len(m.dedup) > 10000 {
+			for k, d := range m.dedup {
+				if time.Since(d.CreatedAt) > 2*time.Hour {
+					delete(m.dedup, k)
+				}
+			}
+		}
 		m.dedup[dedupKey{
 			roomID:         dedup.RoomID,
 			actorUserID:    dedup.ActorUserID,
@@ -272,7 +280,8 @@ func (m *memBackend) appendEvents(roomID string, events []StoredEvent, dedup *De
 		}] = *dedup
 	}
 	if snap != nil {
-		m.snapshots[roomID] = append(m.snapshots[roomID], *snap)
+		// Retain only the latest snapshot per room in memory to bound RAM usage.
+		m.snapshots[roomID] = []Snapshot{*snap}
 	}
 	m.persistEventsLocked(roomID, events, snap)
 	if dedup != nil {

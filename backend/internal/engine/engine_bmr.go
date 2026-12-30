@@ -316,6 +316,10 @@ func bmrCheckGoon(state *State, bmr *BMRState, ctx *bmrNightRunCtx, cmd types.Co
 }
 
 func bmrTryKill(state *State, bmr *BMRState, cmd types.CommandEnvelope, judge game.StorytellerJudge, events *[]types.Event, targetID, cause string, isDemonKill, bypassProtection bool) {
+	bmrTryKillOpts(state, bmr, cmd, judge, events, targetID, cause, isDemonKill, bypassProtection, false)
+}
+
+func bmrTryKillOpts(state *State, bmr *BMRState, cmd types.CommandEnvelope, judge game.StorytellerJudge, events *[]types.Event, targetID, cause string, isDemonKill, bypassProtection, fromMayorBounce bool) {
 	target, ok := state.Players[targetID]
 	if !ok || target.IsDM {
 		return
@@ -335,17 +339,10 @@ func bmrTryKill(state *State, bmr *BMRState, cmd types.CommandEnvelope, judge ga
 		slog.Info("bmr.night: kill prevented by soldier", "target", targetID)
 		return
 	}
-	if isDemonKill && !bypassProtection && hasEffectiveAbility(*state, targetID, "mayor") && !isBMRMalfunctioning(*state, targetID) {
-		if bounceTarget, bounced, _ := decideMayorBounceTarget(targetID, state.DemonID, "", "", "", *state, judge); bounced && bounceTarget != "" {
-			if bp, bok := state.Players[bounceTarget]; bok && bp.Alive {
-				bp.Alive = false
-				state.Players[bounceTarget] = bp
-				*events = append(*events, newEvent(cmd, "player.died", map[string]string{
-					"user_id": bounceTarget,
-					"cause":   "demon_mayor_bounce",
-				}))
-				return
-			}
+	if isDemonKill && !fromMayorBounce && !bypassProtection && hasEffectiveAbility(*state, targetID, "mayor") && !isBMRMalfunctioning(*state, targetID) {
+		if bounceTarget, bounced, _ := decideMayorBounceTarget(targetID, state.DemonID, "", "", "", *state, judge); bounced && bounceTarget != "" && bounceTarget != targetID {
+			bmrTryKillOpts(state, bmr, cmd, judge, events, bounceTarget, "demon_mayor_bounce", true, false, true)
+			return
 		}
 	}
 
@@ -543,18 +540,25 @@ func resolveNightBMRDemon(state State, cmd types.CommandEnvelope, judge game.Sto
 		switch demon.TrueRole {
 		case "pukka":
 			if !demonBlocked {
-				if bmr.PukkaPoisonedID != "" && !isFirstNight {
+				// Official BMR rule: choosing the Goon makes Pukka drunk immediately,
+				// preventing the previous night's poisoned victim from dying tonight.
+				goonDrunk := false
+				newPoison := ""
+				if acted && len(demonAct.TargetIDs) > 0 {
+					goonDrunk = bmrCheckGoon(&state, bmr, ctx, cmd, &events, state.DemonID, demonAct.TargetIDs)
+					if !goonDrunk {
+						newPoison = demonAct.TargetIDs[0]
+					}
+				}
+				if !goonDrunk && bmr.PukkaPoisonedID != "" && !isFirstNight {
 					prevVictim := bmr.PukkaPoisonedID
 					bmr.PukkaPrevPoisonedID = prevVictim
 					bmrTryKill(&state, bmr, cmd, judge, &events, prevVictim, "demon", true, false)
 					bmr.PukkaPoisonedID = ""
 				}
-				if acted && len(demonAct.TargetIDs) > 0 {
-					if !bmrCheckGoon(&state, bmr, ctx, cmd, &events, state.DemonID, demonAct.TargetIDs) {
-						newPoison := demonAct.TargetIDs[0]
-						bmr.PukkaPoisonedID = newPoison
-						events = append(events, newEvent(cmd, "player.poisoned", map[string]string{"user_id": newPoison}))
-					}
+				if !goonDrunk && newPoison != "" {
+					bmr.PukkaPoisonedID = newPoison
+					events = append(events, newEvent(cmd, "player.poisoned", map[string]string{"user_id": newPoison}))
 				}
 			}
 

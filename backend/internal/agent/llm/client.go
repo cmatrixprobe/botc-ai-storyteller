@@ -3,7 +3,6 @@
 // [OUT] agent/autodm（LLM 调用）
 // [OUT] agent/core（编排器 LLM 调用）
 // [OUT] agent/subagent（子代理 LLM 调用）
-// [OUT] agent/tools（工具定义格式）
 // [POS] LLM 调用层，统一 OpenAI/Gemini API 接口
 
 package llm
@@ -12,21 +11,97 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
+const maxLLMResponseBytes = 1 << 20
+
 // Config holds LLM client configuration.
 type Config struct {
+	Provider   string
 	BaseURL    string
 	APIKey     string
 	Model      string
 	Timeout    time.Duration
 	HTTPSProxy string
+}
+
+// circuitBreaker trips open after 3 consecutive upstream failures and fails fast for 60s.
+type circuitBreaker struct {
+	mu           sync.Mutex
+	failures     int
+	openUntil    time.Time
+	threshold    int
+	openDuration time.Duration
+}
+
+func newCircuitBreaker() *circuitBreaker {
+	return &circuitBreaker{threshold: 3, openDuration: 60 * time.Second}
+}
+
+func (cb *circuitBreaker) allow() bool {
+	if cb == nil {
+		return true
+	}
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.openUntil.IsZero() {
+		return true
+	}
+	if time.Now().After(cb.openUntil) {
+		cb.openUntil = time.Time{}
+		cb.failures = 0
+		return true
+	}
+	return false
+}
+
+func (cb *circuitBreaker) recordSuccess() {
+	if cb == nil {
+		return
+	}
+	cb.mu.Lock()
+	cb.failures = 0
+	cb.openUntil = time.Time{}
+	cb.mu.Unlock()
+}
+
+func (cb *circuitBreaker) recordFailure() {
+	if cb == nil {
+		return
+	}
+	cb.mu.Lock()
+	cb.failures++
+	if cb.failures >= cb.threshold {
+		cb.openUntil = time.Now().Add(cb.openDuration)
+	}
+	cb.mu.Unlock()
+}
+
+func isTransientTransportErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return netErr.Timeout()
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Timeout()
+	}
+	return false
 }
 
 // Provider defines the interface for LLM providers.
@@ -40,23 +115,30 @@ type Provider interface {
 type Client struct {
 	cfg        Config
 	httpClient *http.Client
+	cb         *circuitBreaker
 }
 
 // NewClient creates a new LLM client.
-// It automatically selects the provider based on the BaseURL.
+// It selects Gemini based on explicit Provider or BaseURL.
 func NewClient(cfg Config) Provider {
 	if cfg.Timeout == 0 {
-		cfg.Timeout = 60 * time.Second
+		cfg.Timeout = 30 * time.Second
 	}
 	if cfg.BaseURL == "" {
-		cfg.BaseURL = "https://api.openai.com/v1"
+		if strings.EqualFold(cfg.Provider, "gemini") {
+			cfg.BaseURL = "https://generativelanguage.googleapis.com/v1beta"
+		} else {
+			cfg.BaseURL = "https://api.openai.com/v1"
+		}
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 
-	// Auto-detect Gemini URLs
-	if isGemini(cfg.BaseURL) {
+	useNativeGemini := strings.EqualFold(cfg.Provider, "gemini") ||
+		(isGemini(cfg.BaseURL) && !strings.Contains(cfg.BaseURL, "/openai"))
+	if useNativeGemini {
 		return NewGeminiClient(GeminiConfig{
 			APIKey:     cfg.APIKey,
+			BaseURL:    cfg.BaseURL,
 			Model:      cfg.Model,
 			Timeout:    cfg.Timeout,
 			HTTPSProxy: cfg.HTTPSProxy,
@@ -77,6 +159,7 @@ func NewClient(cfg Config) Provider {
 	return &Client{
 		cfg:        cfg,
 		httpClient: httpClient,
+		cb:         newCircuitBreaker(),
 	}
 }
 
@@ -145,10 +228,14 @@ type ChatResponse struct {
 
 // Chat sends a chat completion request.
 func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
+	if !c.cb.allow() {
+		return nil, fmt.Errorf("LLM circuit breaker open")
+	}
 	req := ChatRequest{
-		Model:    c.cfg.Model,
-		Messages: messages,
-		Tools:    tools,
+		Model:       c.cfg.Model,
+		Messages:    messages,
+		Tools:       tools,
+		MaxTokens:   2048,
 	}
 
 	body, err := json.Marshal(req)
@@ -182,18 +269,24 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (*C
 
 		resp, err = c.httpClient.Do(httpReq)
 		if err != nil {
-			if attempt == maxRetries {
-				return nil, fmt.Errorf("http request (after %d retries): %w", maxRetries, err)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if !isTransientTransportErr(err) || attempt == maxRetries {
+				c.cb.recordFailure()
+				return nil, fmt.Errorf("http request (attempt %d): %w", attempt+1, err)
 			}
 			continue
 		}
-		respBody, err = io.ReadAll(resp.Body)
+		respBody, err = io.ReadAll(io.LimitReader(resp.Body, maxLLMResponseBytes))
 		resp.Body.Close()
 		if err != nil {
+			c.cb.recordFailure()
 			return nil, fmt.Errorf("read response: %w", err)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			if attempt == maxRetries {
+				c.cb.recordFailure()
 				return nil, fmt.Errorf("API error %d (after %d retries): %s", resp.StatusCode, maxRetries, string(respBody))
 			}
 			continue
@@ -202,6 +295,7 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (*C
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		c.cb.recordFailure()
 		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(respBody))
 	}
 
@@ -209,7 +303,7 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (*C
 	if err := json.Unmarshal(respBody, &chatResp); err != nil {
 		return nil, fmt.Errorf("unmarshal response: %w", err)
 	}
-
+	c.cb.recordSuccess()
 	return &chatResp, nil
 }
 

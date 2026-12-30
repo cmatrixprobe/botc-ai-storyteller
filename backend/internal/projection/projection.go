@@ -123,6 +123,10 @@ func allowed(event types.Event, state engine.State, viewer types.Viewer) bool {
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
 		return viewer.UserID == payload["user_id"]
+	case "action.requested":
+		var payload map[string]string
+		_ = json.Unmarshal(event.Payload, &payload)
+		return viewer.UserID == payload["user_id"]
 	case "ability.resolved":
 		var payload map[string]string
 		_ = json.Unmarshal(event.Payload, &payload)
@@ -171,6 +175,23 @@ func sanitizePayload(event types.Event, viewer types.Viewer) json.RawMessage {
 		b, _ := json.Marshal(payload)
 		return b
 	}
+	// Strip secret night-death causes for non-DM viewers so roles (starpass, fanggu_jump,
+	// mayor bounce, gambler, gossip, godfather, assassin, demon type, etc.) are never leaked.
+	if !viewer.IsDM && event.EventType == "player.died" {
+		var payload map[string]string
+		_ = json.Unmarshal(event.Payload, &payload)
+		if payload == nil {
+			payload = map[string]string{}
+		}
+		switch payload["cause"] {
+		case "execution", "slayer":
+			// Publicly visible daytime death causes
+		default:
+			payload["cause"] = "night"
+		}
+		b, _ := json.Marshal(payload)
+		return b
+	}
 	return event.Payload
 }
 
@@ -191,6 +212,7 @@ func ProjectedState(state engine.State, viewer types.Viewer) engine.State {
 		}
 		// FIX-5: Clear sensitive fields that leak game info to players
 		cp.NightActions = nil
+		cp.CurrentAction = 0
 		cp.NightPreKillChoices = nil
 		cp.DaytimeDeath = false
 		cp.DaytimeOutsiderDeath = false

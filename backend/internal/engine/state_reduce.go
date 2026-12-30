@@ -12,6 +12,13 @@ import (
 )
 
 // Reduce applies an event to the state.
+func evTime(event EventPayload) time.Time {
+	if !event.ServerTime.IsZero() {
+		return event.ServerTime
+	}
+	return time.Now()
+}
+
 func (s *State) Reduce(event EventPayload) {
 	s.LastSeq = event.Seq
 	s.ChatSeq++
@@ -124,7 +131,7 @@ func (s *State) Reduce(event EventPayload) {
 	case "game.started":
 		s.Phase = PhaseFirstNight
 		s.NightCount = 1
-		s.PhaseStartedAt = time.Now().UnixMilli()
+		s.PhaseStartedAt = evTime(event).UnixMilli()
 	case "role.assigned":
 		s.reduceRoleAssigned(event)
 	case "bluffs.assigned":
@@ -134,22 +141,23 @@ func (s *State) Reduce(event EventPayload) {
 	case "phase.first_night":
 		s.Phase = PhaseFirstNight
 		s.NightCount = 1
-		s.PhaseStartedAt = time.Now().UnixMilli()
+		s.PhaseStartedAt = evTime(event).UnixMilli()
 	case "phase.night":
-		s.reducePhaseNight()
+		s.reducePhaseNight(event)
 	case "phase.day":
-		s.reducePhaseDay()
+		s.reducePhaseDay(event)
 	case "phase.nomination":
+		t := evTime(event)
 		s.Phase = PhaseNomination
 		s.SubPhase = SubPhaseNominationOpen
-		s.PhaseStartedAt = time.Now().UnixMilli()
-		s.PhaseEndsAt = time.Now().Add(time.Duration(s.Config.NominationTimeoutSec) * time.Second).UnixMilli()
+		s.PhaseStartedAt = t.UnixMilli()
+		s.PhaseEndsAt = t.Add(time.Duration(s.Config.NominationTimeoutSec) * time.Second).UnixMilli()
 	case "nomination.created":
 		s.reduceNominationCreated(event)
 	case "defense.progress":
 		s.reduceDefenseProgress(event)
 	case "defense.ended":
-		s.reduceDefenseEnded()
+		s.reduceDefenseEnded(event)
 	case "vote.cast":
 		s.reduceVoteCast(event)
 	case "nomination.resolved":
@@ -349,11 +357,11 @@ func (s *State) reduceBluffsAssigned(event EventPayload) {
 	}
 }
 
-func (s *State) reducePhaseNight() {
+func (s *State) reducePhaseNight(event EventPayload) {
 	s.Phase = PhaseNight
 	s.NightCount++
 	s.SubPhase = SubPhaseNone
-	s.PhaseStartedAt = time.Now().UnixMilli()
+	s.PhaseStartedAt = evTime(event).UnixMilli()
 	s.NightPreKillChoices = nil
 	s.NightActions = []NightAction{}
 	s.CurrentAction = 0
@@ -398,7 +406,7 @@ func (s State) EffectiveDiscussionDurationSec() int {
 	return 0
 }
 
-func (s *State) reducePhaseDay() {
+func (s *State) reducePhaseDay(event EventPayload) {
 	s.Phase = PhaseDay
 	s.NightPreKillChoices = nil
 	s.DaytimeDeath = false
@@ -411,9 +419,10 @@ func (s *State) reducePhaseDay() {
 	s.AwaitingBarberSwap = false
 	s.BarberSwapDemonID = ""
 	s.PendingNightDeathSeats = nil
-	s.PhaseStartedAt = time.Now().UnixMilli()
+	t := evTime(event)
+	s.PhaseStartedAt = t.UnixMilli()
 	if durSec := s.EffectiveDiscussionDurationSec(); durSec > 0 {
-		s.PhaseEndsAt = time.Now().Add(time.Duration(durSec) * time.Second).UnixMilli()
+		s.PhaseEndsAt = t.Add(time.Duration(durSec) * time.Second).UnixMilli()
 	} else {
 		s.PhaseEndsAt = 0
 	}
@@ -479,7 +488,7 @@ func (s *State) reduceNominationCreated(event EventPayload) {
 		}
 	}
 	threshold := (aliveCount + 1) / 2
-	now := time.Now().UnixMilli()
+	now := evTime(event).UnixMilli()
 	s.Nomination = &Nomination{
 		Nominator:      nominatorID,
 		Nominee:        nomineeID,
@@ -521,12 +530,12 @@ func (s *State) reduceDefenseProgress(event EventPayload) {
 	}
 }
 
-func (s *State) reduceDefenseEnded() {
+func (s *State) reduceDefenseEnded(event EventPayload) {
 	if s.Nomination == nil {
 		return
 	}
 	s.SubPhase = SubPhaseVoting
-	now := time.Now().UnixMilli()
+	now := evTime(event).UnixMilli()
 	s.Nomination.VotingEndsAt = now + int64(s.Config.VotingDurationSec*1000*len(s.Players))
 }
 
@@ -558,7 +567,7 @@ func (s *State) reduceNominationResolved(event EventPayload) {
 	s.Nomination.Result = result
 	s.NominationQueue = append(s.NominationQueue, *s.Nomination)
 	s.SubPhase = SubPhaseNominationOpen
-	s.PhaseEndsAt = time.Now().Add(time.Duration(s.Config.NominationPhaseDurationSec) * time.Second).UnixMilli()
+	s.PhaseEndsAt = evTime(event).Add(time.Duration(s.Config.NominationPhaseDurationSec) * time.Second).UnixMilli()
 
 	// On-the-block logic: track the nominee with the most votes and preserve today's high-water mark across ties
 	votesFor := 0

@@ -13,7 +13,7 @@ services:
     container_name: botc-ai-storyteller
     restart: unless-stopped
     ports:
-      - "${HOST_PORT:-18080}:8080"
+      - "${BIND_HOST:-127.0.0.1}:${HOST_PORT:-18080}:8080"
     env_file:
       - .env.nas
     environment:
