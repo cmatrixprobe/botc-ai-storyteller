@@ -117,6 +117,41 @@ func (ws *WSServer) SetAllowedOrigins(origins []string) {
 	ws.allowedOrigins = origins
 }
 
+func originMatchesHost(origin, candidateHost string) bool {
+	host := strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
+	if idx := strings.IndexByte(host, '/'); idx >= 0 {
+		host = host[:idx]
+	}
+	host = strings.TrimSpace(host)
+	cand := strings.TrimSpace(candidateHost)
+	if host == "" || cand == "" {
+		return false
+	}
+	if strings.EqualFold(host, cand) {
+		return true
+	}
+	strip := func(h string) string {
+		if strings.HasPrefix(h, "[") {
+			if end := strings.IndexByte(h, ']'); end >= 0 {
+				return h[:end+1]
+			}
+			return h
+		}
+		if idx := strings.LastIndexByte(h, ':'); idx >= 0 {
+			return h[:idx]
+		}
+		return h
+	}
+	return strings.EqualFold(strip(host), strip(cand))
+}
+
+func firstForwardedHost(raw string) string {
+	if idx := strings.IndexByte(raw, ','); idx >= 0 {
+		raw = raw[:idx]
+	}
+	return strings.TrimSpace(raw)
+}
+
 func (ws *WSServer) checkOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
@@ -131,23 +166,13 @@ func (ws *WSServer) checkOrigin(r *http.Request) bool {
 		}
 		return false
 	}
-	host := strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
-	if idx := strings.IndexByte(host, '/'); idx >= 0 {
-		host = host[:idx]
-	}
-	if strings.EqualFold(host, r.Host) {
+	if originMatchesHost(origin, r.Host) {
 		return true
 	}
-	// Allow localhost/loopback dev frontends talking to local backend ports.
-	origName := host
-	if idx := strings.LastIndexByte(origName, ':'); idx >= 0 {
-		origName = origName[:idx]
+	if fwdHost := firstForwardedHost(r.Header.Get("X-Forwarded-Host")); fwdHost != "" {
+		return originMatchesHost(origin, fwdHost)
 	}
-	reqName := r.Host
-	if idx := strings.LastIndexByte(reqName, ':'); idx >= 0 {
-		reqName = reqName[:idx]
-	}
-	return strings.EqualFold(origName, reqName)
+	return false
 }
 
 // Close terminates all active WebSocket sessions cleanly during server shutdown.

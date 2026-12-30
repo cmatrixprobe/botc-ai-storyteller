@@ -179,3 +179,70 @@ func TestProjectionSanitizesDeathCauseAndCurrentAction(t *testing.T) {
 		t.Fatalf("expected action.requested for u2 hidden from u1")
 	}
 }
+
+func TestCORSAllowsForwardedHostAndRejectsCrossOrigin(t *testing.T) {
+	st := store.NewMemory()
+	logger := zap.NewNop()
+	jwtMgr := auth.NewJWTManager("strong-test-secret-123456", time.Hour)
+	metrics := observability.NewMetrics(prometheus.NewRegistry())
+	roomMgr := room.NewRoomManager(context.Background(), room.RoomDeps{
+		Store: st, Logger: logger, Metrics: metrics,
+	})
+	defer roomMgr.Close()
+	ws := realtime.NewWSServer(jwtMgr, st, roomMgr, logger, metrics)
+	srv := NewServer(st, jwtMgr, roomMgr, ws, logger, WithStaticDir(t.TempDir()))
+
+	cases := []struct {
+		name          string
+		host          string
+		origin        string
+		forwardedHost string
+		wantAllow     string
+	}{
+		{
+			name:          "exact forwarded host with port",
+			host:          "127.0.0.1:18080",
+			origin:        "https://nas.example.com:8443",
+			forwardedHost: "nas.example.com:8443",
+			wantAllow:     "https://nas.example.com:8443",
+		},
+		{
+			name:          "forwarded host without port",
+			host:          "127.0.0.1:18080",
+			origin:        "https://nas.example.com:8443",
+			forwardedHost: "nas.example.com",
+			wantAllow:     "https://nas.example.com:8443",
+		},
+		{
+			name:          "comma-separated forwarded host chain",
+			host:          "127.0.0.1:18080",
+			origin:        "https://nas.example.com:8443",
+			forwardedHost: "nas.example.com:8443, proxy.internal:80",
+			wantAllow:     "https://nas.example.com:8443",
+		},
+		{
+			name:          "reject cross-origin even with forwarded host",
+			host:          "127.0.0.1:18080",
+			origin:        "https://evil.example.com",
+			forwardedHost: "nas.example.com:8443",
+			wantAllow:     "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/health", nil)
+			req.Host = tc.host
+			req.Header.Set("Origin", tc.origin)
+			if tc.forwardedHost != "" {
+				req.Header.Set("X-Forwarded-Host", tc.forwardedHost)
+			}
+			rec := httptest.NewRecorder()
+			srv.Router.ServeHTTP(rec, req)
+			got := rec.Header().Get("Access-Control-Allow-Origin")
+			if got != tc.wantAllow {
+				t.Fatalf("Access-Control-Allow-Origin = %q, want %q", got, tc.wantAllow)
+			}
+		})
+	}
+}

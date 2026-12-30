@@ -337,11 +337,11 @@ class ApiService {
       headers['X-Invite-Room'] = invite.roomId;
       headers['X-Invite-Token'] = invite.inviteToken;
     }
-    const response = await fetch(`${API_BASE}/v1/auth/quick`, {
+    const response = await this._fetchWithTimeout(`${API_BASE}/v1/auth/quick`, {
       method: 'POST',
       headers,
       body: JSON.stringify(body)
-    });
+    }, 15000);
     if (!response.ok) {
       const text = await response.text().catch(() => '');
       throw new Error(text.trim() || `Login failed (${response.status})`);
@@ -361,31 +361,53 @@ class ApiService {
   }
 
   /**
+   * Fetch wrapper with AbortController timeout so mobile backgrounding / proxy stalls never hang forever.
+   */
+  async _fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+    if (timeoutMs > 0 && typeof AbortController !== 'undefined' && !options.signal) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          throw new Error('请求超时，请检查网络连接或稍后重试');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return fetch(url, options);
+  }
+
+  /**
    * Internal fetch wrapper — injects Authorization header.
    */
   async _fetch(path, options = {}) {
     await this.ensureAuth();
-    const response = await fetch(`${API_BASE}${path}`, {
-      ...options,
+    const { timeoutMs = 15000, ...fetchOptions } = options || {};
+    const response = await this._fetchWithTimeout(`${API_BASE}${path}`, {
+      ...fetchOptions,
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this._token}`,
-        ...options.headers
+        ...fetchOptions.headers
       }
-    });
+    }, timeoutMs);
     if (response.status === 401) {
       // Token expired — clear and re-auth
       this._persistIdentity('', '');
       await this.ensureAuth();
       // Retry once
-      const retry = await fetch(`${API_BASE}${path}`, {
-        ...options,
+      const retry = await this._fetchWithTimeout(`${API_BASE}${path}`, {
+        ...fetchOptions,
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${this._token}`,
-          ...options.headers
+          ...fetchOptions.headers
         }
-      });
+      }, timeoutMs);
       if (!retry.ok) {
         const text = await retry.text().catch(() => '');
         throw new Error(`API error ${retry.status}: ${text}`);
@@ -488,6 +510,7 @@ class ApiService {
     const cmdId = Math.random().toString(36).substr(2) + Date.now().toString(36);
     return this._fetch(`/v1/rooms/${roomId}/command`, {
       method: 'POST',
+      timeoutMs: 45000,
       body: JSON.stringify({
         command_id: cmdId,
         idempotency_key: cmdId,
@@ -502,7 +525,7 @@ class ApiService {
    * Backend: GET /v1/rooms/{room_id}/manage-info
    */
   async getRoomManageInfo(roomId) {
-    return this._fetch(`/v1/rooms/${roomId}/manage-info`);
+    return this._fetch(`/v1/rooms/${roomId}/manage-info`, { timeoutMs: 10000 });
   }
 
   /**
@@ -825,6 +848,7 @@ class ApiService {
   async askAssistant(roomId, question, context = {}) {
     return this._fetch(`/v1/rooms/${roomId}/assistant`, {
       method: 'POST',
+      timeoutMs: 45000,
       body: JSON.stringify({
         question,
         context

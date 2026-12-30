@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -487,4 +488,72 @@ func TestWSDisconnectDuringSubscribeLeavesNoGhostOnlineCount(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("expected OnlineCount=0 after rapid subscribe+close cycles, got ghost count %d", roomMgr.OnlineCount(roomID))
+}
+
+func TestWSCheckOriginAllowsForwardedHostAndRejectsCrossOrigin(t *testing.T) {
+	ws := NewWSServer(nil, nil, nil, zap.NewNop(), observability.NewMetrics(prometheus.NewRegistry()))
+	cases := []struct {
+		name          string
+		host          string
+		origin        string
+		forwardedHost string
+		want          bool
+	}{
+		{
+			name:   "direct matching host",
+			host:   "nas.example.com:8443",
+			origin: "https://nas.example.com:8443",
+			want:   true,
+		},
+		{
+			name:          "matching forwarded host with port",
+			host:          "127.0.0.1:18080",
+			origin:        "https://nas.example.com:8443",
+			forwardedHost: "nas.example.com:8443",
+			want:          true,
+		},
+		{
+			name:          "matching forwarded host without port",
+			host:          "127.0.0.1:18080",
+			origin:        "https://nas.example.com:8443",
+			forwardedHost: "nas.example.com",
+			want:          true,
+		},
+		{
+			name:          "matching first entry of forwarded host chain",
+			host:          "127.0.0.1:18080",
+			origin:        "https://nas.example.com:8443",
+			forwardedHost: "nas.example.com:8443, internal.proxy:8080",
+			want:          true,
+		},
+		{
+			name:          "reject mismatched origin",
+			host:          "127.0.0.1:18080",
+			origin:        "https://evil.example.com",
+			forwardedHost: "nas.example.com:8443",
+			want:          false,
+		},
+		{
+			name:   "allow empty origin for non-browser clients",
+			host:   "127.0.0.1:18080",
+			origin: "",
+			want:   true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/ws", nil)
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.forwardedHost != "" {
+				req.Header.Set("X-Forwarded-Host", tc.forwardedHost)
+			}
+			if got := ws.checkOrigin(req); got != tc.want {
+				t.Fatalf("checkOrigin() = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

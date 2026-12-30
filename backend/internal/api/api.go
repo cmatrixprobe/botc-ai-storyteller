@@ -190,7 +190,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 					}
 				}
 			} else if s.staticDir != "" {
-				if strings.EqualFold(originHost(origin), r.Host) {
+				if originMatchesHost(origin, r.Host) || originMatchesHost(origin, firstForwardedHost(r.Header.Get("X-Forwarded-Host"))) {
 					allowed = origin
 				}
 			} else {
@@ -228,7 +228,39 @@ func originHost(origin string) string {
 	if idx := strings.IndexByte(o, '/'); idx >= 0 {
 		o = o[:idx]
 	}
-	return o
+	return strings.TrimSpace(o)
+}
+
+func firstForwardedHost(raw string) string {
+	if idx := strings.IndexByte(raw, ','); idx >= 0 {
+		raw = raw[:idx]
+	}
+	return strings.TrimSpace(raw)
+}
+
+func stripPort(host string) string {
+	if strings.HasPrefix(host, "[") {
+		if end := strings.IndexByte(host, ']'); end >= 0 {
+			return host[:end+1]
+		}
+		return host
+	}
+	if idx := strings.LastIndexByte(host, ':'); idx >= 0 {
+		return host[:idx]
+	}
+	return host
+}
+
+func originMatchesHost(origin, candidateHost string) bool {
+	origHost := originHost(origin)
+	cand := strings.TrimSpace(candidateHost)
+	if origHost == "" || cand == "" {
+		return false
+	}
+	if strings.EqualFold(origHost, cand) {
+		return true
+	}
+	return strings.EqualFold(stripPort(origHost), stripPort(cand))
 }
 
 // health godoc

@@ -124,8 +124,17 @@
             选择当前房间里正在观战的好友，立即接管 {{ targetSeatIndex }}号{{ isTargetBot ? '机器人' : '离线' }}座位（继承角色、生死与投票权）：
           </p>
           <div v-if="loadingSpectators" class="action-sheet__takeover-empty">正在读取在线观战列表...</div>
+          <div v-else-if="spectatorsError" class="action-sheet__takeover-error">
+            <div>读取失败：{{ spectatorsError }}</div>
+            <button type="button" class="action-sheet__takeover-refresh" @click="openTakeoverPicker">
+              重新读取
+            </button>
+          </div>
           <div v-else-if="spectators.length === 0" class="action-sheet__takeover-empty">
-            暂无在线观战好友。请让好友先通过首页「活跃房间 → 观战」或扫码进入本房间，再点此分配座位。
+            <div>暂无在线观战好友。请让好友先通过首页「活跃房间 → 观战」或扫码进入本房间，再点此分配座位。</div>
+            <button type="button" class="action-sheet__takeover-refresh" @click="openTakeoverPicker">
+              刷新列表
+            </button>
           </div>
           <div v-else class="action-sheet__spectator-list">
             <button
@@ -138,6 +147,9 @@
             >
               <font-awesome-icon icon="user" />
               <span>分配给：{{ sp.name }}</span>
+            </button>
+            <button type="button" class="action-sheet__takeover-refresh" @click="openTakeoverPicker">
+              刷新列表
             </button>
           </div>
         </div>
@@ -200,6 +212,8 @@ export default {
       quickTags: QUICK_TAGS,
       spectators: [],
       loadingSpectators: false,
+      spectatorsError: "",
+      spectatorReqSeq: 0,
       takeoverBusy: false,
       proxyBusy: false
     };
@@ -294,6 +308,10 @@ export default {
       if (val) {
         this.mode = "default";
         this.noteText = (this.annotation && this.annotation.note) || "";
+      } else {
+        this.spectatorReqSeq++;
+        this.loadingSpectators = false;
+        this.spectatorsError = "";
       }
     },
     mode(val) {
@@ -383,18 +401,25 @@ export default {
       this.close();
     },
     async openTakeoverPicker() {
+      const reqId = ++this.spectatorReqSeq;
       this.mode = "takeover";
       this.loadingSpectators = true;
+      this.spectatorsError = "";
       try {
         const info = await apiService.getRoomManageInfo(this.roomId);
+        if (reqId !== this.spectatorReqSeq) return;
         this.spectators = (info && Array.isArray(info.online_spectators)) ? info.online_spectators : [];
         if (info && Array.isArray(info.proxy_user_ids)) {
           this.$store.commit("setProxyUserIds", info.proxy_user_ids);
         }
-      } catch (_e) {
+      } catch (e) {
+        if (reqId !== this.spectatorReqSeq) return;
         this.spectators = [];
+        this.spectatorsError = ((e && e.message) ? String(e.message).replace(/^API error \d+:\s*/i, "") : "") || "读取在线观战列表失败";
       } finally {
-        this.loadingSpectators = false;
+        if (reqId === this.spectatorReqSeq) {
+          this.loadingSpectators = false;
+        }
       }
     },
     async confirmTakeover(spectator) {
@@ -631,6 +656,33 @@ export default {
     padding: 18px 8px;
     background: rgba(255, 255, 255, 0.04);
     border-radius: 10px;
+  }
+
+  &__takeover-error {
+    font-size: 0.78rem;
+    color: #fca5a5;
+    text-align: center;
+    padding: 16px 10px;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    border-radius: 10px;
+    line-height: 1.45;
+  }
+
+  &__takeover-refresh {
+    margin-top: 10px;
+    padding: 6px 14px;
+    font-size: 0.76rem;
+    color: rgba(255, 255, 255, 0.9);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 999px;
+    cursor: pointer;
+    align-self: center;
+
+    &:active {
+      background: rgba(255, 255, 255, 0.16);
+    }
   }
 
   &__spectator-list {
