@@ -230,8 +230,9 @@ export default new Vuex.Store({
      * Create a new game room via REST API (with JWT auth).
      */
     async createRoom({ commit, dispatch, state, getters }) {
-      await dispatch('ensureAuth');
+      await dispatch('ensureAuth', { requireFull: true });
       const data = await apiService.createRoom();
+      commit('setPlayerId', apiService.userId);
       apiService.saveRoomSession(data.room_id);
       commit('setInviteToken', data.invite_token || '');
       commit('setIsRoomOwner', true);
@@ -264,8 +265,9 @@ export default new Vuex.Store({
         inviteToken = parsed.inviteToken;
       }
       await apiService.tryRestoreInGameSession(code);
-      await dispatch('ensureAuth', inviteToken ? { roomId: code, inviteToken } : null);
-      const res = await apiService.joinRoom(code);
+      await dispatch('ensureAuth', code ? { roomId: code, inviteToken } : null);
+      const res = await apiService.joinRoom(code, inviteToken);
+      commit('setPlayerId', apiService.userId);
       const resolvedRoomId = (res && res.room_id) || code;
       commit('setInviteToken', (res && res.invite_token) || inviteToken || '');
       commit('setIsRoomOwner', false);

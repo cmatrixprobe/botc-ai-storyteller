@@ -55,6 +55,31 @@ export function parseRoomHash(input) {
   return { roomId, inviteToken };
 }
 
+/**
+ * Decode JWT payload claims client-side (unverified) to inspect scope, room_id, and exp.
+ */
+export function parseJwtClaims(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length < 2) return null;
+  try {
+    let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    let jsonStr = '';
+    if (typeof window !== 'undefined' && typeof window.atob === 'function') {
+      jsonStr = window.atob(b64);
+    } else if (typeof Buffer !== 'undefined') {
+      jsonStr = Buffer.from(b64, 'base64').toString('utf8');
+    } else {
+      return null;
+    }
+    const parsed = JSON.parse(jsonStr);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
 class ApiService {
   constructor() {
     const forceNewSession = typeof window !== 'undefined' &&
@@ -352,10 +377,24 @@ class ApiService {
   }
 
   /**
-   * Ensure we have a valid auth token. If not, do quick login.
+   * Ensure we have a valid auth token for the intended room or action.
+   * Re-authenticates if there is no token, if the token is expired, or if the
+   * stored token is a room-scoped invite JWT (`scope === "invite"`) that does
+   * not match the target room or cannot satisfy a full-access action (e.g. createRoom).
    */
   async ensureAuth(invite = null) {
-    if (this._token) return;
+    if (this._token) {
+      const claims = parseJwtClaims(this._token);
+      const expired = !!(claims && typeof claims.exp === 'number' && claims.exp * 1000 <= Date.now() + 60000);
+      const isInviteScoped = !!(claims && claims.scope === 'invite');
+      const targetRoomId = invite && invite.roomId ? String(invite.roomId).trim() : '';
+      const requireFull = !!(invite && invite.requireFull);
+      const roomMismatch = isInviteScoped && !!targetRoomId && String(claims.room_id || '').trim() !== targetRoomId;
+      const scopeInsufficient = isInviteScoped && requireFull;
+      if (!expired && !roomMismatch && !scopeInsufficient) {
+        return;
+      }
+    }
     const name = this._displayName || ('Player_' + Math.random().toString(36).substr(2, 4));
     await this.quickLogin(name, invite);
   }
@@ -385,8 +424,8 @@ class ApiService {
    * Internal fetch wrapper — injects Authorization header.
    */
   async _fetch(path, options = {}) {
-    await this.ensureAuth();
-    const { timeoutMs = 15000, ...fetchOptions } = options || {};
+    const { timeoutMs = 15000, authContext = null, ...fetchOptions } = options || {};
+    await this.ensureAuth(authContext);
     const response = await this._fetchWithTimeout(`${API_BASE}${path}`, {
       ...fetchOptions,
       headers: {
@@ -398,7 +437,7 @@ class ApiService {
     if (response.status === 401) {
       // Token expired — clear and re-auth
       this._persistIdentity('', '');
-      await this.ensureAuth();
+      await this.ensureAuth(authContext);
       // Retry once
       const retry = await this._fetchWithTimeout(`${API_BASE}${path}`, {
         ...fetchOptions,
@@ -429,6 +468,7 @@ class ApiService {
   async createRoom() {
     const res = await this._fetch('/v1/rooms', {
       method: 'POST',
+      authContext: { requireFull: true },
       body: JSON.stringify({ name: this._displayName || 'Player' })
     });
     if (res && res.room_id && res.seat_recovery_token) {
@@ -442,7 +482,8 @@ class ApiService {
    * Backend: POST /v1/rooms/{room_id}/join (auth required)
    * Returns: { status: "joined", room_id, invite_token, seat_number, seat_recovery_token, seat_error }
    */
-  async joinRoom(roomId) {
+  async joinRoom(roomId, inviteToken = '') {
+    const rid = String(roomId || '').trim();
     const saved = this.getSavedRoomSession(roomId);
     const body = { name: this._displayName || 'Player' };
     if (saved && saved.seatRecoveryToken) {
@@ -450,6 +491,7 @@ class ApiService {
     }
     const res = await this._fetch(`/v1/rooms/${roomId}/join`, {
       method: 'POST',
+      authContext: rid ? { roomId: rid, inviteToken: String(inviteToken || '').trim() } : null,
       body: JSON.stringify(body)
     });
     if (res && res.room_id && res.seat_recovery_token) {
